@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Try Moonlit in a refreshed web demo and check off tasks in the preview to update the Markdown.
+
 ## [0.31.0] - 2026-12-19
 
 ### Added
