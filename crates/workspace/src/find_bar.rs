@@ -3,7 +3,8 @@ use gpui_kit::component::input::{
     EditorState, Escape, IndentInline, Input, InputEvent, InputState, OutdentInline, Replace,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, ThemeStyled as _,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, IconName, Selectable as _, Sizable as _,
+    ThemeStyled as _,
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
@@ -255,7 +256,7 @@ impl FindBar {
 }
 
 impl Render for FindBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div().into_any_element();
         }
@@ -264,6 +265,8 @@ impl Render for FindBar {
         let has_matches = !self.editor.read(cx).search_session().matcher.is_empty();
         let count = self.count(cx);
         let theme = cx.theme();
+        let button =
+            |id: &'static str| Button::new(id).focus_ring(window.last_input_was_keyboard());
         let controls = || {
             div()
                 .flex()
@@ -285,7 +288,7 @@ impl Render for FindBar {
             .gap_1p5()
             .child(
                 lead().child(
-                    Button::new("toggle-replace")
+                    button("toggle-replace")
                         .xsmall()
                         .ghost()
                         .icon(if replacing {
@@ -308,7 +311,7 @@ impl Render for FindBar {
                     .min_w_0()
                     .aria_label("Find")
                     .suffix(
-                        Button::new("match-case")
+                        button("match-case")
                             .xsmall()
                             .ghost()
                             .icon(IconName::CaseSensitive)
@@ -334,7 +337,7 @@ impl Render for FindBar {
                             .children(count),
                     )
                     .child(
-                        Button::new("previous-match")
+                        button("previous-match")
                             .xsmall()
                             .ghost()
                             .icon(IconName::ChevronUp)
@@ -344,7 +347,7 @@ impl Render for FindBar {
                             .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
                     )
                     .child(
-                        Button::new("next-match")
+                        button("next-match")
                             .xsmall()
                             .ghost()
                             .icon(IconName::ChevronDown)
@@ -354,7 +357,7 @@ impl Render for FindBar {
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
                     .child(
-                        Button::new("close-find")
+                        button("close-find")
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
@@ -381,7 +384,7 @@ impl Render for FindBar {
                     controls()
                         .gap_1()
                         .child(
-                            Button::new("replace-one")
+                            button("replace-one")
                                 .xsmall()
                                 .outline()
                                 .flex_1()
@@ -392,7 +395,7 @@ impl Render for FindBar {
                                 ),
                         )
                         .child(
-                            Button::new("replace-all")
+                            button("replace-all")
                                 .xsmall()
                                 .outline()
                                 .flex_1()

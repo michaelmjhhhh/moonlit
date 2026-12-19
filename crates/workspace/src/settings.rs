@@ -8,8 +8,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, ThemeConfig, TitleBar,
-    try_parse_color,
+    ActiveTheme as _, FocusableExt as _, Icon, IconName, Selectable as _, Sizable as _,
+    ThemeConfig, TitleBar, try_parse_color,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -52,6 +52,7 @@ const TALL_VIEWPORT_HEIGHT_REMS: f32 = 55.;
 
 #[derive(Clone, Copy)]
 struct SettingsLayout {
+    keyboard_focus: bool,
     sidebar_rems: f32,
     column_rems: f32,
     pad_x_rems: f32,
@@ -98,6 +99,7 @@ impl SettingsLayout {
         let lerp = |a: f32, b: f32| a + (b - a) * t;
 
         Self {
+            keyboard_focus: window.last_input_was_keyboard(),
             sidebar_rems,
             column_rems,
             pad_x_rems,
@@ -262,7 +264,7 @@ impl SettingsView {
         }
         self.typography.update(cx, |typography, cx| {
             if open && self.section == Section::Typography {
-                typography.show_pickers(window, cx);
+                typography.show_pickers(&self.focus_handle, window, cx);
             } else {
                 typography.hide_pickers();
             }
@@ -306,6 +308,7 @@ impl SettingsView {
                         let muted = cx.theme().muted_foreground;
                         let foreground = cx.theme().sidebar_foreground;
                         Button::new(section.title())
+                            .focus_ring(layout.keyboard_focus)
                             .ghost()
                             .small()
                             .w_full()
@@ -442,7 +445,7 @@ impl SettingsView {
                         format!("{} appearance", appearance.label()),
                         selected,
                         thumbnail,
-                        layout.thumbnail_height_rems,
+                        layout,
                         cx,
                     )
                     .on_click(move |_, window, cx| {
@@ -468,7 +471,7 @@ impl SettingsView {
                         format!("Open in {}", layout_mode.label()),
                         layout_mode == self.default_layout,
                         palette.layout_thumbnail(layout_mode),
-                        layout.thumbnail_height_rems,
+                        layout,
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -525,7 +528,11 @@ impl SettingsView {
                                 )
                             }),
                     )
-                    .child(switch.accessibility_label(label))
+                    .child(
+                        switch
+                            .focus_ring(layout.keyboard_focus)
+                            .accessibility_label(label),
+                    )
                     .into_any_element()
             };
         let line_numbers = section(
@@ -756,6 +763,7 @@ impl SettingsView {
                             } else {
                                 this.child(
                                     Button::new("make-default-app")
+                                        .focus_ring(layout.keyboard_focus)
                                         .small()
                                         .outline()
                                         .label("Make Default")
@@ -930,6 +938,7 @@ impl SettingsView {
         };
         let reset = (!is_default).then(|| {
             Button::new(SharedString::from(format!("reset-{title}")))
+                .focus_ring(layout.keyboard_focus)
                 .xsmall()
                 .outline()
                 .label("Reset")
@@ -1079,11 +1088,12 @@ fn choice_card(
     accessibility_label: String,
     selected: bool,
     thumbnail: AnyElement,
-    thumbnail_height_rems: f32,
+    layout: SettingsLayout,
     cx: &App,
 ) -> Button {
     let theme = cx.theme();
     Button::new(label)
+        .focus_ring(layout.keyboard_focus)
         .ghost()
         .selected(selected)
         .toggled(selected)
@@ -1108,7 +1118,7 @@ fn choice_card(
                 .child(
                     div()
                         .w_full()
-                        .h(rems(thumbnail_height_rems))
+                        .h(rems(layout.thumbnail_height_rems))
                         .rounded(theme.radius)
                         .overflow_hidden()
                         .map(|this| {
@@ -1348,6 +1358,7 @@ impl Render for SettingsView {
                     .child(
                         div().flex().flex_1().justify_end().child(
                             Button::new("close-settings")
+                                .focus_ring(layout.keyboard_focus)
                                 .small()
                                 .label("Done")
                                 .tooltip_with_action(
