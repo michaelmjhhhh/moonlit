@@ -50,8 +50,7 @@ fn main() {
     })
     .on_reopen(|cx| {
         if cx.windows().is_empty() {
-            let paths = workspace::saved_session(cx).existing_paths();
-            open_window(paths, WindowKind::Normal, cx);
+            open_window(WindowStart::Restore, WindowKind::Normal, cx);
         }
     });
 
@@ -78,8 +77,7 @@ fn main() {
             requested.extend(paths);
         }
         if requested.is_empty() {
-            let paths = workspace::saved_session(cx).existing_paths();
-            open_window(paths, WindowKind::Normal, cx);
+            open_window(WindowStart::Restore, WindowKind::Normal, cx);
         } else {
             open_paths(requested, cx);
         }
@@ -99,7 +97,7 @@ fn start_benchmark_if_requested(can_update: bool, cx: &mut App) -> bool {
     #[cfg(feature = "memory-bench")]
     if let Some(bench) = workspace::MemoryBench::from_env() {
         set_menus(can_update, cx);
-        open_window_with_focus(Vec::new(), WindowKind::Normal, false, cx);
+        open_window_with_focus(WindowStart::Empty, WindowKind::Normal, false, cx);
         let (window, workspace) = cx.global::<OpenWorkspaces>().0.last().cloned().unwrap();
         window
             .update(cx, |_, window, cx| bench.start(workspace, window, cx))
@@ -178,7 +176,7 @@ fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
                 .ok();
         }
         None if !action.new_window => open_paths(vec![path.clone()], cx),
-        None => open_window(vec![path.clone()], WindowKind::Normal, cx),
+        None => open_window(WindowStart::Path(path.clone()), WindowKind::Normal, cx),
     }
 }
 
@@ -215,16 +213,23 @@ fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
                     })
                     .ok();
             }
-            None => open_window(vec![path], WindowKind::Normal, cx),
+            None => open_window(WindowStart::Path(path), WindowKind::Normal, cx),
         }
     }
 }
 
-fn open_window(paths: Vec<PathBuf>, kind: WindowKind, cx: &mut App) {
-    open_window_with_focus(paths, kind, true, cx);
+enum WindowStart {
+    Restore,
+    Path(PathBuf),
+    #[cfg(feature = "memory-bench")]
+    Empty,
 }
 
-fn open_window_with_focus(paths: Vec<PathBuf>, kind: WindowKind, focus: bool, cx: &mut App) {
+fn open_window(start: WindowStart, kind: WindowKind, cx: &mut App) {
+    open_window_with_focus(start, kind, true, cx);
+}
+
+fn open_window_with_focus(start: WindowStart, kind: WindowKind, focus: bool, cx: &mut App) {
     let bounds = Bounds::centered(None, size(gpui_kit::px(1200.), gpui_kit::px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -237,8 +242,11 @@ fn open_window_with_focus(paths: Vec<PathBuf>, kind: WindowKind, focus: bool, cx
     let opened = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| {
             let mut workspace = Workspace::new(window, cx);
-            for path in paths {
-                workspace.open_path(path, window, cx);
+            match start {
+                WindowStart::Restore => workspace.restore_session(window, cx),
+                WindowStart::Path(path) => workspace.open_initial_path(path, window, cx),
+                #[cfg(feature = "memory-bench")]
+                WindowStart::Empty => {}
             }
             workspace
         });
@@ -274,7 +282,7 @@ fn start_latency_bench(bench: LatencyBench, cx: &mut App) {
         }
     };
     // EXTERNAL(macos): Occluded windows stop receiving display frames.
-    open_window(vec![path], WindowKind::PopUp, cx);
+    open_window(WindowStart::Path(path), WindowKind::PopUp, cx);
     let Some((window, workspace)) = cx.global::<OpenWorkspaces>().0.last().cloned() else {
         return;
     };
