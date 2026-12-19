@@ -269,15 +269,6 @@ impl SettingsView {
         });
     }
 
-    pub(crate) fn focus_current(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.section == Section::Shortcuts {
-            self.shortcut_query
-                .update(cx, |query, cx| query.focus(window, cx));
-        } else {
-            self.focus_handle.focus(window, cx);
-        }
-    }
-
     fn render_sidebar(
         &self,
         layout: SettingsLayout,
@@ -346,7 +337,7 @@ impl SettingsView {
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.section = section;
-                                this.focus_current(window, cx);
+                                this.focus_handle.focus(window, cx);
                                 this.set_open(true, window, cx);
                                 cx.notify();
                             }))

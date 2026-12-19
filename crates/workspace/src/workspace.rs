@@ -577,8 +577,7 @@ impl Workspace {
 
     pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            self.settings
-                .update(cx, |settings, cx| settings.focus_current(window, cx));
+            self.settings.read(cx).focus_handle(cx).focus(window, cx);
         } else if self.layout.shows_editor() {
             self.tab()
                 .editor

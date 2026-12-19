@@ -35,6 +35,10 @@ Groups, in this order:
 
 - Press ⌘ K to open recent files, search Markdown files by name or path, run common commands with `>`, or jump to headings with `#`. Press ⌘ Enter to open a file beside the current note.
 
+### Fixed
+
+- Stop automatically focusing the search field when opening Shortcuts in Settings.
+
 ## [0.31.0] - 2026-12-19
 
 ### Added
