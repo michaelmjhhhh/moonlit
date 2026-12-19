@@ -31,9 +31,17 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Press ⌘ K to open recent files, search Markdown files by name or path, run common commands with `>`, or jump to headings with `#`. Press ⌘ Enter to open a file beside the current note.
+
 ### Changed
 
 - Try Moonlit in a refreshed web demo and check off tasks in the preview to update the Markdown.
+
+### Fixed
+
+- Stop automatically focusing the search field when opening Shortcuts in Settings.
 
 ## [0.31.0] - 2026-12-19
 
