@@ -12,11 +12,27 @@ pub struct Session {
     pub file: Option<PathBuf>,
 }
 
-impl Session {
-    pub fn existing_paths(&self) -> Vec<PathBuf> {
-        let folder = self.folder.clone().filter(|path| path.is_dir());
-        let file = self.file.clone().filter(|path| path.is_file());
-        folder.into_iter().chain(file).collect()
+pub(crate) enum InitialPath {
+    Requested(PathBuf),
+    SavedFolder(PathBuf),
+    SavedFile(PathBuf),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ResolvedPath {
+    Folder(PathBuf),
+    File(PathBuf),
+}
+
+impl InitialPath {
+    pub(crate) fn resolve(self) -> Option<ResolvedPath> {
+        use ResolvedPath::{File, Folder};
+        match self {
+            Self::SavedFolder(path) => path.is_dir().then_some(Folder(path)),
+            Self::SavedFile(path) => path.is_file().then_some(File(path)),
+            Self::Requested(path) if path.is_dir() => Some(Folder(path)),
+            Self::Requested(path) => Some(File(path)),
+        }
     }
 }
 
@@ -82,16 +98,25 @@ mod tests {
         let file = folder.join("today.md");
         std::fs::write(&file, "# Today").unwrap();
 
-        let session = Session {
-            folder: Some(folder.clone()),
-            file: Some(file.clone()),
-        };
-        assert_eq!(session.existing_paths(), [folder.clone(), file.clone()]);
+        use InitialPath::{Requested, SavedFile, SavedFolder};
+        use ResolvedPath::{File, Folder};
+        assert_eq!(
+            SavedFolder(folder.clone()).resolve(),
+            Some(Folder(folder.clone()))
+        );
+        assert_eq!(SavedFile(file.clone()).resolve(), Some(File(file.clone())));
+        assert_eq!(
+            Requested(folder.clone()).resolve(),
+            Some(Folder(folder.clone()))
+        );
+        assert_eq!(SavedFile(folder.clone()).resolve(), None);
+        assert_eq!(SavedFolder(file.clone()).resolve(), None);
 
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(session.existing_paths(), std::slice::from_ref(&folder));
+        assert_eq!(SavedFile(file.clone()).resolve(), None);
+        assert_eq!(Requested(file.clone()).resolve(), Some(File(file)));
 
         std::fs::remove_dir(&folder).unwrap();
-        assert!(session.existing_paths().is_empty());
+        assert_eq!(SavedFolder(folder).resolve(), None);
     }
 }

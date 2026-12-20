@@ -42,6 +42,8 @@ Groups, in this order:
 ### Fixed
 
 - Clear the purple focus outline after mouse interactions in Settings and the Find bar while keeping it visible for keyboard navigation.
+- Show the first window without waiting for slow file or folder checks when opening Moonlit or restoring a session.
+
 - Stop automatically focusing the search field when opening Shortcuts in Settings.
 
 ## [0.31.0] - 2026-12-19
