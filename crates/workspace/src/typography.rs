@@ -234,7 +234,7 @@ impl Typography {
         cx: &mut Context<Self>,
     ) -> Subscription {
         let settings_focus = settings_focus.clone();
-        // Select refocuses its trigger after closing, even for pointer selections.
+        // EXTERNAL(gpui-kit): Select refocuses its trigger after closing, even for pointer selections.
         cx.subscribe_in(
             picker,
             window,
