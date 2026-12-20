@@ -4,8 +4,9 @@ use gpui_kit::component::{
     select::{SearchableVec, SelectEvent, SelectItem, SelectState},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Global, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
+    AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, Global, IntoElement, ParentElement as _, SharedString, Styled as _, Subscription,
+    Window, div,
 };
 
 pub(crate) type FontSelect = SelectState<SearchableVec<FontItem>>;
@@ -120,7 +121,12 @@ impl Typography {
         }
     }
 
-    pub(crate) fn show_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_pickers(
+        &mut self,
+        settings_focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pickers.is_some() {
             return;
         }
@@ -180,6 +186,7 @@ impl Typography {
         });
         let mut subscriptions = Vec::new();
         for (pane, font) in [(Pane::Editor, &editor_font), (Pane::Preview, &preview_font)] {
+            subscriptions.push(Self::on_picker_dismiss(font, settings_focus, window, cx));
             subscriptions.push(cx.subscribe(font, move |this, _, event, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
                     *this.font_value_mut(pane) = value.clone();
@@ -190,6 +197,7 @@ impl Typography {
             }));
         }
         for (pane, size) in [(Pane::Editor, &editor_size), (Pane::Preview, &preview_size)] {
+            subscriptions.push(Self::on_picker_dismiss(size, settings_focus, window, cx));
             subscriptions.push(cx.subscribe(size, move |this, _, event, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
                     *this.size_value_mut(pane) = value.clone();
@@ -217,6 +225,27 @@ impl Typography {
         sizes.sort_by(f32::total_cmp);
         sizes.dedup();
         sizes.into_iter().map(size_label).collect()
+    }
+
+    fn on_picker_dismiss<T: Focusable + EventEmitter<DismissEvent> + 'static>(
+        picker: &Entity<T>,
+        settings_focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let settings_focus = settings_focus.clone();
+        // EXTERNAL(gpui-kit): Select refocuses its trigger after closing, even for pointer selections.
+        cx.subscribe_in(
+            picker,
+            window,
+            move |_, picker, _: &DismissEvent, window, cx| {
+                if !window.last_input_was_keyboard()
+                    && picker.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    settings_focus.focus(window, cx);
+                }
+            },
+        )
     }
 
     pub(crate) fn hide_pickers(&mut self) {
