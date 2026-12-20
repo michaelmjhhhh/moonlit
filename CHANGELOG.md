@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-20
+
 ### Added
 
 - Press ⌘ K to open recent files, search Markdown files by name or path, run common commands with `>`, or jump to headings with `#`. Press ⌘ Enter to open a file beside the current note.
@@ -43,7 +45,6 @@ Groups, in this order:
 
 - Clear the purple focus outline after mouse interactions in Settings and the Find bar while keeping it visible for keyboard navigation.
 - Show the first window without waiting for slow file or folder checks when opening Moonlit or restoring a session.
-
 - Stop automatically focusing the search field when opening Shortcuts in Settings.
 
 ## [0.31.0] - 2026-12-19
