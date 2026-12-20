@@ -9,7 +9,7 @@ use crate::folder::{
     FileKind, copy_entry, delete_entry, file_kind, find_note, is_markdown, is_taken, name_error,
     rename_entry, renamed_path, scan_folder, trash_entry,
 };
-use crate::session_file::Session;
+use crate::session_file::{InitialPath, ResolvedPath, Session};
 use crate::typography::Typography;
 use export::ExportFormat;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -603,6 +603,63 @@ impl Workspace {
     fn end_tree_press(&mut self, cx: &mut Context<Self>) {
         if self.tree_press.replace(false) {
             self.select_open_file_in_tree(false, cx);
+        }
+    }
+
+    pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Session { folder, file } = crate::session_file::saved(cx);
+        if let Some(path) = folder {
+            self.resolve_initial_path(InitialPath::SavedFolder(path), window, cx);
+        }
+        if let Some(path) = file {
+            self.resolve_initial_path(InitialPath::SavedFile(path), window, cx);
+        }
+    }
+
+    pub fn open_initial_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resolve_initial_path(InitialPath::Requested(path), window, cx);
+    }
+
+    fn resolve_initial_path(
+        &mut self,
+        path: InitialPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder_only = matches!(path, InitialPath::SavedFolder(_));
+        let check = cx.background_spawn(async move { path.resolve() });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let path = check.await;
+            this.update_in(cx, |this, window, cx| {
+                if folder_only {
+                    this.folder_task = None;
+                } else {
+                    this.load_task = None;
+                    this.set_editor_readonly(false, cx);
+                }
+                match path {
+                    Some(ResolvedPath::Folder(path)) => {
+                        this.load_folder(path, true, None, window, cx);
+                    }
+                    Some(ResolvedPath::File(path)) => {
+                        this.open_note(path, NoteTarget::Current, window, cx);
+                    }
+                    None => this.remember_session(cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        if folder_only {
+            self.folder_task = Some(task);
+        } else {
+            self.set_editor_readonly(true, cx);
+            self.load_task = Some(task);
         }
     }
 
