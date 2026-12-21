@@ -180,6 +180,7 @@ pub(crate) struct SettingsView {
     markdown_handler: Option<Handler>,
     asking_default_app: bool,
     updater_status: Option<UpdaterStatus>,
+    updater_last_checked: Option<SharedString>,
     updater_poll: Option<Task<()>>,
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
@@ -244,6 +245,7 @@ impl SettingsView {
             markdown_handler: None,
             asking_default_app: false,
             updater_status: None,
+            updater_last_checked: None,
             updater_poll: None,
             shortcut_query,
             shortcuts: Vec::new(),
@@ -267,8 +269,11 @@ impl SettingsView {
 
     fn refresh_updater(&mut self, cx: &mut Context<Self>) {
         let status = updater::status(cx);
-        if self.updater_status != status {
+        let last_checked = status
+            .map(|status| SharedString::from(updater::format_last_checked(status.last_checked_unix_secs())));
+        if self.updater_status != status || self.updater_last_checked != last_checked {
             self.updater_status = status;
+            self.updater_last_checked = last_checked;
             cx.notify();
         }
     }
@@ -279,6 +284,9 @@ impl SettingsView {
             return;
         }
         self.updater_status = updater::status(cx);
+        self.updater_last_checked = self.updater_status.map(|status| {
+            SharedString::from(updater::format_last_checked(status.last_checked_unix_secs()))
+        });
         if self.updater_status.is_none() {
             self.updater_poll = None;
             return;
@@ -1070,8 +1078,8 @@ impl SettingsView {
         let radius = theme.radius;
         let status = self.updater_status;
         let can_check = status.is_some_and(|status| status.can_check());
-        let status_line: SharedString = match status {
-            Some(status) => updater::format_last_checked(status.last_checked_unix_secs()).into(),
+        let status_line: SharedString = match self.updater_last_checked.clone() {
+            Some(last_checked) => last_checked,
             None if updater::is_registered(cx) => {
                 "Updates couldn’t be initialized in this session.".into()
             }

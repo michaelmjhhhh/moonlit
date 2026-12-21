@@ -144,16 +144,23 @@ mod sparkle {
         let class = AnyClass::get(c"SPUStandardUpdaterController")?;
         let no_delegate: Option<&AnyObject> = None;
         // SAFETY: matches `-[SPUStandardUpdaterController
-        // initWithStartingUpdater:updaterDelegate:userDriverDelegate:]`, called
-        // on the main thread as Sparkle requires: GPUI runs `App` code there.
+        // initWithStartingUpdater:updaterDelegate:userDriverDelegate:]` and
+        // `-[SPUUpdater startUpdater:]`, called on the main thread as Sparkle
+        // requires: GPUI runs `App` code there.
         unsafe {
             let controller: Allocated<AnyObject> = msg_send![class, alloc];
-            msg_send![
+            let controller: Option<Retained<AnyObject>> = msg_send![
                 controller,
-                initWithStartingUpdater: Bool::YES,
+                initWithStartingUpdater: Bool::NO,
                 updaterDelegate: no_delegate,
                 userDriverDelegate: no_delegate
-            ]
+            ];
+            let controller = controller?;
+            let updater: Option<Retained<AnyObject>> = msg_send![&controller, updater];
+            let updater = updater?;
+            let no_error: *mut *mut AnyObject = std::ptr::null_mut();
+            let started: Bool = msg_send![&updater, startUpdater: no_error];
+            started.as_bool().then_some(controller)
         }
     }
 }
