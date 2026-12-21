@@ -4,6 +4,7 @@ use super::{
     ShowSplit, SwitchFolder, ToggleSidebar, Workspace, file_name,
 };
 use crate::KEY_CONTEXT;
+use crate::updater::CheckForUpdates;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Rope};
 use gpui_kit::component::kbd::Kbd;
@@ -86,6 +87,11 @@ fn commands() -> Vec<Entry> {
         command("Export HTML…", "导出", || Box::new(ExportHtml)),
         command("Export Word…", "docx 导出", || Box::new(ExportDocx)),
         command("Show Changes", "git 更改", || Box::new(ShowChanges)),
+        command(
+            "Check for Updates…",
+            "software update updates version 更新 检查更新 软件更新",
+            || Box::new(CheckForUpdates),
+        ),
         command("Settings…", "设置", || Box::new(OpenSettings)),
     ]
 }

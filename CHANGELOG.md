@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Check for updates, view the current version and release notes, and toggle automatic update checks and downloads in Settings under Updates, or run `Check for Updates…` from the ⌘ K command palette.
+
 ## [0.32.0] - 2026-12-20
 
 ### Added

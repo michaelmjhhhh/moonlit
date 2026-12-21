@@ -1,7 +1,5 @@
 use gpui_kit::App;
 
-gpui_kit::actions!(moonlit, [CheckForUpdates]);
-
 pub fn init(cx: &mut App) -> bool {
     #[cfg(target_os = "macos")]
     return sparkle::init(cx);
@@ -17,37 +15,104 @@ mod sparkle {
     use std::path::Path;
     use std::time::Duration;
 
-    use gpui_kit::{App, Global};
+    use gpui_kit::App;
     use objc2::msg_send;
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool};
-    use objc2_foundation::{NSBundle, NSString};
-
-    struct SparkleUpdaterController(Retained<AnyObject>);
-
-    impl Global for SparkleUpdaterController {}
+    use objc2_foundation::{NSBundle, NSDate, NSString};
+    use workspace::{CheckForUpdates, UpdaterBackend, UpdaterStatus};
 
     const SPARKLE_LOAD_DELAY: Duration = Duration::from_millis(500);
 
-    pub(super) fn init(cx: &mut App) -> bool {
-        if !sparkle_framework_exists() {
-            return false;
+    struct SparkleBackend {
+        controller: Option<Retained<AnyObject>>,
+    }
+
+    impl SparkleBackend {
+        fn ensure_started(&mut self) -> Option<&AnyObject> {
+            if self.controller.is_none() {
+                self.controller = start_sparkle();
+            }
+            self.controller.as_deref()
         }
-        cx.on_action(|_: &super::CheckForUpdates, cx| {
-            ensure_started(cx);
-            let Some(updater) = cx.try_global::<SparkleUpdaterController>() else {
+
+        fn updater(&mut self) -> Option<Retained<AnyObject>> {
+            let controller = self.ensure_started()?;
+            // SAFETY: SPUStandardUpdaterController exposes a readonly `updater` property returning SPUUpdater on the main thread.
+            unsafe { msg_send![controller, updater] }
+        }
+    }
+
+    impl UpdaterBackend for SparkleBackend {
+        fn status(&mut self) -> UpdaterStatus {
+            let Some(updater) = self.updater() else {
+                return UpdaterStatus::default();
+            };
+            // SAFETY: SPUUpdater properties are accessed on the main thread as Sparkle requires.
+            unsafe {
+                let automatically_checks: Bool = msg_send![&updater, automaticallyChecksForUpdates];
+                let automatically_downloads: Bool =
+                    msg_send![&updater, automaticallyDownloadsUpdates];
+                let can_check: Bool = msg_send![&updater, canCheckForUpdates];
+                let last_check: Option<Retained<NSDate>> = msg_send![&updater, lastUpdateCheckDate];
+                let last_checked_unix_secs =
+                    last_check.map(|date| date.timeIntervalSince1970().floor() as i64);
+                UpdaterStatus::new(
+                    automatically_checks.as_bool(),
+                    automatically_downloads.as_bool(),
+                    last_checked_unix_secs,
+                    can_check.as_bool(),
+                )
+            }
+        }
+
+        fn check_for_updates(&mut self) {
+            let Some(controller) = self.ensure_started() else {
                 return;
             };
-            let controller = &updater.0;
             let sender: Option<&AnyObject> = None;
             // SAFETY: SPUStandardUpdaterController implements `checkForUpdates:` and is invoked on the main thread.
             unsafe {
                 let _: () = msg_send![controller, checkForUpdates: sender];
             }
+        }
+
+        fn set_automatically_checks(&mut self, enabled: bool) {
+            let Some(updater) = self.updater() else {
+                return;
+            };
+            // SAFETY: `setAutomaticallyChecksForUpdates:` is a BOOL setter on SPUUpdater invoked on the main thread.
+            unsafe {
+                let _: () =
+                    msg_send![&updater, setAutomaticallyChecksForUpdates: Bool::new(enabled)];
+            }
+        }
+
+        fn set_automatically_downloads(&mut self, enabled: bool) {
+            let Some(updater) = self.updater() else {
+                return;
+            };
+            // SAFETY: `setAutomaticallyDownloadsUpdates:` is a BOOL setter on SPUUpdater invoked on the main thread.
+            unsafe {
+                let _: () =
+                    msg_send![&updater, setAutomaticallyDownloadsUpdates: Bool::new(enabled)];
+            }
+        }
+    }
+
+    pub(super) fn init(cx: &mut App) -> bool {
+        if !sparkle_framework_exists() {
+            return false;
+        }
+        workspace::register_updater(SparkleBackend { controller: None }, cx);
+        cx.on_action(|_: &CheckForUpdates, cx| {
+            workspace::check_for_updates(cx);
         });
         cx.spawn(async move |cx| {
             cx.background_executor().timer(SPARKLE_LOAD_DELAY).await;
-            cx.update(ensure_started);
+            cx.update(|cx| {
+                let _ = workspace::updater_status(cx);
+            });
         })
         .detach();
         true
@@ -58,15 +123,6 @@ mod sparkle {
             return false;
         };
         Path::new(&format!("{frameworks}/Sparkle.framework")).is_dir()
-    }
-
-    fn ensure_started(cx: &mut App) {
-        if cx.has_global::<SparkleUpdaterController>() {
-            return;
-        }
-        if let Some(controller) = start_sparkle() {
-            cx.set_global(SparkleUpdaterController(controller));
-        }
     }
 
     fn start_sparkle() -> Option<Retained<AnyObject>> {
