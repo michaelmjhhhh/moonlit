@@ -46,8 +46,8 @@ impl UpdaterStatus {
 }
 
 pub trait UpdaterBackend: 'static {
-    fn status(&mut self) -> UpdaterStatus;
-    fn check_for_updates(&mut self);
+    fn status(&mut self) -> Option<UpdaterStatus>;
+    fn check_for_updates(&mut self) -> bool;
     fn set_automatically_checks(&mut self, enabled: bool);
     fn set_automatically_downloads(&mut self, enabled: bool);
 }
@@ -60,19 +60,22 @@ pub fn register_updater(backend: impl UpdaterBackend, cx: &mut App) {
     cx.set_global(RegisteredUpdater(Box::new(backend)));
 }
 
+pub(crate) fn is_registered(cx: &App) -> bool {
+    cx.has_global::<RegisteredUpdater>()
+}
+
 pub fn status(cx: &mut App) -> Option<UpdaterStatus> {
     if !cx.has_global::<RegisteredUpdater>() {
         return None;
     }
-    Some(cx.global_mut::<RegisteredUpdater>().0.status())
+    cx.global_mut::<RegisteredUpdater>().0.status()
 }
 
 pub fn check_for_updates(cx: &mut App) -> bool {
     if !cx.has_global::<RegisteredUpdater>() {
         return false;
     }
-    cx.global_mut::<RegisteredUpdater>().0.check_for_updates();
-    true
+    cx.global_mut::<RegisteredUpdater>().0.check_for_updates()
 }
 
 pub fn set_automatically_checks(enabled: bool, cx: &mut App) {

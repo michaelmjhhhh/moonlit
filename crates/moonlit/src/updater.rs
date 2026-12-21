@@ -25,12 +25,14 @@ mod sparkle {
     const SPARKLE_LOAD_DELAY: Duration = Duration::from_millis(500);
 
     struct SparkleBackend {
+        started: bool,
         controller: Option<Retained<AnyObject>>,
     }
 
     impl SparkleBackend {
         fn ensure_started(&mut self) -> Option<&AnyObject> {
-            if self.controller.is_none() {
+            if !self.started {
+                self.started = true;
                 self.controller = start_sparkle();
             }
             self.controller.as_deref()
@@ -44,10 +46,8 @@ mod sparkle {
     }
 
     impl UpdaterBackend for SparkleBackend {
-        fn status(&mut self) -> UpdaterStatus {
-            let Some(updater) = self.updater() else {
-                return UpdaterStatus::default();
-            };
+        fn status(&mut self) -> Option<UpdaterStatus> {
+            let updater = self.updater()?;
             // SAFETY: SPUUpdater properties are accessed on the main thread as Sparkle requires.
             unsafe {
                 let automatically_checks: Bool = msg_send![&updater, automaticallyChecksForUpdates];
@@ -57,24 +57,25 @@ mod sparkle {
                 let last_check: Option<Retained<NSDate>> = msg_send![&updater, lastUpdateCheckDate];
                 let last_checked_unix_secs =
                     last_check.map(|date| date.timeIntervalSince1970().floor() as i64);
-                UpdaterStatus::new(
+                Some(UpdaterStatus::new(
                     automatically_checks.as_bool(),
                     automatically_downloads.as_bool(),
                     last_checked_unix_secs,
                     can_check.as_bool(),
-                )
+                ))
             }
         }
 
-        fn check_for_updates(&mut self) {
+        fn check_for_updates(&mut self) -> bool {
             let Some(controller) = self.ensure_started() else {
-                return;
+                return false;
             };
             let sender: Option<&AnyObject> = None;
             // SAFETY: SPUStandardUpdaterController implements `checkForUpdates:` and is invoked on the main thread.
             unsafe {
                 let _: () = msg_send![controller, checkForUpdates: sender];
             }
+            true
         }
 
         fn set_automatically_checks(&mut self, enabled: bool) {
@@ -104,7 +105,13 @@ mod sparkle {
         if !sparkle_framework_exists() {
             return false;
         }
-        workspace::register_updater(SparkleBackend { controller: None }, cx);
+        workspace::register_updater(
+            SparkleBackend {
+                started: false,
+                controller: None,
+            },
+            cx,
+        );
         cx.on_action(|_: &CheckForUpdates, cx| {
             workspace::check_for_updates(cx);
         });

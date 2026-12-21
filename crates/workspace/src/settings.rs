@@ -1,10 +1,12 @@
 mod shortcuts;
 
+use std::time::Duration;
+
 use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::base::Link;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::link::Link;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
@@ -15,8 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, img, prelude::FluentBuilder as _,
-    relative, rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    img, prelude::FluentBuilder as _, relative, rems,
 };
 
 use crate::SETTINGS_KEY_CONTEXT;
@@ -51,6 +53,7 @@ const SHEET_FLOOR_REMS: f32 = 24.;
 const INNER_FLOOR_REMS: f32 = 20.;
 const COMPACT_VIEWPORT_HEIGHT_REMS: f32 = 35.;
 const TALL_VIEWPORT_HEIGHT_REMS: f32 = 55.;
+const UPDATER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 struct SettingsLayout {
@@ -177,6 +180,7 @@ pub(crate) struct SettingsView {
     markdown_handler: Option<Handler>,
     asking_default_app: bool,
     updater_status: Option<UpdaterStatus>,
+    updater_poll: Option<Task<()>>,
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
@@ -240,6 +244,7 @@ impl SettingsView {
             markdown_handler: None,
             asking_default_app: false,
             updater_status: None,
+            updater_poll: None,
             shortcut_query,
             shortcuts: Vec::new(),
             focus_handle: cx.focus_handle(),
@@ -268,6 +273,46 @@ impl SettingsView {
         }
     }
 
+    fn sync_updater_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.section != Section::Updates || !updater::is_registered(cx) {
+            self.updater_poll = None;
+            return;
+        }
+        self.updater_status = updater::status(cx);
+        if self.updater_status.is_none() {
+            self.updater_poll = None;
+            return;
+        }
+        if self.updater_poll.is_some() {
+            return;
+        }
+        self.updater_poll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(UPDATER_POLL_INTERVAL).await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        if !this.open
+                            || this.section != Section::Updates
+                            || !updater::is_registered(cx)
+                        {
+                            this.updater_poll = None;
+                            return false;
+                        }
+                        this.refresh_updater(cx);
+                        if this.updater_status.is_none() {
+                            this.updater_poll = None;
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub(crate) fn set_sidebar_width(&mut self, width: gpui_kit::Pixels, cx: &mut Context<Self>) {
         if self.sidebar_width != Some(width) {
             self.sidebar_width = Some(width);
@@ -294,10 +339,8 @@ impl SettingsView {
             self.absolute_line_numbers_in_insert = saved.absolute_line_numbers_in_insert;
             self.default_layout = saved.default_layout;
             self.markdown_handler = default_app::current();
-            if self.section == Section::Updates {
-                self.updater_status = updater::status(cx);
-            }
         }
+        self.sync_updater_poll(window, cx);
         self.typography.update(cx, |typography, cx| {
             if open && self.section == Section::Typography {
                 typography.show_pickers(&self.focus_handle, window, cx);
@@ -1018,11 +1061,20 @@ impl SettingsView {
     }
 
     fn render_updates(&self, layout: SettingsLayout, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let link = theme.link;
+        let link_hover = theme.link_hover;
+        let link_active = theme.link_active;
+        let ring = theme.ring;
+        let radius = theme.radius;
         let status = self.updater_status;
         let can_check = status.is_some_and(|status| status.can_check());
         let status_line: SharedString = match status {
             Some(status) => updater::format_last_checked(status.last_checked_unix_secs()).into(),
+            None if updater::is_registered(cx) => {
+                "Updates couldn’t be initialized in this session.".into()
+            }
             None => "In-app updates require the packaged macOS app.".into(),
         };
         let version_row = div()
@@ -1085,9 +1137,8 @@ impl SettingsView {
                     .label("Check for Updates…")
                     .disabled(!can_check)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if updater::check_for_updates(cx) {
-                            this.refresh_updater(cx);
-                        }
+                        let _ = updater::check_for_updates(cx);
+                        this.refresh_updater(cx);
                     })),
             )
             .into_any_element();
@@ -1109,11 +1160,40 @@ impl SettingsView {
             .child(
                 Link::new("release-notes")
                     .href(updater::RELEASES_URL)
+                    .open_with(|url, _, _, cx| cx.open_url(url))
+                    .accessibility_label("View release notes on GitHub")
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_1()
+                    .px_1()
+                    .py_0p5()
+                    .mr(rems(-0.25))
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .cursor_pointer()
                     .text_size(crate::chrome::status_size())
+                    .text_color(link)
+                    .text_decoration_1()
+                    .text_decoration_color(link.opacity(0.5))
+                    .hover(move |style| {
+                        style
+                            .text_color(link_hover)
+                            .text_decoration_1()
+                            .text_decoration_color(link_hover)
+                    })
+                    .active(move |style| {
+                        style
+                            .text_color(link_active)
+                            .text_decoration_1()
+                            .text_decoration_color(link_active)
+                    })
+                    .when(layout.keyboard_focus, |this| {
+                        this.focus_visible(move |style| {
+                            style.border_color(ring).bg(ring.opacity(0.12))
+                        })
+                    })
                     .child("View on GitHub")
                     .child(Icon::new(IconName::ExternalLink).xsmall()),
             )
