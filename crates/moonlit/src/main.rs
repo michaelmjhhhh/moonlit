@@ -13,13 +13,13 @@ use gpui_kit::{
 #[cfg(feature = "diagnostics")]
 use workspace::LatencyBench;
 use workspace::{
-    ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf, FixLintIssues,
-    FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
-    OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder, ResetZoom, Save, SaveAs,
-    ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline, ShowPreview, ShowSearch,
-    ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
-    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
-    ZoomIn, ZoomOut,
+    CheckForUpdates, ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf,
+    FixLintIssues, FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open,
+    OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder,
+    ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline,
+    ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
+    ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme,
+    ToggleVimMode, Workspace, ZoomIn, ZoomOut,
 };
 
 #[derive(Default)]
@@ -349,10 +349,7 @@ fn open_recent_menu(cx: &App) -> Menu {
 fn set_menus(can_update: bool, cx: &mut App) {
     let mut app_menu = Vec::new();
     if can_update {
-        app_menu.push(MenuItem::action(
-            "Check for Updates…",
-            updater::CheckForUpdates,
-        ));
+        app_menu.push(MenuItem::action("Check for Updates…", CheckForUpdates));
         app_menu.push(MenuItem::separator());
     }
     app_menu.extend([

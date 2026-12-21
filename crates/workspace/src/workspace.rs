@@ -51,7 +51,10 @@ use crate::inline_format::{self, Style};
 use crate::list_continuation;
 use crate::present_now::{self, NativeView};
 use crate::scroll_metrics::ScrollMetrics;
-use crate::settings::{LineNumbersChanged, RelativeLineNumbersChanged, SettingsView};
+use crate::settings::{
+    LineNumbersChanged, RelativeLineNumbersChanged, Section as SettingsSection, SettingsView,
+};
+use crate::updater::{self, CheckForUpdates};
 use crate::slash_commands::SlashMenu;
 use crate::theme::{self, Appearance};
 use crate::word_count::WordCount;
@@ -2324,6 +2327,21 @@ impl Workspace {
         self.set_settings_open(true, window, cx);
     }
 
+    fn check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if updater::check_for_updates(cx) {
+            return;
+        }
+        self.settings.update(cx, |settings, cx| {
+            settings.set_section(SettingsSection::Updates, window, cx)
+        });
+        self.set_settings_open(true, window, cx);
+    }
+
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.set_settings_open(false, window, cx);
     }
@@ -3793,6 +3811,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::refresh_folder))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::close_settings))
+            .on_action(cx.listener(Self::check_for_updates))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::show_files))
             .on_action(cx.listener(Self::show_outline))

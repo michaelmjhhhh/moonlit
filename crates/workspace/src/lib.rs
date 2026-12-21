@@ -29,6 +29,7 @@ mod slash_commands;
 mod slash_menu;
 mod theme;
 mod typography;
+mod updater;
 mod vim;
 mod word_count;
 mod workspace;
@@ -47,6 +48,10 @@ pub use recent_folders::{
 };
 pub use session_file::{Session, load as load_session, saved as saved_session};
 pub use settings_file::load as load_settings;
+pub use updater::{
+    CheckForUpdates, UpdaterBackend, UpdaterStatus, check_for_updates, register_updater,
+    status as updater_status,
+};
 #[cfg(feature = "memory-bench")]
 pub use workspace::MemoryBench;
 pub use workspace::{
@@ -91,10 +96,17 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
+pub(crate) const APP_ICON_ASSET: &str = "app_icon.png";
+
 pub struct Assets;
 
 impl gpui_kit::AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == APP_ICON_ASSET {
+            return Ok(Some(
+                include_bytes!("../assets/app_icon.png").as_slice().into(),
+            ));
+        }
         if let Some(bytes) = file_icons::asset(path) {
             return Ok(Some(bytes.into()));
         }
@@ -107,6 +119,9 @@ impl gpui_kit::AssetSource for Assets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        if APP_ICON_ASSET.starts_with(path) {
+            paths.push(APP_ICON_ASSET.into());
+        }
         paths.extend(
             file_icons::ICONS
                 .iter()

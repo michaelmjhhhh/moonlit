@@ -1,6 +1,9 @@
 mod shortcuts;
 
+use std::time::Duration;
+
 use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::base::Link;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -8,14 +11,14 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, FocusableExt as _, Icon, IconName, Selectable as _, Sizable as _,
-    ThemeConfig, TitleBar, try_parse_color,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Selectable as _,
+    Sizable as _, ThemeConfig, TitleBar, try_parse_color,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, relative,
-    rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    img, prelude::FluentBuilder as _, relative, rems,
 };
 
 use crate::SETTINGS_KEY_CONTEXT;
@@ -23,6 +26,7 @@ use crate::default_app::{self, Handler};
 use crate::settings_file;
 use crate::theme::{self, Appearance};
 use crate::typography::{Pane, Typography};
+use crate::updater::{self, UpdaterStatus};
 use crate::workspace::{
     CloseSettings, LayoutMode, SHEET_INSET_REMS, SIDEBAR_MIN_WIDTH_REMS, SIDEBAR_WIDTH_REMS,
     TITLE_BAR_REMS,
@@ -49,6 +53,7 @@ const SHEET_FLOOR_REMS: f32 = 24.;
 const INNER_FLOOR_REMS: f32 = 20.;
 const COMPACT_VIEWPORT_HEIGHT_REMS: f32 = 35.;
 const TALL_VIEWPORT_HEIGHT_REMS: f32 = 55.;
+const UPDATER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 struct SettingsLayout {
@@ -115,15 +120,16 @@ impl SettingsLayout {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
+pub(crate) enum Section {
     Appearance,
     Typography,
     Editor,
     Shortcuts,
+    Updates,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [
+    const PREFERENCES: [Self; 4] = [
         Self::Appearance,
         Self::Typography,
         Self::Editor,
@@ -136,6 +142,7 @@ impl Section {
             Self::Typography => "Typography",
             Self::Editor => "Editor",
             Self::Shortcuts => "Shortcuts",
+            Self::Updates => "Updates",
         }
     }
 
@@ -145,6 +152,7 @@ impl Section {
             Self::Typography => AssetIcon::ALargeSmall,
             Self::Editor => AssetIcon::FileText,
             Self::Shortcuts => AssetIcon::Keyboard,
+            Self::Updates => AssetIcon::RefreshCw,
         }
     }
 }
@@ -171,10 +179,13 @@ pub(crate) struct SettingsView {
     default_layout: LayoutMode,
     markdown_handler: Option<Handler>,
     asking_default_app: bool,
+    updater_status: Option<UpdaterStatus>,
+    updater_last_checked: Option<SharedString>,
+    updater_poll: Option<Task<()>>,
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<LineNumbersChanged> for SettingsView {}
@@ -208,6 +219,11 @@ impl SettingsView {
                     cx.notify();
                 }
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if this.open && this.section == Section::Updates && window.is_window_active() {
+                    this.refresh_updater(cx);
+                }
+            }),
         ];
         let saved = settings_file::saved(cx);
         Self {
@@ -228,11 +244,81 @@ impl SettingsView {
             default_layout: saved.default_layout,
             markdown_handler: None,
             asking_default_app: false,
+            updater_status: None,
+            updater_last_checked: None,
+            updater_poll: None,
             shortcut_query,
             shortcuts: Vec::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn set_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = section;
+        if self.open {
+            self.set_open(true, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_updater(&mut self, cx: &mut Context<Self>) {
+        let status = updater::status(cx);
+        let last_checked = status
+            .map(|status| SharedString::from(updater::format_last_checked(status.last_checked_unix_secs())));
+        if self.updater_status != status || self.updater_last_checked != last_checked {
+            self.updater_status = status;
+            self.updater_last_checked = last_checked;
+            cx.notify();
+        }
+    }
+
+    fn sync_updater_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.section != Section::Updates || !updater::is_registered(cx) {
+            self.updater_poll = None;
+            return;
+        }
+        self.updater_status = updater::status(cx);
+        self.updater_last_checked = self.updater_status.map(|status| {
+            SharedString::from(updater::format_last_checked(status.last_checked_unix_secs()))
+        });
+        if self.updater_status.is_none() {
+            self.updater_poll = None;
+            return;
+        }
+        if self.updater_poll.is_some() {
+            return;
+        }
+        self.updater_poll = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(UPDATER_POLL_INTERVAL).await;
+                let keep_polling = this
+                    .update(cx, |this, cx| {
+                        if !this.open
+                            || this.section != Section::Updates
+                            || !updater::is_registered(cx)
+                        {
+                            this.updater_poll = None;
+                            return false;
+                        }
+                        this.refresh_updater(cx);
+                        if this.updater_status.is_none() {
+                            this.updater_poll = None;
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+            }
+        }));
     }
 
     pub(crate) fn set_sidebar_width(&mut self, width: gpui_kit::Pixels, cx: &mut Context<Self>) {
@@ -262,6 +348,7 @@ impl SettingsView {
             self.default_layout = saved.default_layout;
             self.markdown_handler = default_app::current();
         }
+        self.sync_updater_poll(window, cx);
         self.typography.update(cx, |typography, cx| {
             if open && self.section == Section::Typography {
                 typography.show_pickers(&self.focus_handle, window, cx);
@@ -277,14 +364,55 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
+        let sidebar_item = |section: Section, cx: &mut Context<Self>| {
+            let selected = section == self.section;
+            let muted = cx.theme().muted_foreground;
+            let foreground = cx.theme().sidebar_foreground;
+            Button::new(section.title())
+                .focus_ring(layout.keyboard_focus)
+                .ghost()
+                .small()
+                .w_full()
+                .h_7()
+                .px_1()
+                .selected(selected)
+                .accessibility_label(section.title())
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .text_size(crate::chrome::label_size())
+                        .child(
+                            Icon::new(section.icon()).small().text_color(if selected {
+                                foreground
+                            } else {
+                                muted
+                            }),
+                        )
+                        .child(
+                            div()
+                                .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
+                                .child(section.title()),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.section = section;
+                    this.focus_handle.focus(window, cx);
+                    this.set_open(true, window, cx);
+                    cx.notify();
+                }))
+        };
+        let border = cx.theme().border;
+        let sidebar_foreground = cx.theme().sidebar_foreground;
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w(window.rem_size() * layout.sidebar_rems)
             .h_full()
-            .text_color(theme.sidebar_foreground)
+            .text_color(sidebar_foreground)
             .child(
                 div()
                     .flex()
@@ -303,48 +431,13 @@ impl SettingsView {
                     .gap_0p5()
                     .pt_1()
                     .px_2()
-                    .children(Section::ALL.map(|section| {
-                        let selected = section == self.section;
-                        let muted = cx.theme().muted_foreground;
-                        let foreground = cx.theme().sidebar_foreground;
-                        Button::new(section.title())
-                            .focus_ring(layout.keyboard_focus)
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .h_7()
-                            .px_1()
-                            .selected(selected)
-                            .accessibility_label(section.title())
-                            .child(
-                                div()
-                                    .flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_size(crate::chrome::label_size())
-                                    .child(
-                                        Icon::new(section.icon()).small().text_color(if selected {
-                                            foreground
-                                        } else {
-                                            muted
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .when(selected, |this| {
-                                                this.font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .child(section.title()),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.section = section;
-                                this.focus_handle.focus(window, cx);
-                                this.set_open(true, window, cx);
-                                cx.notify();
-                            }))
-                    })),
+                    .children(
+                        Section::PREFERENCES
+                            .into_iter()
+                            .map(|section| sidebar_item(section, cx)),
+                    )
+                    .child(div().mx_1().my_1p5().h_px().bg(border))
+                    .child(sidebar_item(Section::Updates, cx)),
             )
     }
 
@@ -359,6 +452,7 @@ impl SettingsView {
             Section::Typography => self.render_typography(layout, cx).into_any_element(),
             Section::Editor => self.render_editor(layout, cx).into_any_element(),
             Section::Shortcuts => self.render_shortcuts(layout, cx),
+            Section::Updates => self.render_updates(layout, cx).into_any_element(),
         };
         let search = (self.section == Section::Shortcuts).then(|| self.shortcut_filter(cx));
         let column = || {
@@ -481,59 +575,11 @@ impl SettingsView {
                     }))
                 })),
         );
-        let card = |rows: Vec<AnyElement>| {
-            div()
-                .flex()
-                .flex_col()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.muted)
-                .overflow_hidden()
-                .children(rows.into_iter().enumerate().map(|(ix, row)| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .when(ix > 0, |this| {
-                            this.child(div().mx_4().h_px().bg(theme.border))
-                        })
-                        .child(row)
-                }))
-        };
+        let card = |rows: Vec<AnyElement>| settings_card(rows, cx);
         let muted = theme.muted_foreground;
         let switch_row =
             |label: &'static str, description: Option<&'static str>, switch: Switch| {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .min_h_10()
-                    .px_4()
-                    .py_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(div().text_size(crate::chrome::label_size()).child(label))
-                            .when_some(description, |this, description| {
-                                this.child(
-                                    div()
-                                        .text_size(crate::chrome::status_size())
-                                        .text_color(muted)
-                                        .child(description),
-                                )
-                            }),
-                    )
-                    .child(
-                        switch
-                            .focus_ring(layout.keyboard_focus)
-                            .accessibility_label(label),
-                    )
-                    .into_any_element()
+                settings_switch_row(label, description, switch, layout, cx)
             };
         let line_numbers = section(
             "Line numbers",
@@ -1021,6 +1067,256 @@ impl SettingsView {
         .into_any_element();
         Some(pane)
     }
+
+    fn render_updates(&self, layout: SettingsLayout, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let link = theme.link;
+        let link_hover = theme.link_hover;
+        let link_active = theme.link_active;
+        let ring = theme.ring;
+        let radius = theme.radius;
+        let status = self.updater_status;
+        let can_check = status.is_some_and(|status| status.can_check());
+        let status_line: SharedString = match self.updater_last_checked.clone() {
+            Some(last_checked) => last_checked,
+            None if updater::is_registered(cx) => {
+                "Updates couldn’t be initialized in this session.".into()
+            }
+            None => "In-app updates require the packaged macOS app.".into(),
+        };
+        let version_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_3()
+                    .child(img(crate::APP_ICON_ASSET).size_10().flex_none())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(crate::chrome::label_size())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Moonlit"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(crate::chrome::status_size())
+                                            .text_color(muted)
+                                            .child(format!(
+                                                "Version {}",
+                                                env!("CARGO_PKG_VERSION")
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(crate::chrome::status_size())
+                                    .text_color(muted)
+                                    .child(status_line),
+                            ),
+                    ),
+            )
+            .child(
+                Button::new("check-for-updates")
+                    .focus_ring(layout.keyboard_focus)
+                    .small()
+                    .outline()
+                    .label("Check for Updates…")
+                    .disabled(!can_check)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = updater::check_for_updates(cx);
+                        this.refresh_updater(cx);
+                    })),
+            )
+            .into_any_element();
+        let release_notes_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .min_h_10()
+            .px_4()
+            .py_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(crate::chrome::label_size())
+                    .child("Release notes"),
+            )
+            .child(
+                Link::new("release-notes")
+                    .href(updater::RELEASES_URL)
+                    .open_with(|url, _, _, cx| cx.open_url(url))
+                    .accessibility_label("View release notes on GitHub")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .py_0p5()
+                    .mr(rems(-0.25))
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .cursor_pointer()
+                    .text_size(crate::chrome::status_size())
+                    .text_color(link)
+                    .text_decoration_1()
+                    .text_decoration_color(link.opacity(0.5))
+                    .hover(move |style| {
+                        style
+                            .text_color(link_hover)
+                            .text_decoration_1()
+                            .text_decoration_color(link_hover)
+                    })
+                    .active(move |style| {
+                        style
+                            .text_color(link_active)
+                            .text_decoration_1()
+                            .text_decoration_color(link_active)
+                    })
+                    .when(layout.keyboard_focus, |this| {
+                        this.focus_visible(move |style| {
+                            style.border_color(ring).bg(ring.opacity(0.12))
+                        })
+                    })
+                    .child("View on GitHub")
+                    .child(Icon::new(IconName::ExternalLink).xsmall()),
+            )
+            .into_any_element();
+        let version_section = section(
+            "Version",
+            Some("Check for new releases and read what changed."),
+            None,
+            settings_card(vec![version_row, release_notes_row], cx),
+        );
+        let automatic_section = status.map(|status| {
+            let mut rows = vec![settings_switch_row(
+                "Automatically check for updates",
+                None,
+                Switch::new("auto-check-updates")
+                    .checked(status.automatically_checks())
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        updater::set_automatically_checks(*checked, cx);
+                        this.refresh_updater(cx);
+                    })),
+                layout,
+                cx,
+            )];
+            if status.automatically_checks() {
+                rows.push(settings_switch_row(
+                    "Download updates automatically",
+                    Some(
+                        "Download new versions in the background so they are ready to install \
+                         on relaunch.",
+                    ),
+                    Switch::new("auto-download-updates")
+                        .checked(status.automatically_downloads())
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            updater::set_automatically_downloads(*checked, cx);
+                            this.refresh_updater(cx);
+                        })),
+                    layout,
+                    cx,
+                ));
+            }
+            section(
+                "Automatic updates",
+                Some("Check for new versions in the background."),
+                None,
+                settings_card(rows, cx),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(rems(layout.section_gap_rems))
+            .child(version_section)
+            .children(automatic_section)
+    }
+}
+
+fn settings_card(rows: Vec<AnyElement>, cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    let border = theme.border;
+    div()
+        .flex()
+        .flex_col()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(border)
+        .bg(theme.muted)
+        .overflow_hidden()
+        .children(rows.into_iter().enumerate().map(|(ix, row)| {
+            div()
+                .flex()
+                .flex_col()
+                .when(ix > 0, |this| this.child(div().mx_4().h_px().bg(border)))
+                .child(row)
+        }))
+}
+
+fn settings_switch_row(
+    label: &'static str,
+    description: Option<&'static str>,
+    switch: Switch,
+    layout: SettingsLayout,
+    cx: &App,
+) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .min_h_10()
+        .px_4()
+        .py_2()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_size(crate::chrome::label_size()).child(label))
+                .when_some(description, |this, description| {
+                    this.child(
+                        div()
+                            .text_size(crate::chrome::status_size())
+                            .text_color(muted)
+                            .child(description),
+                    )
+                }),
+        )
+        .child(
+            switch
+                .focus_ring(layout.keyboard_focus)
+                .accessibility_label(label),
+        )
+        .into_any_element()
 }
 
 fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
