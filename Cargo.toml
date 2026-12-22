@@ -30,6 +30,7 @@ gpui-kit = { version = "0.7.3", features = [
     "tree-sitter-yaml",
 ] }
 markdown = { path = "crates/markdown" }
+mermaid = { path = "crates/mermaid" }
 # EXTERNAL(gpui-kit): Match the tree-sitter version gpui-kit links so edit types unify.
 tree-sitter = "0.26"
 workspace = { path = "crates/workspace" }

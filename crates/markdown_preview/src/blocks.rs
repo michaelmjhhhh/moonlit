@@ -9,15 +9,19 @@ fn tabular_nums() -> FontFeatures {
 }
 
 use gpui_kit::assets::IconName as AssetIcon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
+};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, Entity, FontFeatures, FontStyle, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement, LineLayout,
-    ObjectFit, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    StrikethroughStyle, Styled as _, StyledImage as _, StyledText, TextAlign, TextLayout,
-    UnderlineStyle, WeakEntity, WrapBoundary, WrappedLineLayout, canvas, div, fill, img, point,
-    prelude::FluentBuilder as _, px, relative, rems, size,
+    HighlightStyle, Hsla, ImageSource, InteractiveElement as _, InteractiveText, IntoElement,
+    LineLayout, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle, SharedString,
+    Size, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
+    StyledText, TextAlign, TextLayout, UnderlineStyle, WeakEntity, WrapBoundary,
+    WrappedLineLayout, canvas, div, fill, img, point, prelude::FluentBuilder as _, px, relative,
+    rems, size,
 };
 use markdown::{
     Block, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Footnote, Heading, Image,
@@ -27,6 +31,10 @@ use markdown::{
 use crate::MarkdownPreview;
 use crate::code_highlight::CodeHighlights;
 use crate::image_cache::PreviewImageCache;
+use crate::mermaid::{
+    DiagramKey, DiagramView, MermaidDiagrams, count_mermaid_in_kind, is_mermaid_code,
+    mermaid_zoom_ticks,
+};
 use crate::preview::MarkdownPreviewEvent;
 
 const MAX_READING_WIDTH_REMS: f32 = 38.;
@@ -43,6 +51,7 @@ pub(crate) struct BlockLayout {
     pub(crate) readable_line_length: bool,
     pub(crate) side_padding: Pixels,
     pub(crate) code_highlights: Arc<CodeHighlights>,
+    pub(crate) mermaid: Entity<MermaidDiagrams>,
     pub(crate) preview: WeakEntity<MarkdownPreview>,
 }
 
@@ -63,16 +72,29 @@ pub(crate) fn render_block(
         readable_line_length,
         side_padding,
         code_highlights,
+        mermaid,
         preview,
     } = layout;
     let font_scale = *font_scale;
-    let mut renderer = BlockRenderer::new(base_dir, image_cache, code_highlights, preview, cx);
+    let mut renderer = BlockRenderer::new(
+        base_dir,
+        image_cache,
+        code_highlights,
+        mermaid.read(cx),
+        preview,
+        cx,
+    );
     renderer.block_start = block.source_range().start;
     renderer.font_scale = font_scale;
     renderer.palette.inline_code_font_family = inline_code_family.clone();
     renderer.palette.note_reference_font_family = note_reference_family.clone();
     let (content, continues_list) = match (block.kind(), list_items) {
         (BlockKind::List(list), Some(items)) => {
+            renderer.mermaid_index = list.items()[..items.start]
+                .iter()
+                .flat_map(|item| item.children())
+                .map(count_mermaid_in_kind)
+                .sum();
             let continues = items.end < list.items().len();
             (renderer.render_list_items(list, items), continues)
         }
@@ -115,6 +137,7 @@ pub(crate) fn render_block(
 }
 
 struct Palette {
+    background: Hsla,
     foreground: Hsla,
     muted: Hsla,
     muted_foreground: Hsla,
@@ -144,10 +167,12 @@ struct BlockRenderer<'a> {
     base_dir: Option<&'a Arc<Path>>,
     image_cache: &'a Entity<PreviewImageCache>,
     code_highlights: &'a CodeHighlights,
+    mermaid: &'a MermaidDiagrams,
     preview: &'a WeakEntity<MarkdownPreview>,
     palette: Palette,
     next_id: usize,
     block_start: usize,
+    mermaid_index: usize,
     font_scale: f32,
     line_height: f32,
 }
@@ -157,6 +182,7 @@ impl<'a> BlockRenderer<'a> {
         base_dir: Option<&'a Arc<Path>>,
         image_cache: &'a Entity<PreviewImageCache>,
         code_highlights: &'a CodeHighlights,
+        mermaid: &'a MermaidDiagrams,
         preview: &'a WeakEntity<MarkdownPreview>,
         cx: &App,
     ) -> Self {
@@ -166,8 +192,10 @@ impl<'a> BlockRenderer<'a> {
             base_dir,
             image_cache,
             code_highlights,
+            mermaid,
             preview,
             palette: Palette {
+                background: theme.background,
                 foreground: theme.foreground,
                 muted: theme.muted,
                 muted_foreground: theme.muted_foreground,
@@ -200,6 +228,7 @@ impl<'a> BlockRenderer<'a> {
             },
             next_id: 0,
             block_start: 0,
+            mermaid_index: 0,
             font_scale: 1.,
             line_height: BODY_LINE_HEIGHT,
         }
@@ -425,6 +454,18 @@ impl<'a> BlockRenderer<'a> {
     }
 
     fn render_code(&mut self, code: &CodeBlock) -> AnyElement {
+        if is_mermaid_code(code) {
+            let key = DiagramKey {
+                block_start: self.block_start,
+                index: self.mermaid_index,
+            };
+            self.mermaid_index += 1;
+            return self.render_mermaid(code, key);
+        }
+        self.render_code_card(code, None)
+    }
+
+    fn render_code_card(&mut self, code: &CodeBlock, status: Option<&'static str>) -> AnyElement {
         let scroll_id = self.next_id("code");
         let copy_id = self.next_id("copy-code");
         let palette = &self.palette;
@@ -445,6 +486,7 @@ impl<'a> BlockRenderer<'a> {
                 div()
                     .flex()
                     .items_center()
+                    .gap_2()
                     .pl_4()
                     .pr_2()
                     .pt_2()
@@ -462,22 +504,256 @@ impl<'a> BlockRenderer<'a> {
                                     .map(|language| SharedString::from(language.clone())),
                             ),
                     )
+                    .when_some(status, |this, status| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .font_family(palette.ui_font_family.clone())
+                                .text_xs()
+                                .text_color(palette.muted_foreground)
+                                .child(status),
+                        )
+                    })
                     .child(copy.xsmall()),
             )
+            .child(self.render_code_body(code, scroll_id))
+            .into_any_element()
+    }
+
+    fn render_code_body(&self, code: &CodeBlock, scroll_id: ElementId) -> AnyElement {
+        let palette = &self.palette;
+        div()
+            .id(scroll_id)
+            .flex()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .px_4()
+            .pt_1()
+            .pb_3()
+            .font_family(palette.mono_font_family.clone())
+            .text_size(rems(0.8125 * self.font_scale))
+            .line_height(relative(1.6))
+            .whitespace_nowrap()
+            .child(div().flex_none().child(self.render_code_text(code)))
+            .into_any_element()
+    }
+
+    fn render_mermaid(&mut self, code: &CodeBlock, key: DiagramKey) -> AnyElement {
+        match self.mermaid.view(code.code()) {
+            DiagramView::Ready { image, base_size } => {
+                self.render_mermaid_card(code, key, image, base_size)
+            }
+            DiagramView::Pending {
+                fallback: Some((image, base_size)),
+            } => self.render_mermaid_card(code, key, image, base_size),
+            DiagramView::Pending { fallback: None } => {
+                self.render_code_card(code, Some("Rendering…"))
+            }
+            DiagramView::Failed => self.render_code_card(code, None),
+        }
+    }
+
+    fn render_mermaid_card(
+        &mut self,
+        code: &CodeBlock,
+        key: DiagramKey,
+        image: Arc<RenderImage>,
+        base_size: Size<Pixels>,
+    ) -> AnyElement {
+        let showing_code = self.mermaid.is_showing_code(key);
+        let zoom = self.mermaid.zoom_level(key);
+        let scroll_handle = self.mermaid.scroll_handle(key);
+        let zoomed = !showing_code && (zoom - 1.0).abs() > 0.005;
+
+        let preview_tab_id = SharedString::from(format!(
+            "mermaid-preview-{}-{}",
+            key.block_start, key.index
+        ));
+        let code_tab_id =
+            SharedString::from(format!("mermaid-code-{}-{}", key.block_start, key.index));
+        let copy_id =
+            SharedString::from(format!("mermaid-copy-{}-{}", key.block_start, key.index));
+        let reset_id =
+            SharedString::from(format!("mermaid-reset-{}-{}", key.block_start, key.index));
+        let scroll_id = ElementId::from(SharedString::from(format!(
+            "mermaid-body-{}-{}",
+            key.block_start, key.index
+        )));
+
+        let preview_for_diagram = self.preview.clone();
+        let preview_for_code = self.preview.clone();
+        let preview_for_reset = self.preview.clone();
+        let source_for_reset = code.code().clone();
+
+        let copy = gpui_kit::component::clipboard::Clipboard::new(copy_id)
+            .value(SharedString::from(code.code().clone()))
+            .accessibility_label("Copy Mermaid source")
+            .tooltip("Copy Mermaid source");
+
+        let palette = &self.palette;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pl_2()
+            .pr_2()
+            .py_1p5()
+            .font_family(palette.ui_font_family.clone())
             .child(
                 div()
-                    .id(scroll_id)
                     .flex()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .px_4()
-                    .pt_1()
-                    .pb_3()
-                    .font_family(palette.mono_font_family.clone())
-                    .text_size(rems(0.8125 * self.font_scale))
-                    .line_height(relative(1.6))
-                    .whitespace_nowrap()
-                    .child(div().flex_none().child(self.render_code_text(code))),
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new(preview_tab_id)
+                            .xsmall()
+                            .ghost()
+                            .label("Preview")
+                            .selected(!showing_code)
+                            .on_click(move |_, _, cx| {
+                                preview_for_diagram
+                                    .update(cx, |preview, cx| {
+                                        preview.set_mermaid_showing_code(key, false, cx);
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .child(
+                        Button::new(code_tab_id)
+                            .xsmall()
+                            .ghost()
+                            .label("Code")
+                            .selected(showing_code)
+                            .on_click(move |_, _, cx| {
+                                preview_for_code
+                                    .update(cx, |preview, cx| {
+                                        preview.set_mermaid_showing_code(key, true, cx);
+                                    })
+                                    .ok();
+                            }),
+                    ),
+            )
+            .when(zoomed, |this| {
+                let pct = (zoom * 100.0).round() as i32;
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_features(tabular_nums())
+                                .text_color(palette.muted_foreground)
+                                .child(SharedString::from(format!("{pct}%"))),
+                        )
+                        .child(
+                            Button::new(reset_id)
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(AssetIcon::RotateCcw).xsmall())
+                                .text_color(palette.muted_foreground)
+                                .accessibility_label("Reset zoom")
+                                .tooltip("Reset zoom")
+                                .on_click(move |_, _, cx| {
+                                    preview_for_reset
+                                        .update(cx, |preview, cx| {
+                                            preview.reset_mermaid_zoom(
+                                                key,
+                                                source_for_reset.clone(),
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                }),
+                        ),
+                )
+            })
+            .child(copy.xsmall());
+
+        let body = if showing_code {
+            self.render_code_body(code, scroll_id)
+        } else {
+            self.render_mermaid_body(
+                key,
+                code.code().clone(),
+                image,
+                base_size,
+                zoom,
+                scroll_id,
+                scroll_handle,
+            )
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .rounded(self.palette.radius_lg)
+            .border_1()
+            .border_color(self.palette.border)
+            .bg(self.palette.code_background)
+            .overflow_hidden()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_mermaid_body(
+        &self,
+        key: DiagramKey,
+        source: Arc<str>,
+        image: Arc<RenderImage>,
+        base_size: Size<Pixels>,
+        zoom: f32,
+        scroll_id: ElementId,
+        scroll_handle: Option<ScrollHandle>,
+    ) -> AnyElement {
+        let display_width = base_size.width * zoom;
+        let display_height = base_size.height * zoom;
+        let preview = self.preview.clone();
+        let mut container = div()
+            .id(scroll_id)
+            .w_full()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .border_t_1()
+            .border_color(self.palette.border.opacity(0.6))
+            .bg(self.palette.background)
+            .on_scroll_wheel(move |event, _, cx| {
+                if !(event.modifiers.control || event.modifiers.platform) {
+                    return;
+                }
+                let ticks = mermaid_zoom_ticks(event.delta);
+                if ticks != 0.0 {
+                    preview
+                        .update(cx, |preview, cx| {
+                            preview.zoom_mermaid(key, source.clone(), ticks, cx);
+                        })
+                        .ok();
+                }
+                cx.stop_propagation();
+            });
+        if let Some(handle) = scroll_handle {
+            container = container.track_scroll(&handle);
+        }
+        container
+            .child(
+                div()
+                    .min_w_full()
+                    .flex()
+                    .justify_center()
+                    .p_4()
+                    .child(
+                        img(ImageSource::Render(image))
+                            .flex_none()
+                            .w(display_width)
+                            .h(display_height),
+                    ),
             )
             .into_any_element()
     }

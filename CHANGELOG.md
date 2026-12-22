@@ -33,6 +33,7 @@ Groups, in this order:
 
 ### Added
 
+- Render `mermaid` fenced code blocks as themed diagrams in the Markdown preview with Preview/Code switching and Ctrl/Cmd-scroll zoom.
 - Automatically open or switch to the last file you viewed when switching between folders.
 
 ### Changed

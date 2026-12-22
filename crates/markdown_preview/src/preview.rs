@@ -26,6 +26,9 @@ use crate::blocks::{
 };
 use crate::code_highlight::{CodeHighlights, Highlighters};
 use crate::image_cache::PreviewImageCache;
+use crate::mermaid::{
+    DiagramKey, MERMAID_ZOOM_STEP, MermaidDiagrams, block_contains_mermaid, build_mermaid_theme,
+};
 use crate::rows::PreviewRows;
 
 gpui_kit::actions!(
@@ -96,6 +99,7 @@ pub struct MarkdownPreview {
     top_padding: Pixels,
     bottom_padding: Pixels,
     image_cache: Option<Entity<PreviewImageCache>>,
+    mermaid: Entity<MermaidDiagrams>,
     suspended_scroll: Option<(usize, Pixels)>,
     pending_reveal_offset: Option<usize>,
     font_family: Option<gpui_kit::SharedString>,
@@ -126,6 +130,7 @@ impl MarkdownPreview {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let list_state = ListState::new(0, ListAlignment::Top, OVERDRAW);
         let preview = cx.weak_entity();
+        let mermaid = MermaidDiagrams::new(preview.clone(), cx);
         // EXTERNAL(gpui): `ListState::set_scroll_handler` fires only on wheel/trackpad input, not programmatic scroll.
         list_state.set_scroll_handler({
             let preview = preview.clone();
@@ -155,6 +160,7 @@ impl MarkdownPreview {
             top_padding: px(40.),
             bottom_padding: px(64.),
             image_cache: Some(PreviewImageCache::new(cx)),
+            mermaid,
             suspended_scroll: None,
             pending_reveal_offset: None,
             font_family: None,
@@ -176,7 +182,7 @@ impl MarkdownPreview {
             highlighters: Arc::default(),
             highlight_task: None,
             highlight_cancel: None,
-            _theme_changed: cx.observe_global::<Theme>(Self::refresh_code_highlights),
+            _theme_changed: cx.observe_global::<Theme>(Self::on_theme_changed),
         }
     }
 
@@ -213,6 +219,7 @@ impl MarkdownPreview {
             self.cancel_highlight();
             self.list_state.reset(0);
             self.reset_image_cache(cx);
+            self.mermaid.update(cx, |diagrams, cx| diagrams.clear(cx));
         }
         cx.notify();
     }
@@ -225,6 +232,9 @@ impl MarkdownPreview {
     ) {
         self.font_family = Some(family);
         self.font_scale = scale.clamp(0.5, 4.);
+        if self.active {
+            self.sync_mermaid(cx);
+        }
         self.list_state
             .remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
@@ -361,6 +371,7 @@ impl MarkdownPreview {
         self.chunk_lists = false;
         self.list_state.reset(0);
         self.reset_image_cache(cx);
+        self.mermaid.update(cx, |diagrams, cx| diagrams.clear(cx));
         self.replace_on_next_parse = true;
         self.last_parse_at = None;
         self.pending_source = None;
@@ -687,6 +698,7 @@ impl MarkdownPreview {
         );
         free_off_ui_thread(previous, blocks, cx);
         self.refresh_code_highlights(cx);
+        self.sync_mermaid(cx);
         if let Some(scroll) = splice_scroll {
             self.list_state.scroll_to(scroll);
         }
@@ -713,6 +725,86 @@ impl MarkdownPreview {
         }
         cx.emit(MarkdownPreviewEvent::DocumentChanged);
         cx.notify();
+    }
+
+    fn on_theme_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_code_highlights(cx);
+        if self.active {
+            self.sync_mermaid(cx);
+        }
+    }
+
+    fn sync_mermaid(&mut self, cx: &mut Context<Self>) {
+        let font_family = self
+            .font_family
+            .clone()
+            .unwrap_or_else(|| cx.theme().font_family.clone());
+        let theme = build_mermaid_theme(&font_family, cx.theme());
+        let document = self.document.clone();
+        self.mermaid
+            .update(cx, |diagrams, cx| diagrams.sync(&document, theme, cx));
+    }
+
+    pub(crate) fn on_mermaid_updated(&mut self, cx: &mut Context<Self>) {
+        self.remeasure_mermaid_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn set_mermaid_showing_code(
+        &mut self,
+        key: DiagramKey,
+        show_code: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .mermaid
+            .update(cx, |diagrams, _| diagrams.set_showing_code(key, show_code));
+        if changed {
+            self.remeasure_mermaid_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn zoom_mermaid(
+        &mut self,
+        key: DiagramKey,
+        source: Arc<str>,
+        delta_ticks: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.mermaid.update(cx, |diagrams, cx| {
+            let next = diagrams.zoom_level(key) + delta_ticks * MERMAID_ZOOM_STEP;
+            diagrams.set_zoom_level(key, source, next, cx)
+        });
+        if changed {
+            self.remeasure_mermaid_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_mermaid_zoom(
+        &mut self,
+        key: DiagramKey,
+        source: Arc<str>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.mermaid.update(cx, |diagrams, cx| {
+            diagrams.set_zoom_level(key, source, 1.0, cx)
+        });
+        if changed {
+            self.remeasure_mermaid_rows();
+            cx.notify();
+        }
+    }
+
+    fn remeasure_mermaid_rows(&self) {
+        let count = self.rows.len(&self.document);
+        for ix in 0..count {
+            let block = &self.document.blocks()[self.rows.block_ix(ix)];
+            if block_contains_mermaid(block.kind()) {
+                self.list_state.remeasure_items(ix..ix + 1);
+            }
+        }
     }
 
     fn refresh_code_highlights(&mut self, cx: &mut Context<Self>) {
@@ -895,6 +987,7 @@ impl Render for MarkdownPreview {
             side_padding: window.rem_size() * side,
             readable_line_length: self.readable_line_length,
             code_highlights: self.code_highlights.clone(),
+            mermaid: self.mermaid.clone(),
             preview: cx.weak_entity(),
         };
         let base_dir = self.base_dir.clone();
