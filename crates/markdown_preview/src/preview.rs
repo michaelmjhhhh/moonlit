@@ -750,21 +750,6 @@ impl MarkdownPreview {
         cx.notify();
     }
 
-    pub(crate) fn set_mermaid_showing_code(
-        &mut self,
-        key: DiagramKey,
-        show_code: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let changed = self
-            .mermaid
-            .update(cx, |diagrams, _| diagrams.set_showing_code(key, show_code));
-        if changed {
-            self.remeasure_mermaid_rows();
-            cx.notify();
-        }
-    }
-
     pub(crate) fn zoom_mermaid(
         &mut self,
         key: DiagramKey,

@@ -163,7 +163,6 @@ pub(crate) struct MermaidDiagrams {
     theme: Option<MermaidTheme>,
     cache: HashMap<Arc<str>, CachedDiagram>,
     order: Vec<(DiagramKey, Arc<str>)>,
-    showing_code: HashSet<DiagramKey>,
     zoom_levels: HashMap<DiagramKey, f32>,
     scroll_handles: HashMap<DiagramKey, ScrollHandle>,
     zoom_debounce: HashMap<DiagramKey, Task<()>>,
@@ -176,7 +175,6 @@ impl MermaidDiagrams {
             theme: None,
             cache: HashMap::default(),
             order: Vec::new(),
-            showing_code: HashSet::default(),
             zoom_levels: HashMap::default(),
             scroll_handles: HashMap::default(),
             zoom_debounce: HashMap::default(),
@@ -193,7 +191,6 @@ impl MermaidDiagrams {
         }
         self.theme = None;
         self.order.clear();
-        self.showing_code.clear();
         self.zoom_levels.clear();
         self.scroll_handles.clear();
         self.zoom_debounce.clear();
@@ -220,7 +217,6 @@ impl MermaidDiagrams {
             if !self.cache.is_empty() || !self.order.is_empty() {
                 self.drop_all_cached(cx);
                 self.order.clear();
-                self.showing_code.clear();
                 self.zoom_levels.clear();
                 self.scroll_handles.clear();
                 self.zoom_debounce.clear();
@@ -319,7 +315,6 @@ impl MermaidDiagrams {
 
     fn prune_view_state(&mut self) {
         let active_keys: HashSet<DiagramKey> = self.order.iter().map(|(key, _)| *key).collect();
-        self.showing_code.retain(|key| active_keys.contains(key));
         self.zoom_levels.retain(|key, _| active_keys.contains(key));
         self.scroll_handles
             .retain(|key, _| active_keys.contains(key));
@@ -343,18 +338,6 @@ impl MermaidDiagrams {
                     .as_ref()
                     .map(|(img, scale)| (img.clone(), mermaid_base_size(img, *scale))),
             },
-        }
-    }
-
-    pub(crate) fn is_showing_code(&self, key: DiagramKey) -> bool {
-        self.showing_code.contains(&key)
-    }
-
-    pub(crate) fn set_showing_code(&mut self, key: DiagramKey, show_code: bool) -> bool {
-        if show_code {
-            self.showing_code.insert(key)
-        } else {
-            self.showing_code.remove(&key)
         }
     }
 

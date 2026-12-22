@@ -11,9 +11,7 @@ fn tabular_nums() -> FontFeatures {
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, Entity, FontFeatures, FontStyle, FontWeight,
     HighlightStyle, Hsla, ImageSource, InteractiveElement as _, InteractiveText, IntoElement,
@@ -560,17 +558,10 @@ impl<'a> BlockRenderer<'a> {
         image: Arc<RenderImage>,
         base_size: Size<Pixels>,
     ) -> AnyElement {
-        let showing_code = self.mermaid.is_showing_code(key);
         let zoom = self.mermaid.zoom_level(key);
         let scroll_handle = self.mermaid.scroll_handle(key);
-        let zoomed = !showing_code && (zoom - 1.0).abs() > 0.005;
+        let zoomed = (zoom - 1.0).abs() > 0.005;
 
-        let preview_tab_id = SharedString::from(format!(
-            "mermaid-preview-{}-{}",
-            key.block_start, key.index
-        ));
-        let code_tab_id =
-            SharedString::from(format!("mermaid-code-{}-{}", key.block_start, key.index));
         let copy_id =
             SharedString::from(format!("mermaid-copy-{}-{}", key.block_start, key.index));
         let reset_id =
@@ -580,8 +571,6 @@ impl<'a> BlockRenderer<'a> {
             key.block_start, key.index
         )));
 
-        let preview_for_diagram = self.preview.clone();
-        let preview_for_code = self.preview.clone();
         let preview_for_reset = self.preview.clone();
         let source_for_reset = code.code().clone();
 
@@ -591,114 +580,67 @@ impl<'a> BlockRenderer<'a> {
             .tooltip("Copy Mermaid source");
 
         let palette = &self.palette;
-        let header = div()
+        let controls = div()
+            .absolute()
+            .top_2()
+            .right_2()
             .flex()
             .items_center()
-            .gap_2()
-            .pl_2()
-            .pr_2()
-            .py_1p5()
+            .gap_1()
+            .px_1()
+            .py_0p5()
+            .rounded(palette.radius)
+            .bg(palette.background.opacity(0.85))
             .font_family(palette.ui_font_family.clone())
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new(preview_tab_id)
-                            .xsmall()
-                            .ghost()
-                            .label("Preview")
-                            .selected(!showing_code)
-                            .on_click(move |_, _, cx| {
-                                preview_for_diagram
-                                    .update(cx, |preview, cx| {
-                                        preview.set_mermaid_showing_code(key, false, cx);
-                                    })
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        Button::new(code_tab_id)
-                            .xsmall()
-                            .ghost()
-                            .label("Code")
-                            .selected(showing_code)
-                            .on_click(move |_, _, cx| {
-                                preview_for_code
-                                    .update(cx, |preview, cx| {
-                                        preview.set_mermaid_showing_code(key, true, cx);
-                                    })
-                                    .ok();
-                            }),
-                    ),
-            )
             .when(zoomed, |this| {
                 let pct = (zoom * 100.0).round() as i32;
                 this.child(
                     div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_features(tabular_nums())
-                                .text_color(palette.muted_foreground)
-                                .child(SharedString::from(format!("{pct}%"))),
-                        )
-                        .child(
-                            Button::new(reset_id)
-                                .xsmall()
-                                .ghost()
-                                .icon(Icon::new(AssetIcon::RotateCcw).xsmall())
-                                .text_color(palette.muted_foreground)
-                                .accessibility_label("Reset zoom")
-                                .tooltip("Reset zoom")
-                                .on_click(move |_, _, cx| {
-                                    preview_for_reset
-                                        .update(cx, |preview, cx| {
-                                            preview.reset_mermaid_zoom(
-                                                key,
-                                                source_for_reset.clone(),
-                                                cx,
-                                            );
-                                        })
-                                        .ok();
-                                }),
-                        ),
+                        .pl_1()
+                        .text_xs()
+                        .font_features(tabular_nums())
+                        .text_color(palette.muted_foreground)
+                        .child(SharedString::from(format!("{pct}%"))),
+                )
+                .child(
+                    Button::new(reset_id)
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(AssetIcon::RotateCcw).xsmall())
+                        .text_color(palette.muted_foreground)
+                        .accessibility_label("Reset zoom")
+                        .tooltip("Reset zoom")
+                        .on_click(move |_, _, cx| {
+                            preview_for_reset
+                                .update(cx, |preview, cx| {
+                                    preview.reset_mermaid_zoom(key, source_for_reset.clone(), cx);
+                                })
+                                .ok();
+                        }),
                 )
             })
             .child(copy.xsmall());
 
-        let body = if showing_code {
-            self.render_code_body(code, scroll_id)
-        } else {
-            self.render_mermaid_body(
-                key,
-                code.code().clone(),
-                image,
-                base_size,
-                zoom,
-                scroll_id,
-                scroll_handle,
-            )
-        };
+        let body = self.render_mermaid_body(
+            key,
+            code.code().clone(),
+            image,
+            base_size,
+            zoom,
+            scroll_id,
+            scroll_handle,
+        );
 
         div()
-            .flex()
-            .flex_col()
+            .relative()
             .min_w_0()
             .rounded(self.palette.radius_lg)
             .border_1()
             .border_color(self.palette.border)
-            .bg(self.palette.code_background)
+            .bg(self.palette.background)
             .overflow_hidden()
-            .child(header)
             .child(body)
+            .child(controls)
             .into_any_element()
     }
 
@@ -722,9 +664,6 @@ impl<'a> BlockRenderer<'a> {
             .w_full()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
-            .border_t_1()
-            .border_color(self.palette.border.opacity(0.6))
-            .bg(self.palette.background)
             .on_scroll_wheel(move |event, _, cx| {
                 if !(event.modifiers.control || event.modifiers.platform) {
                     return;
