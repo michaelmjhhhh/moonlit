@@ -268,8 +268,6 @@ pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
                 if let Some(id) = default_selector(font, db) {
                     return Some(id);
                 }
-                // fontdb does not resolve CSS system keywords like "system-ui",
-                // so fall back to sans-serif and then any available face.
                 let sans = usvg::fontdb::Query {
                     families: &[usvg::fontdb::Family::SansSerif],
                     ..Default::default()
@@ -416,7 +414,7 @@ fn push_xml_escaped(xml: &mut String, text: &str) {
             '>' => xml.push_str("&gt;"),
             '"' => xml.push_str("&quot;"),
             '\'' => xml.push_str("&apos;"),
-            // Strip XML 1.0 illegal control characters.
+            // EXTERNAL(xml): Strip XML 1.0 illegal control characters.
             '\x00'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' => {}
             _ => xml.push(ch),
         }
@@ -437,8 +435,6 @@ fn to_merman_config(theme: &MermaidTheme) -> Result<merman::SourcePresentationCo
             "look": "classic",
             "secure": secure_keys,
             "fontFamily": theme.font_family,
-            // resvg can't rasterize HTML `<foreignObject>` labels, so merman's
-            // raster-safe pipeline replaces them with wrapped native SVG text.
             "htmlLabels": true,
             "flowchart": {
                 "htmlLabels": true,

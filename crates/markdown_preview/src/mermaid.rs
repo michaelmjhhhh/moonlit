@@ -4,7 +4,7 @@ use std::time::Duration;
 use foldhash::{HashMap, HashSet};
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Hsla, ParsedSvg, Pixels, RenderImage, Rgba,
+    App, AppContext as _, Context, Entity, Hsla, ImageId, ParsedSvg, Pixels, RenderImage, Rgba,
     SMOOTH_SVG_SCALE_FACTOR, ScrollDelta, ScrollHandle, Size, Task, WeakEntity, px, size,
 };
 use markdown::{BlockKind, CodeBlock, MarkdownDocument};
@@ -48,12 +48,12 @@ struct CachedDiagram {
 }
 
 impl CachedDiagram {
-    fn collect_images(&self, out: &mut Vec<Arc<RenderImage>>) {
-        if let Some(Ok(image)) = &self.render_image {
-            out.push(image.clone());
+    fn take_images(&mut self, out: &mut Vec<Arc<RenderImage>>) {
+        if let Some(Ok(image)) = self.render_image.take() {
+            out.push(image);
         }
-        if let Some((fallback, _)) = &self.fallback_image {
-            out.push(fallback.clone());
+        if let Some((fallback, _)) = self.fallback_image.take() {
+            out.push(fallback);
         }
     }
 
@@ -73,6 +73,7 @@ pub(crate) struct MermaidDiagrams {
     theme: Option<MermaidTheme>,
     next_generation: u64,
     cache: HashMap<Arc<str>, CachedDiagram>,
+    image_refs: HashMap<ImageId, usize>,
     order: Vec<(DiagramKey, Arc<str>)>,
     mermaid_rows: Vec<usize>,
     source_rows: HashMap<Arc<str>, Vec<usize>>,
@@ -91,6 +92,7 @@ impl MermaidDiagrams {
             theme: None,
             next_generation: 1,
             cache: HashMap::default(),
+            image_refs: HashMap::default(),
             order: Vec::new(),
             mermaid_rows: Vec::new(),
             source_rows: HashMap::default(),
@@ -112,11 +114,41 @@ impl MermaidDiagrams {
         generation
     }
 
-    pub(crate) fn clear(&mut self, cx: &mut App) {
-        let mut images = Vec::new();
-        for cached in std::mem::take(&mut self.cache).into_values() {
-            cached.collect_images(&mut images);
+    fn retain_image(&mut self, image: &Arc<RenderImage>) {
+        *self.image_refs.entry(image.id).or_default() += 1;
+    }
+
+    fn release_image(&mut self, image: Arc<RenderImage>, to_drop: &mut Vec<Arc<RenderImage>>) {
+        let Some(count) = self.image_refs.get_mut(&image.id) else {
+            to_drop.push(image);
+            return;
+        };
+        if *count <= 1 {
+            self.image_refs.remove(&image.id);
+            to_drop.push(image);
+        } else {
+            *count -= 1;
         }
+    }
+
+    fn release_images(
+        &mut self,
+        images: Vec<Arc<RenderImage>>,
+        to_drop: &mut Vec<Arc<RenderImage>>,
+    ) {
+        for image in images {
+            self.release_image(image, to_drop);
+        }
+    }
+
+    pub(crate) fn clear(&mut self, cx: &mut App) {
+        let mut released = Vec::new();
+        for mut cached in std::mem::take(&mut self.cache).into_values() {
+            cached.take_images(&mut released);
+        }
+        let mut to_drop = Vec::new();
+        self.release_images(released, &mut to_drop);
+        self.image_refs.clear();
         self.theme = None;
         self.order.clear();
         self.mermaid_rows.clear();
@@ -127,7 +159,7 @@ impl MermaidDiagrams {
         self.zoom_levels.clear();
         self.scroll_handles.clear();
         self.zoom_debounce.clear();
-        drop_unused_images(images, &self.cache, cx);
+        defer_drop_images(to_drop, cx);
     }
 
     pub(crate) fn sync(
@@ -154,15 +186,17 @@ impl MermaidDiagrams {
 
         if new_order.is_empty() {
             if !self.cache.is_empty() || !self.order.is_empty() {
-                let mut images = Vec::new();
-                for cached in std::mem::take(&mut self.cache).into_values() {
-                    cached.collect_images(&mut images);
+                let mut released = Vec::new();
+                for mut cached in std::mem::take(&mut self.cache).into_values() {
+                    cached.take_images(&mut released);
                 }
+                let mut to_drop = Vec::new();
+                self.release_images(released, &mut to_drop);
                 self.order.clear();
                 self.zoom_levels.clear();
                 self.scroll_handles.clear();
                 self.zoom_debounce.clear();
-                drop_unused_images(images, &self.cache, cx);
+                defer_drop_images(to_drop, cx);
             }
             self.theme = Some(theme);
             return Vec::new();
@@ -174,7 +208,7 @@ impl MermaidDiagrams {
         self.ensure_scroll_handles();
 
         let max_scales = compute_max_scales(&self.source_keys, &self.zoom_levels);
-        let mut discarded = Vec::new();
+        let mut to_drop = Vec::new();
         if theme_changed {
             let old_cache = std::mem::take(&mut self.cache);
             let order_snapshot = self.order.clone();
@@ -197,11 +231,13 @@ impl MermaidDiagrams {
                     self.spawn_initial_render(source.clone(), theme.clone(), scale, fallback, cx);
                 self.cache.insert(source.clone(), cached);
             }
-            for cached in old_cache.into_values() {
-                cached.collect_images(&mut discarded);
+            let mut released = Vec::new();
+            for mut cached in old_cache.into_values() {
+                cached.take_images(&mut released);
             }
+            self.release_images(released, &mut to_drop);
             self.theme = Some(theme);
-            drop_unused_images(discarded, &self.cache, cx);
+            defer_drop_images(to_drop, cx);
             return if view_state_changed {
                 self.mermaid_rows.clone()
             } else {
@@ -226,17 +262,17 @@ impl MermaidDiagrams {
         }
 
         let new_sources: HashSet<&Arc<str>> = order_snapshot.iter().map(|(_, s)| s).collect();
+        let mut released = Vec::new();
         self.cache.retain(|source, cached| {
             let keep = new_sources.contains(source);
             if !keep {
-                cached.collect_images(&mut discarded);
+                cached.take_images(&mut released);
             }
             keep
         });
-        drop_unused_images(discarded, &self.cache, cx);
+        self.release_images(released, &mut to_drop);
+        defer_drop_images(to_drop, cx);
 
-        // If an occurrence's zoom state changed or a zoomed duplicate was removed,
-        // ensure the retained cache entry matches the active maximum zoom scale.
         for (source, target) in &max_scales {
             if self.cache.get(source).is_some_and(|c| {
                 c.parsed_svg.is_some() && (c.rasterized_scale - *target).abs() >= 0.001
@@ -260,6 +296,9 @@ impl MermaidDiagrams {
         fallback_image: Option<(Arc<RenderImage>, Size<Pixels>)>,
         cx: &mut Context<Self>,
     ) -> CachedDiagram {
+        if let Some((fallback, _)) = &fallback_image {
+            self.retain_image(fallback);
+        }
         let generation = self.allocate_generation();
         let svg_renderer = cx.svg_renderer();
         let preview = self.preview.clone();
@@ -289,7 +328,7 @@ impl MermaidDiagrams {
                 })
                 .ok()
                 .flatten();
-            // Notify the preview only after releasing the `MermaidDiagrams` entity lease.
+            // EXTERNAL(gpui): Entity reads are forbidden while the same entity is leased; notify preview after `this.update` returns.
             if let Some(rows) = affected_rows {
                 preview
                     .update(cx, |preview, cx| preview.on_mermaid_rows_updated(&rows, cx))
@@ -315,36 +354,44 @@ impl MermaidDiagrams {
         result: anyhow::Result<(Arc<ParsedSvg>, Arc<RenderImage>, Size<Pixels>)>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<usize>> {
-        let Some(cached) = self.cache.get_mut(source) else {
+        let matches = self
+            .cache
+            .get(source)
+            .is_some_and(|cached| cached.generation == generation);
+        if !matches {
             if let Ok((_, image, _)) = result {
-                drop_unused_images(vec![image], &self.cache, cx);
-            }
-            return None;
-        };
-        if cached.generation != generation {
-            if let Ok((_, image, _)) = result {
-                drop_unused_images(vec![image], &self.cache, cx);
+                defer_drop_images(vec![image], cx);
             }
             return None;
         }
-        let old_fallback = cached.fallback_image.take().map(|(img, _)| img);
-        let rendered_scale = cached.rasterized_scale;
-        let succeeded = match result {
-            Ok((tree, image, logical_size)) => {
-                cached.parsed_svg = Some(tree);
-                cached.logical_size = Some(logical_size);
-                cached.render_image = Some(Ok(image));
-                true
-            }
-            Err(error) => {
-                cached.render_image = Some(Err(error));
-                false
-            }
+        let mut to_drop = Vec::new();
+        let (old_fallback, rendered_scale, new_image) = {
+            let cached = self.cache.get_mut(source)?;
+            let old_fallback = cached.fallback_image.take().map(|(img, _)| img);
+            let rendered_scale = cached.rasterized_scale;
+            let new_image = match result {
+                Ok((tree, image, logical_size)) => {
+                    let retained = image.clone();
+                    cached.parsed_svg = Some(tree);
+                    cached.logical_size = Some(logical_size);
+                    cached.render_image = Some(Ok(image));
+                    Some(retained)
+                }
+                Err(error) => {
+                    cached.render_image = Some(Err(error));
+                    None
+                }
+            };
+            (old_fallback, rendered_scale, new_image)
         };
+        let succeeded = new_image.is_some();
+        if let Some(image) = new_image {
+            self.retain_image(&image);
+        }
         if let Some(old_fallback) = old_fallback {
-            drop_unused_images(vec![old_fallback], &self.cache, cx);
+            self.release_image(old_fallback, &mut to_drop);
         }
-        // Reconcile if zoom changed while the initial render was in flight.
+        defer_drop_images(to_drop, cx);
         if succeeded {
             let target = self.target_scale(source);
             if (rendered_scale - target).abs() >= 0.001 {
@@ -361,23 +408,31 @@ impl MermaidDiagrams {
         result: anyhow::Result<Arc<RenderImage>>,
         cx: &mut Context<Self>,
     ) -> Option<Vec<usize>> {
-        let Some(cached) = self.cache.get_mut(source) else {
+        let matches = self
+            .cache
+            .get(source)
+            .is_some_and(|cached| cached.generation == generation);
+        if !matches {
             if let Ok(image) = result {
-                drop_unused_images(vec![image], &self.cache, cx);
+                defer_drop_images(vec![image], cx);
             }
             return None;
+        }
+        let mut to_drop = Vec::new();
+        let (old_fallback, new_image) = {
+            let cached = self.cache.get_mut(source)?;
+            let old_fallback = cached.fallback_image.take().map(|(img, _)| img);
+            let new_image = result.as_ref().ok().cloned();
+            cached.render_image = Some(result);
+            (old_fallback, new_image)
         };
-        if cached.generation != generation {
-            if let Ok(image) = result {
-                drop_unused_images(vec![image], &self.cache, cx);
-            }
-            return None;
+        if let Some(image) = new_image {
+            self.retain_image(&image);
         }
-        let old_fallback = cached.fallback_image.take().map(|(img, _)| img);
-        cached.render_image = Some(result);
         if let Some(old_fallback) = old_fallback {
-            drop_unused_images(vec![old_fallback], &self.cache, cx);
+            self.release_image(old_fallback, &mut to_drop);
         }
+        defer_drop_images(to_drop, cx);
         Some(self.source_rows.get(source).cloned().unwrap_or_default())
     }
 
@@ -386,10 +441,6 @@ impl MermaidDiagrams {
         old_order: &[(DiagramKey, Arc<str>)],
         is_single_source_edit: bool,
     ) -> bool {
-        // When exactly one diagram's source changed in place (same diagram count),
-        // every slot in `old_order` maps 1-to-1 to `self.order`. Remapping all slots
-        // into fresh maps handles duplicate occurrence renumbering (e.g. `[A0, A1]` -> `[B0, A0]`)
-        // without the surviving duplicate inheriting the edited diagram's zoom/scroll state.
         if is_single_source_edit {
             let mut changed = false;
             let mut next_zooms = HashMap::default();
@@ -418,9 +469,6 @@ impl MermaidDiagrams {
             return changed;
         }
 
-        // If a duplicate diagram was deleted (occurrence count shrank from >=2 to fewer),
-        // occurrence-numbered block IDs shift and become ambiguous; drop zoom/scroll state
-        // for those shifted keys so a surviving copy never inherits a deleted copy's state.
         let mut old_counts: HashMap<&Arc<str>, usize> = HashMap::default();
         for (_, source) in old_order {
             *old_counts.entry(source).or_default() += 1;
@@ -428,7 +476,7 @@ impl MermaidDiagrams {
         let mut ambiguous_keys = HashSet::default();
         for (source, keys) in &self.source_keys {
             let old_count = old_counts.get(source).copied().unwrap_or(0);
-            if old_count > 1 && keys.len() < old_count {
+            if old_count > 0 && keys.len() != old_count && (old_count > 1 || keys.len() > 1) {
                 ambiguous_keys.extend(keys.iter().copied());
             }
         }
@@ -533,7 +581,7 @@ impl MermaidDiagrams {
     }
 
     fn rerasterize_at(&mut self, source: &str, target_scale: f32, cx: &mut Context<Self>) {
-        let (parsed_svg, logical_size, new_fallback, discarded) = {
+        let (parsed_svg, logical_size, new_fallback, released) = {
             let Some(cached) = self.cache.get_mut(source) else {
                 return;
             };
@@ -544,11 +592,11 @@ impl MermaidDiagrams {
                 return;
             }
             let logical_size = cached.logical_size;
-            let mut discarded = Vec::new();
+            let mut released = Vec::new();
             let new_fallback = match cached.render_image.take() {
                 Some(Ok(image)) => {
                     if let Some((old_fallback, _)) = cached.fallback_image.take() {
-                        discarded.push(old_fallback);
+                        released.push(old_fallback);
                     }
                     let base = logical_size
                         .unwrap_or_else(|| fallback_base_size(&image, cached.rasterized_scale));
@@ -556,7 +604,7 @@ impl MermaidDiagrams {
                 }
                 _ => cached.fallback_image.take(),
             };
-            (parsed_svg, logical_size, new_fallback, discarded)
+            (parsed_svg, logical_size, new_fallback, released)
         };
 
         let generation = self.allocate_generation();
@@ -580,7 +628,7 @@ impl MermaidDiagrams {
                 })
                 .ok()
                 .flatten();
-            // Notify the preview only after releasing the `MermaidDiagrams` entity lease.
+            // EXTERNAL(gpui): Entity reads are forbidden while the same entity is leased; notify preview after `this.update` returns.
             if let Some(rows) = affected_rows {
                 preview
                     .update(cx, |preview, cx| preview.on_mermaid_rows_updated(&rows, cx))
@@ -600,8 +648,10 @@ impl MermaidDiagrams {
                 _task: task,
             },
         );
-        if !discarded.is_empty() {
-            drop_unused_images(discarded, &self.cache, cx);
+        if !released.is_empty() {
+            let mut to_drop = Vec::new();
+            self.release_images(released, &mut to_drop);
+            defer_drop_images(to_drop, cx);
         }
     }
 }
@@ -611,10 +661,6 @@ struct InPlaceEdit {
     old_source: Arc<str>,
 }
 
-/// Detects an unambiguous single-diagram in-place edit: the document has the same number of
-/// diagrams and exactly one slot's source text changed. Bulk replacements (e.g. `[A, B]` ->
-/// `[C, D]`) return `None` so unrelated zoom/scroll state and fallback rasters are never
-/// transferred.
 fn single_source_edit(
     old_order: &[(DiagramKey, Arc<str>)],
     new_order: &[(DiagramKey, Arc<str>)],
@@ -655,28 +701,7 @@ fn compute_max_scales(
     max_scales
 }
 
-fn drop_unused_images(
-    candidates: Vec<Arc<RenderImage>>,
-    cache: &HashMap<Arc<str>, CachedDiagram>,
-    cx: &mut App,
-) {
-    if candidates.is_empty() {
-        return;
-    }
-    let mut live = HashSet::default();
-    for cached in cache.values() {
-        if let Some(Ok(image)) = &cached.render_image {
-            live.insert(image.id);
-        }
-        if let Some((fallback, _)) = &cached.fallback_image {
-            live.insert(fallback.id);
-        }
-    }
-    let mut seen = HashSet::default();
-    let to_drop: Vec<Arc<RenderImage>> = candidates
-        .into_iter()
-        .filter(|image| !live.contains(&image.id) && seen.insert(image.id))
-        .collect();
+fn defer_drop_images(to_drop: Vec<Arc<RenderImage>>, cx: &mut App) {
     // EXTERNAL(gpui): `drop_image` may run while a window is borrowed; defer so every window frees GPU tiles.
     if !to_drop.is_empty() {
         cx.defer(move |cx| {

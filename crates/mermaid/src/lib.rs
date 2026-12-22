@@ -1,5 +1,3 @@
-//! Render Mermaid diagrams to raster-safe SVG using the editor's colors and font.
-
 mod render;
 
 use anyhow::Result;
@@ -64,7 +62,6 @@ impl MermaidTheme {
         } else {
             Appearance::Light
         };
-        // Theme v2 accepts up to eight family names, each at most 64 characters.
         let mut fonts: Vec<_> = self
             .font_family
             .split(',')
