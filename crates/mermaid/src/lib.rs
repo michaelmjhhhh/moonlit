@@ -6,7 +6,7 @@ use anyhow::Result;
 use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
 use serde::Serialize;
 
-pub use render::render_to_svg;
+pub use render::{RenderedSvg, render_to_svg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MermaidColor {
@@ -154,21 +154,27 @@ mod tests {
     #[test]
     fn renders_flowchart_to_raster_safe_svg() {
         let source = "flowchart LR\n    A[Start] --> B{Decision}\n    B -->|Yes| C[Done]\n    B -->|No| D[Retry]";
-        let svg = render_to_svg(source, &MermaidTheme::default()).expect("render failed");
-        assert!(!svg.contains("<foreignObject"));
-        let tree = parse_svg(&svg);
+        let rendered = render_to_svg(source, &MermaidTheme::default()).expect("render failed");
+        assert!(!rendered.svg.contains("<foreignObject"));
+        let tree = parse_svg(&rendered.svg);
         assert!(tree.size().width() > 0.0);
         assert!(tree.size().height() > 0.0);
+        let (w, h) = rendered.size.expect("expected SVG logical dimensions");
+        assert!((w - tree.size().width()).abs() < 1.0);
+        assert!((h - tree.size().height()).abs() < 1.0);
     }
 
     #[test]
     fn renders_sequence_diagram_without_css_animations() {
         let source = "sequenceDiagram\n    Alice->>Bob: Hello\n    Bob-->>Alice: Hi";
-        let svg = render_to_svg(source, &MermaidTheme::default()).expect("render failed");
-        assert!(!svg.contains("@keyframes"));
-        assert!(!svg.contains(":root"));
-        let tree = parse_svg(&svg);
+        let rendered = render_to_svg(source, &MermaidTheme::default()).expect("render failed");
+        assert!(!rendered.svg.contains("@keyframes"));
+        assert!(!rendered.svg.contains(":root"));
+        let tree = parse_svg(&rendered.svg);
         assert!(tree.root().has_children());
+        let (w, h) = rendered.size.expect("expected SVG logical dimensions");
+        assert!((w - tree.size().width()).abs() < 1.0);
+        assert!((h - tree.size().height()).abs() < 1.0);
     }
 
     #[test]
@@ -182,20 +188,26 @@ mod tests {
             text: MermaidColor::rgb(0xf4f4f5),
             ..MermaidTheme::default()
         };
-        let class_svg = render_to_svg(
+        let class_rendered = render_to_svg(
             "classDiagram\n    class User {\n        +String name\n    }",
             &theme,
         )
         .expect("class diagram render failed");
-        assert!(!class_svg.contains("<foreignObject"));
-        parse_svg(&class_svg);
+        assert!(!class_rendered.svg.contains("<foreignObject"));
+        let class_tree = parse_svg(&class_rendered.svg);
+        let (cw, ch) = class_rendered.size.expect("class SVG dimensions");
+        assert!((cw - class_tree.size().width()).abs() < 1.0);
+        assert!((ch - class_tree.size().height()).abs() < 1.0);
 
-        let mindmap_svg = render_to_svg(
+        let mindmap_rendered = render_to_svg(
             "mindmap\n    root((App))\n        Editor\n        Preview",
             &theme,
         )
         .expect("mindmap render failed");
-        parse_svg(&mindmap_svg);
+        let mindmap_tree = parse_svg(&mindmap_rendered.svg);
+        let (mw, mh) = mindmap_rendered.size.expect("mindmap SVG dimensions");
+        assert!((mw - mindmap_tree.size().width()).abs() < 1.0);
+        assert!((mh - mindmap_tree.size().height()).abs() < 1.0);
     }
 
     #[test]

@@ -30,8 +30,7 @@ use crate::MarkdownPreview;
 use crate::code_highlight::CodeHighlights;
 use crate::image_cache::PreviewImageCache;
 use crate::mermaid::{
-    DiagramKey, DiagramView, MermaidDiagrams, count_mermaid_in_kind, is_mermaid_code,
-    mermaid_zoom_ticks,
+    DiagramKey, DiagramView, MermaidDiagrams, is_mermaid_code, mermaid_zoom_ticks,
 };
 use crate::preview::MarkdownPreviewEvent;
 
@@ -74,25 +73,23 @@ pub(crate) fn render_block(
         preview,
     } = layout;
     let font_scale = *font_scale;
+    let mermaid_ref = mermaid.read(cx);
     let mut renderer = BlockRenderer::new(
         base_dir,
         image_cache,
         code_highlights,
-        mermaid.read(cx),
+        mermaid_ref,
         preview,
         cx,
     );
     renderer.block_start = block.source_range().start;
+    renderer.block_id = block.id().as_u64();
+    renderer.mermaid_index = mermaid_ref.row_start_index(row_id);
     renderer.font_scale = font_scale;
     renderer.palette.inline_code_font_family = inline_code_family.clone();
     renderer.palette.note_reference_font_family = note_reference_family.clone();
     let (content, continues_list) = match (block.kind(), list_items) {
         (BlockKind::List(list), Some(items)) => {
-            renderer.mermaid_index = list.items()[..items.start]
-                .iter()
-                .flat_map(|item| item.children())
-                .map(count_mermaid_in_kind)
-                .sum();
             let continues = items.end < list.items().len();
             (renderer.render_list_items(list, items), continues)
         }
@@ -170,6 +167,7 @@ struct BlockRenderer<'a> {
     palette: Palette,
     next_id: usize,
     block_start: usize,
+    block_id: u64,
     mermaid_index: usize,
     font_scale: f32,
     line_height: f32,
@@ -226,6 +224,7 @@ impl<'a> BlockRenderer<'a> {
             },
             next_id: 0,
             block_start: 0,
+            block_id: 0,
             mermaid_index: 0,
             font_scale: 1.,
             line_height: BODY_LINE_HEIGHT,
@@ -454,7 +453,7 @@ impl<'a> BlockRenderer<'a> {
     fn render_code(&mut self, code: &CodeBlock) -> AnyElement {
         if is_mermaid_code(code) {
             let key = DiagramKey {
-                block_start: self.block_start,
+                block_id: self.block_id,
                 index: self.mermaid_index,
             };
             self.mermaid_index += 1;
@@ -562,14 +561,14 @@ impl<'a> BlockRenderer<'a> {
         let scroll_handle = self.mermaid.scroll_handle(key);
         let zoomed = (zoom - 1.0).abs() > 0.005;
 
-        let group = SharedString::from(format!("mermaid-card-{}-{}", key.block_start, key.index));
+        let group = SharedString::from(format!("mermaid-card-{}-{}", key.block_id, key.index));
         let copy_id =
-            SharedString::from(format!("mermaid-copy-{}-{}", key.block_start, key.index));
+            SharedString::from(format!("mermaid-copy-{}-{}", key.block_id, key.index));
         let reset_id =
-            SharedString::from(format!("mermaid-reset-{}-{}", key.block_start, key.index));
+            SharedString::from(format!("mermaid-reset-{}-{}", key.block_id, key.index));
         let scroll_id = ElementId::from(SharedString::from(format!(
             "mermaid-body-{}-{}",
-            key.block_start, key.index
+            key.block_id, key.index
         )));
 
         let preview_for_reset = self.preview.clone();

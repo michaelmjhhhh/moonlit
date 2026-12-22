@@ -13,7 +13,35 @@ use crate::MermaidTheme;
 
 const MEASUREMENT_BUDGET: usize = 2 << 20;
 
-pub fn render_to_svg(source: &str, theme: &MermaidTheme) -> Result<String> {
+#[cfg(target_os = "macos")]
+const EMOJI_FONT_FAMILIES: &[&str] = &["Apple Color Emoji", ".AppleColorEmojiUI"];
+
+#[cfg(target_os = "windows")]
+const EMOJI_FONT_FAMILIES: &[&str] = &["Segoe UI Emoji", "Segoe UI Symbol"];
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const EMOJI_FONT_FAMILIES: &[&str] = &[
+    "Noto Color Emoji",
+    "Emoji One",
+    "Twitter Color Emoji",
+    "JoyPixels",
+];
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "freebsd",
+)))]
+const EMOJI_FONT_FAMILIES: &[&str] = &[];
+
+#[derive(Debug, Clone)]
+pub struct RenderedSvg {
+    pub svg: String,
+    pub size: Option<(f32, f32)>,
+}
+
+pub fn render_to_svg(source: &str, theme: &MermaidTheme) -> Result<RenderedSvg> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let diagram_id = format!("merman-{id}");
@@ -55,9 +83,11 @@ pub fn render_to_svg(source: &str, theme: &MermaidTheme) -> Result<String> {
     if let Some(error) = label_measurer.error.get() {
         return Err(anyhow!("failed to measure mermaid text: {error}"));
     }
-    output
+    let svg = output
         .context("merman render failed")?
-        .context("merman found no diagram")
+        .context("merman found no diagram")?;
+    let size = parse_svg_logical_size(&svg);
+    Ok(RenderedSvg { svg, size })
 }
 
 struct LabelMeasurer {
@@ -138,10 +168,87 @@ fn measurement_cost(text: &str) -> usize {
     64 + len + len.saturating_mul(len) / 4096
 }
 
+fn is_emoji_candidate(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x231A..=0x231B
+            | 0x23E9..=0x23F3
+            | 0x23F8..=0x23FA
+            | 0x2600..=0x27BF
+            | 0x2B50
+            | 0x2B55
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+fn select_emoji_font(
+    fonts: &[usvg::fontdb::ID],
+    db: &usvg::fontdb::Database,
+) -> Option<usvg::fontdb::ID> {
+    for family_name in EMOJI_FONT_FAMILIES {
+        let query = usvg::fontdb::Query {
+            families: &[usvg::fontdb::Family::Name(family_name)],
+            weight: usvg::fontdb::Weight(400),
+            stretch: usvg::fontdb::Stretch::Normal,
+            style: usvg::fontdb::Style::Normal,
+        };
+        let Some(id) = db.query(&query) else {
+            continue;
+        };
+        if !fonts.contains(&id) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
+    use usvg::fontdb::{Family, Query};
+
+    let fallback_sans = db
+        .query(&Query {
+            families: &[Family::SansSerif],
+            ..Default::default()
+        })
+        .or_else(|| db.faces().next().map(|f| f.id))
+        .and_then(|id| db.face(id))
+        .and_then(|face| face.families.first().map(|(name, _)| name.clone()));
+
+    let Some(fallback_name) = fallback_sans else {
+        return;
+    };
+
+    for family in [
+        Family::SansSerif,
+        Family::Serif,
+        Family::Monospace,
+        Family::Cursive,
+        Family::Fantasy,
+    ] {
+        if db
+            .query(&Query {
+                families: &[family],
+                ..Default::default()
+            })
+            .is_none()
+        {
+            match family {
+                Family::SansSerif => db.set_sans_serif_family(&fallback_name),
+                Family::Serif => db.set_serif_family(&fallback_name),
+                Family::Monospace => db.set_monospace_family(&fallback_name),
+                Family::Cursive => db.set_cursive_family(&fallback_name),
+                Family::Fantasy => db.set_fantasy_family(&fallback_name),
+                _ => {}
+            }
+        }
+    }
+}
+
 pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
     static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
         let mut db = usvg::fontdb::Database::new();
         db.load_system_fonts();
+        fix_generic_font_families(&mut db);
         let fontdb = Arc::new(db);
         let default_selector = usvg::FontResolver::default_font_selector();
         let select_font = Box::new(
@@ -158,11 +265,22 @@ pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
                 db.query(&sans).or_else(|| db.faces().next().map(|f| f.id))
             },
         );
+        let default_fallback = usvg::FontResolver::default_fallback_selector();
+        let select_fallback = Box::new(
+            move |ch: char, fonts: &[usvg::fontdb::ID], db: &mut Arc<usvg::fontdb::Database>| {
+                if is_emoji_candidate(ch)
+                    && let Some(id) = select_emoji_font(fonts, db.as_ref())
+                {
+                    return Some(id);
+                }
+                default_fallback(ch, fonts, db)
+            },
+        );
         usvg::Options {
             fontdb,
             font_resolver: usvg::FontResolver {
                 select_font,
-                select_fallback: usvg::FontResolver::default_fallback_selector(),
+                select_fallback,
             },
             ..Default::default()
         }
@@ -208,6 +326,74 @@ fn underline_width(group: &usvg::Group) -> f32 {
                 usvg::Node::Path(_) | usvg::Node::Image(_) => 0.0,
             }
     })
+}
+
+fn parse_svg_logical_size(svg: &str) -> Option<(f32, f32)> {
+    let start = svg.find("<svg")?;
+    let rest = &svg[start..];
+    let end = rest.find('>')?;
+    let open_tag = &rest[..end];
+
+    let width = extract_attr(open_tag, "width").and_then(parse_svg_length);
+    let height = extract_attr(open_tag, "height").and_then(parse_svg_length);
+    let view_box = extract_attr(open_tag, "viewBox").and_then(parse_view_box);
+
+    match (width, height, view_box) {
+        (Some(w), Some(h), _) => Some((w, h)),
+        (Some(w), None, Some((vw, vh))) => Some((w, w * (vh / vw))),
+        (None, Some(h), Some((vw, vh))) => Some((h * (vw / vh), h)),
+        (None, None, Some((vw, vh))) => Some((vw, vh)),
+        _ => None,
+    }
+}
+
+fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    while let Some(pos) = rest.find(name) {
+        let before_ok = pos == 0
+            || rest.as_bytes()[pos - 1].is_ascii_whitespace()
+            || rest.as_bytes()[pos - 1] == b'<';
+        let after = &rest[pos + name.len()..];
+        let trimmed = after.trim_start();
+        if before_ok && let Some(after_eq) = trimmed.strip_prefix('=') {
+            let after_eq = after_eq.trim_start();
+            let quote = after_eq.as_bytes().first().copied()?;
+            if quote == b'"' || quote == b'\'' {
+                let value_rest = &after_eq[1..];
+                let end = value_rest.find(quote as char)?;
+                return Some(&value_rest[..end]);
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+fn parse_svg_length(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('%') {
+        return None;
+    }
+    let (num, factor) = if let Some(v) = trimmed.strip_suffix("px") {
+        (v, 1.0)
+    } else if let Some(v) = trimmed.strip_suffix("pt") {
+        (v, 96.0 / 72.0)
+    } else {
+        (trimmed, 1.0)
+    };
+    let val: f32 = num.trim().parse().ok()?;
+    (val.is_finite() && val > 0.0).then_some(val * factor)
+}
+
+fn parse_view_box(raw: &str) -> Option<(f32, f32)> {
+    let mut parts = raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty());
+    let _x: f32 = parts.next()?.parse().ok()?;
+    let _y: f32 = parts.next()?.parse().ok()?;
+    let w: f32 = parts.next()?.parse().ok()?;
+    let h: f32 = parts.next()?.parse().ok()?;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
 fn push_xml_escaped(xml: &mut String, text: &str) {

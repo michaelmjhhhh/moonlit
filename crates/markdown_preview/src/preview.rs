@@ -27,7 +27,7 @@ use crate::blocks::{
 use crate::code_highlight::{CodeHighlights, Highlighters};
 use crate::image_cache::PreviewImageCache;
 use crate::mermaid::{
-    DiagramKey, MERMAID_ZOOM_STEP, MermaidDiagrams, block_contains_mermaid, build_mermaid_theme,
+    DiagramKey, MERMAID_ZOOM_STEP, MermaidDiagrams, build_mermaid_theme,
 };
 use crate::rows::PreviewRows;
 
@@ -741,12 +741,17 @@ impl MarkdownPreview {
             .unwrap_or_else(|| cx.theme().font_family.clone());
         let theme = build_mermaid_theme(&font_family, cx.theme());
         let document = self.document.clone();
-        self.mermaid
-            .update(cx, |diagrams, cx| diagrams.sync(&document, theme, cx));
+        let rows = self.rows.clone();
+        let changed = self
+            .mermaid
+            .update(cx, |diagrams, cx| diagrams.sync(&document, &rows, theme, cx));
+        if changed {
+            self.remeasure_mermaid_rows(cx);
+        }
     }
 
     pub(crate) fn on_mermaid_updated(&mut self, cx: &mut Context<Self>) {
-        self.remeasure_mermaid_rows();
+        self.remeasure_mermaid_rows(cx);
         cx.notify();
     }
 
@@ -762,7 +767,7 @@ impl MarkdownPreview {
             diagrams.set_zoom_level(key, source, next, cx)
         });
         if changed {
-            self.remeasure_mermaid_rows();
+            self.remeasure_mermaid_rows(cx);
             cx.notify();
         }
     }
@@ -777,18 +782,14 @@ impl MarkdownPreview {
             diagrams.set_zoom_level(key, source, 1.0, cx)
         });
         if changed {
-            self.remeasure_mermaid_rows();
+            self.remeasure_mermaid_rows(cx);
             cx.notify();
         }
     }
 
-    fn remeasure_mermaid_rows(&self) {
-        let count = self.rows.len(&self.document);
-        for ix in 0..count {
-            let block = &self.document.blocks()[self.rows.block_ix(ix)];
-            if block_contains_mermaid(block.kind()) {
-                self.list_state.remeasure_items(ix..ix + 1);
-            }
+    fn remeasure_mermaid_rows(&self, cx: &App) {
+        for &ix in self.mermaid.read(cx).mermaid_rows() {
+            self.list_state.remeasure_items(ix..ix + 1);
         }
     }
 
