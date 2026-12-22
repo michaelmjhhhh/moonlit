@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Automatically open or switch to the last file you viewed when switching between folders.
+
 ### Changed
 
 - Set the whole site demo in Newsreader, including the editor, preview, and sidebar.

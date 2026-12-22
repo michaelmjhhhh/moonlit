@@ -9,7 +9,7 @@ use crate::folder::{
     FileKind, copy_entry, delete_entry, file_kind, find_note, is_markdown, is_taken, name_error,
     rename_entry, renamed_path, scan_folder, trash_entry,
 };
-use crate::session_file::{InitialPath, ResolvedPath, Session};
+use crate::session_file::{InitialPath, LastFile, ResolvedPath, Session};
 use crate::typography::Typography;
 use export::ExportFormat;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -337,6 +337,12 @@ enum NoteTarget {
     Beside,
 }
 
+pub(super) enum FolderLoad {
+    Switch,
+    Restore,
+    Refresh(Option<SharedString>),
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let slash_menu = cx.new(|_| SlashMenu::default());
@@ -647,7 +653,12 @@ impl Workspace {
                 }
                 match path {
                     Some(ResolvedPath::Folder(path)) => {
-                        this.load_folder(path, true, None, window, cx);
+                        let mode = if folder_only {
+                            FolderLoad::Restore
+                        } else {
+                            FolderLoad::Switch
+                        };
+                        this.load_folder(path, mode, window, cx);
                     }
                     Some(ResolvedPath::File(path)) => {
                         this.open_note(path, NoteTarget::Current, window, cx);
@@ -671,7 +682,7 @@ impl Workspace {
             return;
         }
         if path.is_dir() {
-            self.load_folder(path, true, None, window, cx);
+            self.load_folder(path, FolderLoad::Switch, window, cx);
             return;
         }
         self.open_note(path, NoteTarget::Current, window, cx);
@@ -1435,7 +1446,7 @@ impl Workspace {
             };
             if let Some(path) = paths.into_iter().next() {
                 this.update_in(cx, |this, window, cx| {
-                    this.load_folder(path, true, None, window, cx)
+                    this.load_folder(path, FolderLoad::Switch, window, cx)
                 })
                 .ok();
             }
@@ -1446,13 +1457,23 @@ impl Workspace {
     fn load_folder(
         &mut self,
         path: PathBuf,
-        reveal: bool,
-        select: Option<SharedString>,
+        mode: FolderLoad,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let select = select.or_else(|| self.folder_select.take());
+        let reveal = !matches!(mode, FolderLoad::Refresh(_));
+        let open_last_file = matches!(mode, FolderLoad::Switch);
+        let select = match mode {
+            FolderLoad::Refresh(select) => select,
+            FolderLoad::Switch | FolderLoad::Restore => None,
+        }
+        .or_else(|| self.folder_select.take());
         self.folder_select = select.clone();
+        let saved_files = if open_last_file {
+            crate::session_file::folder_files(cx)
+        } else {
+            Vec::new()
+        };
         let scan = cx.background_spawn({
             let path = path.clone();
             async move {
@@ -1469,7 +1490,12 @@ impl Workspace {
                     entry.collect_notes(&mut files);
                 }
                 let index = palette::index_files(&path, files);
-                Ok::<_, std::io::Error>((path, entries, counts, index))
+                let last_file = if open_last_file {
+                    crate::session_file::resolve_last_file(&path, &saved_files)
+                } else {
+                    LastFile::None
+                };
+                Ok::<_, std::io::Error>((path, entries, counts, index, last_file))
             }
         });
         self.folder_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1478,23 +1504,31 @@ impl Workspace {
                 this.folder_task = None;
                 this.folder_select = None;
                 match result {
-                    Ok((path, entries, counts, index)) => {
+                    Ok((path, entries, counts, index, last_file)) => {
                         this.quick_files = index;
                         this.folder_empty = entries.is_empty();
                         this.folder_file_counts = Rc::new(counts);
-                        if this.folder.as_ref() != Some(&path) {
+                        let previous_folder = this.folder.clone();
+                        let switched = previous_folder.as_deref() != Some(path.as_path());
+                        if switched {
                             this.expanded_folders.clear();
                             crate::recent_folders::record(&path, cx);
                         }
+                        let target_file = this.resolve_folder_target_file(
+                            &path,
+                            previous_folder.as_deref(),
+                            open_last_file && switched,
+                            last_file,
+                            cx,
+                        );
                         let select = select.filter(|id| Path::new(id.as_ref()).starts_with(&path));
-                        let active =
-                            this.tab().document.path().map(|path| {
-                                SharedString::from(path.to_string_lossy().into_owned())
-                            });
+                        let active = target_file
+                            .as_deref()
+                            .or_else(|| this.tab().document.path())
+                            .map(|path| SharedString::from(path.to_string_lossy().into_owned()));
                         this.discover_repository(path.clone(), cx);
                         this.folder = Some(path);
                         this.refresh_search(window, cx);
-                        this.remember_session(cx);
                         this.sidebar_visible |= reveal;
                         this.tree.update(cx, |tree, cx| {
                             tree.set_items(
@@ -1516,6 +1550,11 @@ impl Workspace {
                                 tree.set_selected_index(tree.index_of(&id), cx);
                             }
                         });
+                        if let Some(file) = target_file {
+                            this.open_folder_last_file(file, window, cx);
+                        } else {
+                            this.remember_session(cx);
+                        }
                         let tree = this.tree.read(cx);
                         let listed = |id: &SharedString| tree.index_of(id).is_some();
                         let label_done = this
@@ -1551,9 +1590,84 @@ impl Workspace {
         cx.notify();
     }
 
+    fn resolve_folder_target_file(
+        &self,
+        folder: &Path,
+        previous_folder: Option<&Path>,
+        should_open: bool,
+        last_file: LastFile,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        if !should_open || self.is_busy() {
+            return None;
+        }
+        let active_file = self.tab().document.path();
+        let already_in_target = active_file.is_some_and(|file| {
+            file.starts_with(folder)
+                && previous_folder
+                    .is_none_or(|prev| !file.starts_with(prev) || folder.starts_with(prev))
+        });
+        if already_in_target {
+            return None;
+        }
+        let candidate = match last_file {
+            LastFile::Found(file) => Some(file),
+            LastFile::Missing(file) => {
+                if self.has_open_file(&file) {
+                    Some(file)
+                } else {
+                    crate::session_file::forget_file(&file, cx);
+                    self.open_tab_in_folder(folder)
+                }
+            }
+            LastFile::None => self.open_tab_in_folder(folder),
+        };
+        candidate.filter(|file| active_file != Some(file.as_path()))
+    }
+
+    fn open_tab_in_folder(&self, folder: &Path) -> Option<PathBuf> {
+        self.recent_files
+            .iter()
+            .find(|path| path.starts_with(folder) && self.has_open_file(path))
+            .cloned()
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .filter_map(|tab| tab.document.path())
+                    .find(|path| path.starts_with(folder))
+                    .map(Path::to_path_buf)
+            })
+    }
+
+    fn open_folder_last_file(
+        &mut self,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.showing_diff() {
+            self.close_diff(window, cx);
+        }
+        self.set_settings_open(false, window, cx);
+        if let Some(ix) = self.tab_index_of_path(&file) {
+            if ix != self.active_tab {
+                self.activate_tab(ix, window, cx);
+            } else {
+                self.remember_session(cx);
+            }
+            return;
+        }
+        let target = if self.tab().document.is_dirty() {
+            NoteTarget::Tab
+        } else {
+            NoteTarget::Current
+        };
+        self.open_note(file, target, window, cx);
+    }
+
     fn refresh_folder(&mut self, _: &RefreshFolder, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.folder.clone() {
-            self.load_folder(path, false, None, window, cx);
+            self.load_folder(path, FolderLoad::Refresh(None), window, cx);
         }
     }
 
@@ -1757,7 +1871,7 @@ impl Workspace {
                     let id = SharedString::from(path.to_string_lossy().into_owned());
                     this.expanded_folders.insert(id.clone());
                     if let Some(folder) = this.folder.clone() {
-                        this.load_folder(folder, false, Some(id), window, cx);
+                        this.load_folder(folder, FolderLoad::Refresh(Some(id)), window, cx);
                     }
                 }
                 Err(error) => window.push_notification(
@@ -1809,7 +1923,7 @@ impl Workspace {
                 Ok(path) => {
                     let id = SharedString::from(path.to_string_lossy().into_owned());
                     if let Some(folder) = this.folder.clone() {
-                        this.load_folder(folder, false, Some(id), window, cx);
+                        this.load_folder(folder, FolderLoad::Refresh(Some(id)), window, cx);
                     }
                 }
                 Err(error) => window.push_notification(
@@ -2015,11 +2129,12 @@ impl Workspace {
         if let Some(path) = self.copied_entry.as_deref().and_then(moved) {
             self.copied_entry = Some(path);
         }
+        crate::session_file::rename(from, &to, cx);
         self.watch_open_files(window, cx);
         self.remember_session(cx);
         self.update_window_title(window);
         if let Some(folder) = self.folder.clone() {
-            self.load_folder(folder, false, Some(id(&to)), window, cx);
+            self.load_folder(folder, FolderLoad::Refresh(Some(id(&to))), window, cx);
         }
     }
 
@@ -2180,6 +2295,7 @@ impl Workspace {
             }
             closed_any = true;
         }
+        crate::session_file::forget_file(path, cx);
         self.recent_files.retain(|p| !p.starts_with(path));
         if closed_any {
             self.tree.update(cx, |tree, cx| tree.focus(window, cx));
