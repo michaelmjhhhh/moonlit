@@ -366,7 +366,7 @@ impl Workspace {
 
     fn reload_folder_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(folder) = self.folder.clone() {
-            self.load_folder(folder, false, None, window, cx);
+            self.load_folder(folder, super::FolderLoad::Refresh(None), window, cx);
         }
     }
 
