@@ -9,7 +9,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Rope};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _};
 use gpui_kit::{
     Action, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -175,6 +175,7 @@ struct Palette {
     files: Arc<Vec<Entry>>,
     recent: Arc<HashMap<PathBuf, usize>>,
     initial: Arc<Vec<Entry>>,
+    is_dark: bool,
     commands: Arc<Vec<Entry>>,
     document: (u64, u64),
     source: Rope,
@@ -243,13 +244,27 @@ impl Workspace {
                 },
             )
             .detach();
+            cx.observe_global_in::<Theme>(window, |this: &mut Palette, window, cx| {
+                let is_dark = cx.theme().is_dark();
+                if is_dark == this.is_dark {
+                    return;
+                }
+                this.is_dark = is_dark;
+                this.commands = Arc::new(commands(is_dark));
+                if this.input.read(cx).value().trim_start().starts_with('>') {
+                    this.filter(window, cx);
+                }
+            })
+            .detach();
+            let is_dark = cx.theme().is_dark();
             let mut palette = Palette {
                 workspace,
                 input: input.clone(),
                 files,
                 recent,
                 initial,
-                commands: Arc::new(commands(cx.theme().is_dark())),
+                is_dark,
+                commands: Arc::new(commands(is_dark)),
                 document: (self.tab().id, self.tab().text_version),
                 source: self.tab().editor.read(cx).text().clone(),
                 outline: self.outline.read(cx).current(),

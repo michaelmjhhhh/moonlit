@@ -183,13 +183,10 @@ fn migrate_legacy_dir(legacy: &Path, current: &Path) {
     if !legacy.is_dir() {
         return;
     }
-    match current.symlink_metadata() {
-        Ok(metadata) => {
-            if !metadata.is_dir() || std::fs::remove_dir(current).is_err() {
-                return;
-            }
-        }
-        Err(_) => {}
+    if let Ok(metadata) = current.symlink_metadata()
+        && (!metadata.is_dir() || std::fs::remove_dir(current).is_err())
+    {
+        return;
     }
     if std::fs::rename(legacy, current).is_ok() {
         return;
