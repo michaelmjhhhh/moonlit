@@ -1,7 +1,7 @@
 use super::{
     ExportDocx, ExportHtml, ExportPdf, FixLintIssues, NewFile, NewTab, NoteTarget, OpenFolder,
     OpenSettings, QuickOpen, ShowChanges, ShowEditor, ShowOutline, ShowPreview, ShowSearch,
-    ShowSplit, SwitchFolder, ToggleSidebar, Workspace, file_name,
+    ShowSplit, SwitchFolder, ToggleSidebar, ToggleTheme, Workspace, file_name,
 };
 use crate::KEY_CONTEXT;
 use crate::updater::CheckForUpdates;
@@ -80,6 +80,11 @@ fn commands() -> Vec<Entry> {
         command("Split View", "分栏", || Box::new(ShowSplit)),
         command("Preview", "预览", || Box::new(ShowPreview)),
         command("Toggle Sidebar", "侧边栏", || Box::new(ToggleSidebar)),
+        command(
+            "Toggle Dark Mode",
+            "light theme appearance 浅色 深色 暗黑 明亮 主题 外观",
+            || Box::new(ToggleTheme),
+        ),
         command("Fix Lint Issues", "format 格式化", || {
             Box::new(FixLintIssues)
         }),
