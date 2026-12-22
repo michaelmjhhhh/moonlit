@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Set the whole site demo in Newsreader, including the editor, preview, and sidebar.
+
 ## [0.33.0] - 2026-12-22
 
 ### Added
