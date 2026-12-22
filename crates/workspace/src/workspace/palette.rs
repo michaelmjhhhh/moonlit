@@ -59,7 +59,7 @@ pub(super) fn index_files(root: &Path, paths: Vec<PathBuf>) -> Arc<Vec<Entry>> {
     Arc::new(paths.into_iter().map(|p| Entry::file(p, root)).collect())
 }
 
-fn commands() -> Vec<Entry> {
+fn commands(is_dark: bool) -> Vec<Entry> {
     let command =
         |name: &'static str, alias: &'static str, action: fn() -> Box<dyn Action>| Entry {
             name: name.into(),
@@ -67,6 +67,19 @@ fn commands() -> Vec<Entry> {
             key: format!("{} {alias}", name.to_lowercase()),
             target: Target::Command(action),
         };
+    let toggle_theme = if is_dark {
+        command(
+            "Switch to Light Mode",
+            "toggle dark theme appearance 切换 浅色 深色 暗黑 明亮 主题 外观",
+            || Box::new(ToggleTheme),
+        )
+    } else {
+        command(
+            "Switch to Dark Mode",
+            "toggle light theme appearance 切换 浅色 深色 暗黑 明亮 主题 外观",
+            || Box::new(ToggleTheme),
+        )
+    };
     vec![
         command("New Tab", "新建标签", || Box::new(NewTab)),
         command("New File", "新建文件", || Box::new(NewFile)),
@@ -80,11 +93,7 @@ fn commands() -> Vec<Entry> {
         command("Split View", "分栏", || Box::new(ShowSplit)),
         command("Preview", "预览", || Box::new(ShowPreview)),
         command("Toggle Sidebar", "侧边栏", || Box::new(ToggleSidebar)),
-        command(
-            "Toggle Dark Mode",
-            "light theme appearance 浅色 深色 暗黑 明亮 主题 外观",
-            || Box::new(ToggleTheme),
-        ),
+        toggle_theme,
         command("Fix Lint Issues", "format 格式化", || {
             Box::new(FixLintIssues)
         }),
@@ -240,7 +249,7 @@ impl Workspace {
                 files,
                 recent,
                 initial,
-                commands: Arc::new(commands()),
+                commands: Arc::new(commands(cx.theme().is_dark())),
                 document: (self.tab().id, self.tab().text_version),
                 source: self.tab().editor.read(cx).text().clone(),
                 outline: self.outline.read(cx).current(),
