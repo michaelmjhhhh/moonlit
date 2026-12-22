@@ -181,7 +181,18 @@ fn is_emoji_candidate(ch: char) -> bool {
     )
 }
 
+fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
+    db.with_face_data(id, |font_data, face_index| {
+        ttf_parser::Face::parse(font_data, face_index)
+            .ok()
+            .and_then(|face| face.glyph_index(ch))
+            .is_some()
+    })
+    .unwrap_or(false)
+}
+
 fn select_emoji_font(
+    ch: char,
     fonts: &[usvg::fontdb::ID],
     db: &usvg::fontdb::Database,
 ) -> Option<usvg::fontdb::ID> {
@@ -195,9 +206,10 @@ fn select_emoji_font(
         let Some(id) = db.query(&query) else {
             continue;
         };
-        if !fonts.contains(&id) {
-            return Some(id);
+        if fonts.contains(&id) || !font_has_char(db, id, ch) {
+            continue;
         }
+        return Some(id);
     }
     None
 }
@@ -269,7 +281,7 @@ pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
         let select_fallback = Box::new(
             move |ch: char, fonts: &[usvg::fontdb::ID], db: &mut Arc<usvg::fontdb::Database>| {
                 if is_emoji_candidate(ch)
-                    && let Some(id) = select_emoji_font(fonts, db.as_ref())
+                    && let Some(id) = select_emoji_font(ch, fonts, db.as_ref())
                 {
                     return Some(id);
                 }

@@ -4314,6 +4314,7 @@ dependencies = [
  "resvg 0.46.0",
  "serde",
  "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]
