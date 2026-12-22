@@ -34,6 +34,7 @@ Groups, in this order:
 ### Changed
 
 - Set the whole site demo in Newsreader, including the editor, preview, and sidebar.
+- Match the site demo's callouts to the app: rounded tinted cards with an icon, a semibold title, and a status color for each callout type.
 
 ## [0.33.0] - 2026-12-22
 

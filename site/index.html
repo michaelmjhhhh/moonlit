@@ -65,6 +65,12 @@
   --accent-ink: #65298f;
   --accent-wash: #7638a41c;
 
+  --callout-info: #1c64bd;
+  --callout-success: #1a734c;
+  --callout-warning: #8a5d00;
+  --callout-danger: #c4242a;
+  --callout-muted: #555863;
+
   --syn-mark: var(--accent);
   --syn-head: #18191D;
   --syn-code: #0E7490;
@@ -101,6 +107,12 @@
     --accent-3: #e5c9ff;
     --accent-ink: #ce9bf8;
     --accent-wash: #ce9bf826;
+
+    --callout-info: #4fa3f7;
+    --callout-success: #3fb37f;
+    --callout-warning: #f0b429;
+    --callout-danger: #f68488;
+    --callout-muted: #a0a3ac;
     --syn-mark: var(--accent);
     --syn-head: #F2F2F3;
     --syn-code: #7DD3C0;
@@ -426,8 +438,15 @@ button.tab:focus-visible { outline-offset: -3px; }
 .md .tasks input { flex: none; width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--accent); cursor: pointer; transform: translateY(.15em); }
 .md .tasks input:checked + span { color: var(--ink-soft); text-decoration: line-through; }
 .md blockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid var(--line); color: var(--ink-soft); }
-.md .callout { border-left: 3px solid var(--accent); background: var(--accent-wash); padding: .7em 1em; border-radius: 0 6px 6px 0; }
-.md .callout-title { font-weight: 700; color: var(--accent-ink); margin: 0 0 .2em; }
+.md .callout { --callout: var(--callout-info); display: flex; flex-direction: column; gap: .375em; padding: .75em 1em; border: 1px solid color-mix(in srgb, var(--callout) 18%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--callout) 7.5%, transparent); }
+.md .callout.tip { --callout: var(--callout-success); }
+.md .callout.success { --callout: var(--callout-success); }
+.md .callout.question { --callout: var(--callout-warning); }
+.md .callout.warning { --callout: var(--callout-warning); }
+.md .callout.danger { --callout: var(--callout-danger); }
+.md .callout.quote { --callout: var(--callout-muted); }
+.md .callout-title { display: flex; align-items: center; gap: .5em; font-weight: 600; color: var(--callout); margin: 0; }
+.md .callout-title svg { width: 1em; height: 1em; flex: none; }
 .md .callout p { margin: 0; }
 .md hr { border: 0; border-top: 1px solid var(--line); }
 .md table { border-collapse: collapse; font-size: .92em; display: block; overflow-x: auto; }
@@ -1043,9 +1062,26 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
         while (i < n && /^>/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ''));
         var c = /^\[!([\w-]+)\]\s*(.*)$/.exec(q[0]);
         if (c) {
-          var title = c[2] || c[1].charAt(0).toUpperCase() + c[1].slice(1);
+          var kind = c[1].toLowerCase();
+          var tone = /^(tip|hint|important)$/.test(kind) ? 'tip'
+            : /^(success|check|done)$/.test(kind) ? 'success'
+            : /^(question|help|faq)$/.test(kind) ? 'question'
+            : /^(warning|caution|attention)$/.test(kind) ? 'warning'
+            : /^(failure|fail|missing|danger|error|bug)$/.test(kind) ? 'danger'
+            : /^(quote|cite)$/.test(kind) ? 'quote' : 'note';
+          var title = c[2] || kind.charAt(0).toUpperCase() + kind.slice(1);
           var rest = q.slice(1).join(' ').trim();
-          html = '<div class="callout"><p class="callout-title">' + inline(title) + '</p>' + (rest ? '<p>' + inline(rest) + '</p>' : '') + '</div>';
+          var icons = {
+            note: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+            tip: '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.1 14c.6-.9 1.9-2.2 1.9-4a5 5 0 0 0-10 0c0 1.8 1.3 3.1 1.9 4 .4.6.6 1.2.6 1.8h5c0-.6.2-1.2.6-1.8Z"/>',
+            success: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+            question: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+            warning: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+            danger: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+            quote: '<path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/>'
+          };
+          var icon = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + icons[tone] + '</svg>';
+          html = '<div class="callout ' + tone + '"><p class="callout-title">' + icon + inline(title) + '</p>' + (rest ? '<p>' + inline(rest) + '</p>' : '') + '</div>';
         } else {
           html = '<blockquote><p>' + inline(q.join(' ')) + '</p></blockquote>';
         }
