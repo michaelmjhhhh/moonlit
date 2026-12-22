@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-22
+
 ### Added
 
 - Switch between light and dark mode from the ⌘ K command palette with `Switch to Light Mode` / `Switch to Dark Mode`.
