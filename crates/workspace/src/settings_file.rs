@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::theme::{self, Appearance};
 use crate::workspace::LayoutMode;
 
+const MACOS_CONFIG_SUBDIR: &str = "Library/Application Support/Moonlit";
+const XDG_CONFIG_DIR: &str = "moonlit";
 const LEGACY_MACOS_CONFIG_SUBDIR: &str = "Library/Application Support/Neon";
 const LEGACY_XDG_CONFIG_DIR: &str = "neon";
 
@@ -160,15 +162,41 @@ pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
     let home = crate::workspace::home_dir();
-    let dir = if cfg!(target_os = "macos") {
-        home?.join(LEGACY_MACOS_CONFIG_SUBDIR)
+    let (dir, legacy) = if cfg!(target_os = "macos") {
+        let home = home?;
+        (
+            home.join(MACOS_CONFIG_SUBDIR),
+            home.join(LEGACY_MACOS_CONFIG_SUBDIR),
+        )
     } else {
-        std::env::var_os("XDG_CONFIG_HOME")
+        let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .or_else(|| home.map(|home| home.join(".config")))?
-            .join(LEGACY_XDG_CONFIG_DIR)
+            .or_else(|| home.map(|home| home.join(".config")))?;
+        (base.join(XDG_CONFIG_DIR), base.join(LEGACY_XDG_CONFIG_DIR))
     };
+    migrate_legacy_dir(&legacy, &dir);
     Some(dir)
+}
+
+fn migrate_legacy_dir(legacy: &Path, current: &Path) {
+    if current.exists() || !legacy.is_dir() {
+        return;
+    }
+    if std::fs::rename(legacy, current).is_ok() {
+        return;
+    }
+    if std::fs::create_dir_all(current).is_err() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(legacy) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = std::fs::copy(&path, current.join(entry.file_name()));
+        }
+    }
 }
 
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
@@ -194,6 +222,37 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_config_dir_moves_to_new_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("Neon");
+        let current = dir.path().join("Moonlit");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(legacy.join("settings.json"), "{}").unwrap();
+        std::fs::write(legacy.join("lint.toml"), "").unwrap();
+        migrate_legacy_dir(&legacy, &current);
+        assert!(current.join("settings.json").is_file());
+        assert!(current.join("lint.toml").is_file());
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn existing_config_dir_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("Neon");
+        let current = dir.path().join("Moonlit");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::create_dir(&current).unwrap();
+        std::fs::write(legacy.join("settings.json"), "legacy").unwrap();
+        std::fs::write(current.join("settings.json"), "current").unwrap();
+        migrate_legacy_dir(&legacy, &current);
+        assert_eq!(
+            std::fs::read_to_string(current.join("settings.json")).unwrap(),
+            "current"
+        );
+        assert!(legacy.is_dir());
+    }
 
     #[test]
     fn settings_round_trip() {
