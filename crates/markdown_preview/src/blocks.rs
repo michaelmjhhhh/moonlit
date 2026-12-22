@@ -27,6 +27,7 @@ use markdown::{
 use crate::MarkdownPreview;
 use crate::code_highlight::CodeHighlights;
 use crate::image_cache::PreviewImageCache;
+use crate::preview::MarkdownPreviewEvent;
 
 const MAX_READING_WIDTH_REMS: f32 = 38.;
 const BODY_LINE_HEIGHT: f32 = 1.62;
@@ -66,6 +67,7 @@ pub(crate) fn render_block(
     } = layout;
     let font_scale = *font_scale;
     let mut renderer = BlockRenderer::new(base_dir, image_cache, code_highlights, preview, cx);
+    renderer.block_start = block.source_range().start;
     renderer.font_scale = font_scale;
     renderer.palette.inline_code_font_family = inline_code_family.clone();
     renderer.palette.note_reference_font_family = note_reference_family.clone();
@@ -145,6 +147,7 @@ struct BlockRenderer<'a> {
     preview: &'a WeakEntity<MarkdownPreview>,
     palette: Palette,
     next_id: usize,
+    block_start: usize,
     font_scale: f32,
     line_height: f32,
 }
@@ -196,6 +199,7 @@ impl<'a> BlockRenderer<'a> {
                 }),
             },
             next_id: 0,
+            block_start: 0,
             font_scale: 1.,
             line_height: BODY_LINE_HEIGHT,
         }
@@ -598,7 +602,10 @@ impl<'a> BlockRenderer<'a> {
                 let marker = match (item.task(), list.start()) {
                     (Some(checked), _) => div()
                         .mt(rems((self.line_height * self.font_scale - 1.) / 2.))
-                        .child(self.render_task_marker(checked))
+                        .child(self.render_task_marker(
+                            checked,
+                            item.task_marker_range_in(self.block_start),
+                        ))
                         .into_any_element(),
                     (None, Some(start)) => div()
                         .text_color(self.palette.muted_foreground)
@@ -641,9 +648,13 @@ impl<'a> BlockRenderer<'a> {
             .into_any_element()
     }
 
-    fn render_task_marker(&self, checked: bool) -> AnyElement {
+    fn render_task_marker(&mut self, checked: bool, marker: Option<Range<usize>>) -> AnyElement {
+        let id = self.next_id("task-marker");
         let palette = &self.palette;
-        div()
+        let hover_bg = palette.muted_foreground.opacity(0.28);
+        let hover_border = palette.muted_foreground;
+        let marker_element = div()
+            .id(id)
             .size_4()
             .flex()
             .items_center()
@@ -651,14 +662,34 @@ impl<'a> BlockRenderer<'a> {
             .rounded_full()
             .map(|this| {
                 if checked {
-                    this.bg(palette.task_done_bg).child(
-                        Icon::new(IconName::Check)
-                            .xsmall()
-                            .text_color(palette.muted_foreground),
-                    )
+                    this.bg(palette.task_done_bg)
+                        .hover(move |style| style.bg(hover_bg))
+                        .child(
+                            Icon::new(IconName::Check)
+                                .xsmall()
+                                .text_color(palette.muted_foreground),
+                        )
                 } else {
-                    this.border_1().border_color(palette.quote_border)
+                    this.border_1()
+                        .border_color(palette.quote_border)
+                        .hover(move |style| style.border_color(hover_border))
                 }
+            });
+        let Some(marker) = marker else {
+            return marker_element.into_any_element();
+        };
+        let preview = self.preview.clone();
+        marker_element
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                preview
+                    .update(cx, |_, cx| {
+                        cx.emit(MarkdownPreviewEvent::ToggleTask {
+                            marker: marker.clone(),
+                            checked,
+                        });
+                    })
+                    .ok();
             })
             .into_any_element()
     }

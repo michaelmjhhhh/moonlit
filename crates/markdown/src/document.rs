@@ -735,6 +735,7 @@ impl MarkdownList {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListItem {
     task: Option<bool>,
+    task_marker_offset: Option<Range<usize>>,
     children: Vec<BlockKind>,
     source_offset: Range<usize>,
 }
@@ -749,6 +750,12 @@ impl Hash for ListItem {
 impl ListItem {
     pub fn task(&self) -> Option<bool> {
         self.task
+    }
+
+    pub fn task_marker_range_in(&self, block_start: usize) -> Option<Range<usize>> {
+        self.task_marker_offset
+            .as_ref()
+            .map(|offset| block_start + offset.start..block_start + offset.end)
     }
 
     pub fn children(&self) -> &[BlockKind] {
@@ -850,7 +857,7 @@ impl<'a> PeekOffsetIter<'a> {
 struct BlockParser<'a> {
     source: &'a str,
     events: PeekOffsetIter<'a>,
-    pending_task: Option<bool>,
+    pending_task: Option<(bool, Range<usize>)>,
     top_block_start: usize,
     headings: Vec<RawHeading>,
     footnote_numbers: FootnoteNumbers,
@@ -882,7 +889,7 @@ impl<'a> BlockParser<'a> {
             Event::Rule => Some(BlockKind::Rule),
             Event::Html(html) => Some(BlockKind::Html(html.trim_end().into())),
             Event::TaskListMarker(checked) => {
-                self.pending_task = Some(checked);
+                self.pending_task = Some((checked, range));
                 None
             }
             _ => None,
@@ -1000,12 +1007,18 @@ impl<'a> BlockParser<'a> {
                 Event::Start(Tag::Item) => {
                     let enclosing_task = self.pending_task.take();
                     let children = self.collect_blocks_until(TagEnd::Item);
-                    let task = self.pending_task.take();
+                    let pending_task = self.pending_task.take();
                     self.pending_task = enclosing_task;
+                    let task = pending_task.as_ref().map(|(checked, _)| *checked);
+                    let task_marker_offset = pending_task.map(|(_, marker)| {
+                        marker.start.saturating_sub(self.top_block_start)
+                            ..marker.end.saturating_sub(self.top_block_start)
+                    });
                     let source_offset = source_range.start.saturating_sub(self.top_block_start)
                         ..source_range.end.saturating_sub(self.top_block_start);
                     items.push(ListItem {
                         task,
+                        task_marker_offset,
                         children,
                         source_offset,
                     });
@@ -1109,7 +1122,9 @@ impl<'a> BlockParser<'a> {
                 inline.pop_style(InlineStyle::FOOTNOTE);
             }
             Event::SoftBreak | Event::HardBreak => inline.push_hard_break(),
-            Event::TaskListMarker(checked) => self.pending_task = Some(checked),
+            Event::TaskListMarker(checked) => {
+                self.pending_task = Some((checked, range));
+            }
             Event::Start(Tag::Emphasis) => inline.push_style(InlineStyle::EMPHASIS),
             Event::End(TagEnd::Emphasis) => inline.pop_style(InlineStyle::EMPHASIS),
             Event::Start(Tag::Strong) => inline.push_style(InlineStyle::STRONG),
@@ -1527,6 +1542,158 @@ mod tests {
         assert_eq!(list.items()[1].task(), Some(false));
         assert_eq!(&**paragraph(&list.items()[0].children()[0]).text(), "done");
         assert!(matches!(list.items()[1].children()[1], BlockKind::List(_)));
+    }
+
+    fn task_list_items(document: &MarkdownDocument) -> Vec<&ListItem> {
+        fn collect<'a>(kind: &'a BlockKind, items: &mut Vec<&'a ListItem>) {
+            match kind {
+                BlockKind::List(list) => {
+                    for item in list.items() {
+                        items.push(item);
+                        for child in item.children() {
+                            collect(child, items);
+                        }
+                    }
+                }
+                BlockKind::Quote(children) | BlockKind::Callout(Callout { children, .. }) => {
+                    for child in children {
+                        collect(child, items);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut items = Vec::new();
+        for block in document.blocks() {
+            collect(block.kind(), &mut items);
+        }
+        items
+    }
+
+    fn task_markers(source: &str) -> Vec<Range<usize>> {
+        let document = MarkdownDocument::parse(source);
+        let block_start = document.blocks()[0].source_range().start;
+        task_list_items(&document)
+            .into_iter()
+            .map(|item| {
+                item.task_marker_range_in(block_start)
+                    .expect("task item has a marker range")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn task_list_items_record_marker_ranges() {
+        let source = "Before\n\n- [ ] todo\n- [x] done\n";
+        let document = MarkdownDocument::parse(source);
+        let BlockKind::List(list) = document.blocks()[1].kind() else {
+            panic!("expected a list");
+        };
+        let block_start = document.blocks()[1].source_range().start;
+        let ranges: Vec<_> = list
+            .items()
+            .iter()
+            .map(|item| item.task_marker_range_in(block_start).unwrap())
+            .collect();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(&source[ranges[0].clone()], "[ ]");
+        assert_eq!(&source[ranges[1].clone()], "[x]");
+        assert_eq!(ranges[0].start, source.find("- [ ] todo").unwrap() + 2);
+        assert_eq!(ranges[1].start, source.find("- [x] done").unwrap() + 2);
+    }
+
+    #[test]
+    fn nested_task_lists_record_marker_ranges() {
+        let source = "- [ ] parent\n  - [x] child\n  - [ ] second\n";
+        let ranges = task_markers(source);
+        let markers: Vec<_> = ranges.iter().map(|range| &source[range.clone()]).collect();
+        assert_eq!(markers, ["[ ]", "[x]", "[ ]"]);
+        assert_eq!(ranges[0].start, source.find("[ ] parent").unwrap());
+        assert_eq!(ranges[1].start, source.find("[x] child").unwrap());
+        assert_eq!(ranges[2].start, source.find("[ ] second").unwrap());
+    }
+
+    #[test]
+    fn blockquoted_task_lists_record_marker_ranges() {
+        let source = "> - [ ] quoted\n> - [x] done\n";
+        let ranges = task_markers(source);
+        let markers: Vec<_> = ranges.iter().map(|range| &source[range.clone()]).collect();
+        assert_eq!(markers, ["[ ]", "[x]"]);
+        assert_eq!(ranges[0].start, source.find("[ ] quoted").unwrap());
+        assert_eq!(ranges[1].start, source.find("[x] done").unwrap());
+    }
+
+    #[test]
+    fn ordered_task_lists_record_marker_ranges() {
+        let source = "1. [x] first\n2. [ ] second\n";
+        let document = MarkdownDocument::parse(source);
+        let BlockKind::List(list) = &document.blocks()[0].kind() else {
+            panic!("expected a list");
+        };
+        assert_eq!(list.start(), Some(1));
+        let ranges = task_markers(source);
+        let markers: Vec<_> = ranges.iter().map(|range| &source[range.clone()]).collect();
+        assert_eq!(markers, ["[x]", "[ ]"]);
+        assert_eq!(ranges[0].start, source.find("[x] first").unwrap());
+        assert_eq!(ranges[1].start, source.find("[ ] second").unwrap());
+    }
+
+    #[test]
+    fn incremental_update_keeps_task_marker_ranges_correct() {
+        let source = "Intro paragraph.\n\n- [ ] first\n- [x] second\n";
+        let edited = "A longer intro paragraph.\n\n- [ ] first\n- [x] second\n";
+        let document = MarkdownDocument::parse(source);
+        let (edit_old, edit_new) = diff_ranges(source, edited).unwrap();
+        let update = document
+            .try_update_incremental(
+                edit_old,
+                edit_new,
+                source.len(),
+                edited.len(),
+                |range| source[range].to_string(),
+                |range| edited[range].to_string(),
+            )
+            .expect("editing prose above the list uses the incremental path");
+        let expected = MarkdownDocument::parse(edited);
+        assert_same_document(&update.document, &expected, "task markers after edit");
+        let block_start = update.document.blocks()[1].source_range().start;
+        let ranges: Vec<_> = task_list_items(&update.document)
+            .into_iter()
+            .map(|item| item.task_marker_range_in(block_start).unwrap())
+            .collect();
+        let markers: Vec<_> = ranges.iter().map(|range| &edited[range.clone()]).collect();
+        assert_eq!(markers, ["[ ]", "[x]"]);
+        assert_eq!(ranges[0].start, edited.find("[ ] first").unwrap());
+        assert_eq!(ranges[1].start, edited.find("[x] second").unwrap());
+    }
+
+    #[test]
+    fn incremental_update_inside_list_keeps_later_task_marker_ranges_correct() {
+        let source = "Intro.\n\n- [ ] first\n- [x] second\n";
+        let edited = "Intro.\n\n- [ ] first item\n- [x] second\n";
+        let document = MarkdownDocument::parse(source);
+        let (edit_old, edit_new) = diff_ranges(source, edited).unwrap();
+        let update = document
+            .try_update_incremental(
+                edit_old,
+                edit_new,
+                source.len(),
+                edited.len(),
+                |range| source[range].to_string(),
+                |range| edited[range].to_string(),
+            )
+            .expect("editing inside the list uses the incremental path");
+        assert_eq!(update.new_blocks.start, 1);
+        let expected = MarkdownDocument::parse(edited);
+        assert_same_document(&update.document, &expected, "list edit");
+        let block_start = update.document.blocks()[1].source_range().start;
+        let ranges: Vec<_> = task_list_items(&update.document)
+            .into_iter()
+            .map(|item| item.task_marker_range_in(block_start).unwrap())
+            .collect();
+        let markers: Vec<_> = ranges.iter().map(|range| &edited[range.clone()]).collect();
+        assert_eq!(markers, ["[ ]", "[x]"]);
+        assert_eq!(ranges[1].start, edited.find("[x] second").unwrap());
     }
 
     #[test]
