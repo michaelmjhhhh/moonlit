@@ -75,6 +75,9 @@ pub(crate) struct MermaidDiagrams {
     cache: HashMap<Arc<str>, CachedDiagram>,
     order: Vec<(DiagramKey, Arc<str>)>,
     mermaid_rows: Vec<usize>,
+    source_rows: HashMap<Arc<str>, Vec<usize>>,
+    source_keys: HashMap<Arc<str>, Vec<DiagramKey>>,
+    key_row: HashMap<DiagramKey, usize>,
     row_start_indices: HashMap<u64, usize>,
     zoom_levels: HashMap<DiagramKey, f32>,
     scroll_handles: HashMap<DiagramKey, ScrollHandle>,
@@ -90,6 +93,9 @@ impl MermaidDiagrams {
             cache: HashMap::default(),
             order: Vec::new(),
             mermaid_rows: Vec::new(),
+            source_rows: HashMap::default(),
+            source_keys: HashMap::default(),
+            key_row: HashMap::default(),
             row_start_indices: HashMap::default(),
             zoom_levels: HashMap::default(),
             scroll_handles: HashMap::default(),
@@ -114,6 +120,9 @@ impl MermaidDiagrams {
         self.theme = None;
         self.order.clear();
         self.mermaid_rows.clear();
+        self.source_rows.clear();
+        self.source_keys.clear();
+        self.key_row.clear();
         self.row_start_indices.clear();
         self.zoom_levels.clear();
         self.scroll_handles.clear();
@@ -127,19 +136,24 @@ impl MermaidDiagrams {
         rows: &PreviewRows,
         theme: MermaidTheme,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Vec<usize> {
         let MermaidLayout {
             order: new_order,
             mermaid_rows,
+            source_rows,
+            source_keys,
+            key_row,
             row_start_indices,
         } = collect_mermaid_layout(document, rows);
         let theme_changed = self.theme.as_ref() != Some(&theme);
         self.mermaid_rows = mermaid_rows;
+        self.source_rows = source_rows;
+        self.source_keys = source_keys;
+        self.key_row = key_row;
         self.row_start_indices = row_start_indices;
 
         if new_order.is_empty() {
-            let had_state = !self.cache.is_empty() || !self.order.is_empty();
-            if had_state {
+            if !self.cache.is_empty() || !self.order.is_empty() {
                 let mut images = Vec::new();
                 for cached in std::mem::take(&mut self.cache).into_values() {
                     cached.collect_images(&mut images);
@@ -151,15 +165,15 @@ impl MermaidDiagrams {
                 drop_unused_images(images, &self.cache, cx);
             }
             self.theme = Some(theme);
-            return false;
+            return Vec::new();
         }
 
         let old_order = std::mem::replace(&mut self.order, new_order);
-        let in_place_edit = single_in_place_edit(&old_order, &self.order);
-        let view_state_changed = self.reconcile_view_state(in_place_edit.as_ref());
+        let in_place_edit = single_source_edit(&old_order, &self.order);
+        let view_state_changed = self.reconcile_view_state(&old_order, in_place_edit.is_some());
         self.ensure_scroll_handles();
 
-        let max_scales = compute_max_scales(&self.order, &self.zoom_levels);
+        let max_scales = compute_max_scales(&self.source_keys, &self.zoom_levels);
         let mut discarded = Vec::new();
         if theme_changed {
             let old_cache = std::mem::take(&mut self.cache);
@@ -188,7 +202,11 @@ impl MermaidDiagrams {
             }
             self.theme = Some(theme);
             drop_unused_images(discarded, &self.cache, cx);
-            return view_state_changed;
+            return if view_state_changed {
+                self.mermaid_rows.clone()
+            } else {
+                Vec::new()
+            };
         }
 
         let order_snapshot = self.order.clone();
@@ -227,7 +245,11 @@ impl MermaidDiagrams {
             }
         }
 
-        view_state_changed
+        if view_state_changed {
+            self.mermaid_rows.clone()
+        } else {
+            Vec::new()
+        }
     }
 
     fn spawn_initial_render(
@@ -261,15 +283,16 @@ impl MermaidDiagrams {
                     anyhow::Ok((tree, image, logical_size))
                 })
                 .await;
-            let should_notify = this
+            let affected_rows = this
                 .update(cx, |diagrams, cx| {
                     diagrams.finish_initial_render(&source, generation, result, cx)
                 })
-                .unwrap_or(false);
+                .ok()
+                .flatten();
             // Notify the preview only after releasing the `MermaidDiagrams` entity lease.
-            if should_notify {
+            if let Some(rows) = affected_rows {
                 preview
-                    .update(cx, |preview, cx| preview.on_mermaid_updated(cx))
+                    .update(cx, |preview, cx| preview.on_mermaid_rows_updated(&rows, cx))
                     .ok();
             }
         });
@@ -291,18 +314,18 @@ impl MermaidDiagrams {
         generation: u64,
         result: anyhow::Result<(Arc<ParsedSvg>, Arc<RenderImage>, Size<Pixels>)>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Vec<usize>> {
         let Some(cached) = self.cache.get_mut(source) else {
             if let Ok((_, image, _)) = result {
                 drop_unused_images(vec![image], &self.cache, cx);
             }
-            return false;
+            return None;
         };
         if cached.generation != generation {
             if let Ok((_, image, _)) = result {
                 drop_unused_images(vec![image], &self.cache, cx);
             }
-            return false;
+            return None;
         }
         let old_fallback = cached.fallback_image.take().map(|(img, _)| img);
         let rendered_scale = cached.rasterized_scale;
@@ -328,7 +351,7 @@ impl MermaidDiagrams {
                 self.rerasterize_at(source, target, cx);
             }
         }
-        true
+        Some(self.source_rows.get(source).cloned().unwrap_or_default())
     }
 
     fn finish_rerasterize(
@@ -337,54 +360,88 @@ impl MermaidDiagrams {
         generation: u64,
         result: anyhow::Result<Arc<RenderImage>>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Vec<usize>> {
         let Some(cached) = self.cache.get_mut(source) else {
             if let Ok(image) = result {
                 drop_unused_images(vec![image], &self.cache, cx);
             }
-            return false;
+            return None;
         };
         if cached.generation != generation {
             if let Ok(image) = result {
                 drop_unused_images(vec![image], &self.cache, cx);
             }
-            return false;
+            return None;
         }
         let old_fallback = cached.fallback_image.take().map(|(img, _)| img);
         cached.render_image = Some(result);
         if let Some(old_fallback) = old_fallback {
             drop_unused_images(vec![old_fallback], &self.cache, cx);
         }
-        true
+        Some(self.source_rows.get(source).cloned().unwrap_or_default())
     }
 
-    fn reconcile_view_state(&mut self, in_place_edit: Option<&InPlaceEdit>) -> bool {
-        let mut changed = false;
-        let active_keys: HashSet<DiagramKey> = self.order.iter().map(|(key, _)| *key).collect();
-
-        if let Some(edit) = in_place_edit {
-            if let Some(zoom) = self.zoom_levels.remove(&edit.old_key) {
-                self.zoom_levels.insert(edit.new_key, zoom);
+    fn reconcile_view_state(
+        &mut self,
+        old_order: &[(DiagramKey, Arc<str>)],
+        is_single_source_edit: bool,
+    ) -> bool {
+        // When exactly one diagram's source changed in place (same diagram count),
+        // every slot in `old_order` maps 1-to-1 to `self.order`. Remapping all slots
+        // into fresh maps handles duplicate occurrence renumbering (e.g. `[A0, A1]` -> `[B0, A0]`)
+        // without the surviving duplicate inheriting the edited diagram's zoom/scroll state.
+        if is_single_source_edit {
+            let mut changed = false;
+            let mut next_zooms = HashMap::default();
+            let mut next_scrolls = HashMap::default();
+            let mut next_debounces = HashMap::default();
+            for ((old_key, _), (new_key, _)) in old_order.iter().zip(self.order.iter()) {
+                if let Some(zoom) = self.zoom_levels.remove(old_key) {
+                    if old_key != new_key {
+                        changed = true;
+                    }
+                    next_zooms.insert(*new_key, zoom);
+                }
+                if let Some(handle) = self.scroll_handles.remove(old_key) {
+                    next_scrolls.insert(*new_key, handle);
+                }
+                if let Some(task) = self.zoom_debounce.remove(old_key) {
+                    next_debounces.insert(*new_key, task);
+                }
+            }
+            if !self.zoom_levels.is_empty() {
                 changed = true;
             }
-            if let Some(handle) = self.scroll_handles.remove(&edit.old_key) {
-                self.scroll_handles.insert(edit.new_key, handle);
-            }
-            if let Some(task) = self.zoom_debounce.remove(&edit.old_key) {
-                self.zoom_debounce.insert(edit.new_key, task);
+            self.zoom_levels = next_zooms;
+            self.scroll_handles = next_scrolls;
+            self.zoom_debounce = next_debounces;
+            return changed;
+        }
+
+        // If a duplicate diagram was deleted (occurrence count shrank from >=2 to fewer),
+        // occurrence-numbered block IDs shift and become ambiguous; drop zoom/scroll state
+        // for those shifted keys so a surviving copy never inherits a deleted copy's state.
+        let mut old_counts: HashMap<&Arc<str>, usize> = HashMap::default();
+        for (_, source) in old_order {
+            *old_counts.entry(source).or_default() += 1;
+        }
+        let mut ambiguous_keys = HashSet::default();
+        for (source, keys) in &self.source_keys {
+            let old_count = old_counts.get(source).copied().unwrap_or(0);
+            if old_count > 1 && keys.len() < old_count {
+                ambiguous_keys.extend(keys.iter().copied());
             }
         }
 
+        let active_keys: HashSet<DiagramKey> = self.order.iter().map(|(key, _)| *key).collect();
         let prev_zooms = self.zoom_levels.len();
-        self.zoom_levels.retain(|key, _| active_keys.contains(key));
-        if self.zoom_levels.len() != prev_zooms {
-            changed = true;
-        }
+        self.zoom_levels
+            .retain(|key, _| active_keys.contains(key) && !ambiguous_keys.contains(key));
         self.scroll_handles
-            .retain(|key, _| active_keys.contains(key));
+            .retain(|key, _| active_keys.contains(key) && !ambiguous_keys.contains(key));
         self.zoom_debounce
-            .retain(|key, _| active_keys.contains(key));
-        changed
+            .retain(|key, _| active_keys.contains(key) && !ambiguous_keys.contains(key));
+        self.zoom_levels.len() != prev_zooms
     }
 
     fn ensure_scroll_handles(&mut self) {
@@ -394,16 +451,17 @@ impl MermaidDiagrams {
     }
 
     fn target_scale(&self, source: &str) -> f32 {
-        self.order
-            .iter()
-            .filter(|(_, s)| s.as_ref() == source)
-            .map(|(key, _)| self.zoom_level(*key))
+        self.source_keys
+            .get(source)
+            .into_iter()
+            .flatten()
+            .map(|key| self.zoom_level(*key))
             .fold(0.0_f32, f32::max)
             .max(MIN_ZOOM)
     }
 
-    pub(crate) fn mermaid_rows(&self) -> &[usize] {
-        &self.mermaid_rows
+    pub(crate) fn row_for_key(&self, key: DiagramKey) -> Option<usize> {
+        self.key_row.get(&key).copied()
     }
 
     pub(crate) fn row_start_index(&self, row_id: u64) -> usize {
@@ -516,15 +574,16 @@ impl MermaidDiagrams {
                         .map_err(|error| anyhow::anyhow!("{error}"))
                 })
                 .await;
-            let should_notify = this
+            let affected_rows = this
                 .update(cx, |diagrams, cx| {
                     diagrams.finish_rerasterize(&source_for_task, generation, result, cx)
                 })
-                .unwrap_or(false);
+                .ok()
+                .flatten();
             // Notify the preview only after releasing the `MermaidDiagrams` entity lease.
-            if should_notify {
+            if let Some(rows) = affected_rows {
                 preview
-                    .update(cx, |preview, cx| preview.on_mermaid_updated(cx))
+                    .update(cx, |preview, cx| preview.on_mermaid_rows_updated(&rows, cx))
                     .ok();
             }
         });
@@ -549,16 +608,14 @@ impl MermaidDiagrams {
 
 struct InPlaceEdit {
     index: usize,
-    old_key: DiagramKey,
-    new_key: DiagramKey,
     old_source: Arc<str>,
 }
 
 /// Detects an unambiguous single-diagram in-place edit: the document has the same number of
-/// diagrams, every other diagram retained its exact `DiagramKey`, and the single changed slot
-/// replaced a removed key with a newly created key. Bulk replacements (e.g. `[A, B]` -> `[C, D]`)
-/// return `None` so unrelated zoom/scroll state and fallback rasters are never transferred.
-fn single_in_place_edit(
+/// diagrams and exactly one slot's source text changed. Bulk replacements (e.g. `[A, B]` ->
+/// `[C, D]`) return `None` so unrelated zoom/scroll state and fallback rasters are never
+/// transferred.
+fn single_source_edit(
     old_order: &[(DiagramKey, Arc<str>)],
     new_order: &[(DiagramKey, Arc<str>)],
 ) -> Option<InPlaceEdit> {
@@ -566,41 +623,34 @@ fn single_in_place_edit(
         return None;
     }
     let mut found: Option<InPlaceEdit> = None;
-    for (index, ((old_key, old_source), (new_key, _))) in
+    for (index, ((_, old_source), (_, new_source))) in
         old_order.iter().zip(new_order.iter()).enumerate()
     {
-        if old_key != new_key {
+        if old_source != new_source {
             if found.is_some() {
                 return None;
             }
             found = Some(InPlaceEdit {
                 index,
-                old_key: *old_key,
-                new_key: *new_key,
                 old_source: old_source.clone(),
             });
         }
     }
-    let edit = found?;
-    if new_order.iter().any(|(key, _)| *key == edit.old_key)
-        || old_order.iter().any(|(key, _)| *key == edit.new_key)
-    {
-        return None;
-    }
-    Some(edit)
+    found
 }
 
 fn compute_max_scales(
-    order: &[(DiagramKey, Arc<str>)],
+    source_keys: &HashMap<Arc<str>, Vec<DiagramKey>>,
     zoom_levels: &HashMap<DiagramKey, f32>,
 ) -> HashMap<Arc<str>, f32> {
     let mut max_scales: HashMap<Arc<str>, f32> = HashMap::default();
-    for (key, source) in order {
-        let zoom = zoom_levels.get(key).copied().unwrap_or(1.0).max(MIN_ZOOM);
-        max_scales
-            .entry(source.clone())
-            .and_modify(|current| *current = current.max(zoom))
-            .or_insert(zoom);
+    for (source, keys) in source_keys {
+        let max_zoom = keys
+            .iter()
+            .map(|key| zoom_levels.get(key).copied().unwrap_or(1.0))
+            .fold(0.0_f32, f32::max)
+            .max(MIN_ZOOM);
+        max_scales.insert(source.clone(), max_zoom);
     }
     max_scales
 }
@@ -645,12 +695,18 @@ pub(crate) fn is_mermaid_code(code: &CodeBlock) -> bool {
 struct MermaidLayout {
     order: Vec<(DiagramKey, Arc<str>)>,
     mermaid_rows: Vec<usize>,
+    source_rows: HashMap<Arc<str>, Vec<usize>>,
+    source_keys: HashMap<Arc<str>, Vec<DiagramKey>>,
+    key_row: HashMap<DiagramKey, usize>,
     row_start_indices: HashMap<u64, usize>,
 }
 
 fn collect_mermaid_layout(document: &MarkdownDocument, rows: &PreviewRows) -> MermaidLayout {
     let mut order = Vec::new();
     let mut mermaid_rows = Vec::new();
+    let mut source_rows: HashMap<Arc<str>, Vec<usize>> = HashMap::default();
+    let mut source_keys: HashMap<Arc<str>, Vec<DiagramKey>> = HashMap::default();
+    let mut key_row: HashMap<DiagramKey, usize> = HashMap::default();
     let mut row_start_indices = HashMap::default();
 
     let row_count = rows.len(document);
@@ -691,12 +747,23 @@ fn collect_mermaid_layout(document: &MarkdownDocument, rows: &PreviewRows) -> Me
             if start_index > 0 {
                 row_start_indices.insert(rows.id(row_ix, document), start_index);
             }
+            for (key, source) in &order[before..] {
+                key_row.insert(*key, row_ix);
+                source_keys.entry(source.clone()).or_default().push(*key);
+                let rows_for_source = source_rows.entry(source.clone()).or_default();
+                if rows_for_source.last().copied() != Some(row_ix) {
+                    rows_for_source.push(row_ix);
+                }
+            }
         }
     }
 
     MermaidLayout {
         order,
         mermaid_rows,
+        source_rows,
+        source_keys,
+        key_row,
         row_start_indices,
     }
 }

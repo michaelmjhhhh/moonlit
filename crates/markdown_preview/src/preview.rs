@@ -742,16 +742,18 @@ impl MarkdownPreview {
         let theme = build_mermaid_theme(&font_family, cx.theme());
         let document = self.document.clone();
         let rows = self.rows.clone();
-        let changed = self
+        let affected_rows = self
             .mermaid
             .update(cx, |diagrams, cx| diagrams.sync(&document, &rows, theme, cx));
-        if changed {
-            self.remeasure_mermaid_rows(cx);
+        for ix in affected_rows {
+            self.list_state.remeasure_items(ix..ix + 1);
         }
     }
 
-    pub(crate) fn on_mermaid_updated(&mut self, cx: &mut Context<Self>) {
-        self.remeasure_mermaid_rows(cx);
+    pub(crate) fn on_mermaid_rows_updated(&mut self, rows: &[usize], cx: &mut Context<Self>) {
+        for &ix in rows {
+            self.list_state.remeasure_items(ix..ix + 1);
+        }
         cx.notify();
     }
 
@@ -767,7 +769,9 @@ impl MarkdownPreview {
             diagrams.set_zoom_level(key, source, next, cx)
         });
         if changed {
-            self.remeasure_mermaid_rows(cx);
+            if let Some(ix) = self.mermaid.read(cx).row_for_key(key) {
+                self.list_state.remeasure_items(ix..ix + 1);
+            }
             cx.notify();
         }
     }
@@ -782,14 +786,10 @@ impl MarkdownPreview {
             diagrams.set_zoom_level(key, source, 1.0, cx)
         });
         if changed {
-            self.remeasure_mermaid_rows(cx);
+            if let Some(ix) = self.mermaid.read(cx).row_for_key(key) {
+                self.list_state.remeasure_items(ix..ix + 1);
+            }
             cx.notify();
-        }
-    }
-
-    fn remeasure_mermaid_rows(&self, cx: &App) {
-        for &ix in self.mermaid.read(cx).mermaid_rows() {
-            self.list_state.remeasure_items(ix..ix + 1);
         }
     }
 
