@@ -718,6 +718,7 @@ impl<'a> BlockRenderer<'a> {
         let preview = self.preview.clone();
         let mut container = div()
             .id(scroll_id)
+            .flex()
             .w_full()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
@@ -744,13 +745,11 @@ impl<'a> BlockRenderer<'a> {
         container
             .child(
                 div()
-                    .min_w_full()
-                    .flex()
-                    .justify_center()
+                    .flex_none()
+                    .mx_auto()
                     .p_4()
                     .child(
                         img(ImageSource::Render(image))
-                            .flex_none()
                             .w(display_width)
                             .h(display_height),
                     ),
