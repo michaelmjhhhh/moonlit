@@ -36,6 +36,10 @@ Groups, in this order:
 - Set the whole site demo in Newsreader, including the editor, preview, and sidebar.
 - Match the site demo's callouts to the app: rounded tinted cards with an icon, a semibold title, and a status color for each callout type.
 
+### Fixed
+
+- Split the GitHub Pages workflow into separate package and deploy jobs so deployment does not race artifact indexing.
+
 ## [0.33.0] - 2026-12-22
 
 ### Added
