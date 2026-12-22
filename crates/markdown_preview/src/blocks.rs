@@ -562,6 +562,7 @@ impl<'a> BlockRenderer<'a> {
         let scroll_handle = self.mermaid.scroll_handle(key);
         let zoomed = (zoom - 1.0).abs() > 0.005;
 
+        let group = SharedString::from(format!("mermaid-card-{}-{}", key.block_start, key.index));
         let copy_id =
             SharedString::from(format!("mermaid-copy-{}-{}", key.block_start, key.index));
         let reset_id =
@@ -580,6 +581,16 @@ impl<'a> BlockRenderer<'a> {
             .tooltip("Copy Mermaid source");
 
         let palette = &self.palette;
+        let copy_pill = div()
+            .flex()
+            .items_center()
+            .p_0p5()
+            .rounded(palette.radius)
+            .bg(palette.background.opacity(0.85))
+            .invisible()
+            .group_hover(group.clone(), |style| style.visible())
+            .child(copy.xsmall());
+
         let controls = div()
             .absolute()
             .top_2()
@@ -587,39 +598,49 @@ impl<'a> BlockRenderer<'a> {
             .flex()
             .items_center()
             .gap_1()
-            .px_1()
-            .py_0p5()
-            .rounded(palette.radius)
-            .bg(palette.background.opacity(0.85))
             .font_family(palette.ui_font_family.clone())
+            .child(copy_pill)
             .when(zoomed, |this| {
                 let pct = (zoom * 100.0).round() as i32;
                 this.child(
                     div()
-                        .pl_1()
-                        .text_xs()
-                        .font_features(tabular_nums())
-                        .text_color(palette.muted_foreground)
-                        .child(SharedString::from(format!("{pct}%"))),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl_2()
+                        .pr_0p5()
+                        .py_0p5()
+                        .rounded(palette.radius)
+                        .bg(palette.background.opacity(0.85))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_features(tabular_nums())
+                                .text_color(palette.muted_foreground)
+                                .child(SharedString::from(format!("{pct}%"))),
+                        )
+                        .child(
+                            Button::new(reset_id)
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(AssetIcon::RotateCcw).xsmall())
+                                .text_color(palette.muted_foreground)
+                                .accessibility_label("Reset zoom")
+                                .tooltip("Reset zoom")
+                                .on_click(move |_, _, cx| {
+                                    preview_for_reset
+                                        .update(cx, |preview, cx| {
+                                            preview.reset_mermaid_zoom(
+                                                key,
+                                                source_for_reset.clone(),
+                                                cx,
+                                            );
+                                        })
+                                        .ok();
+                                }),
+                        ),
                 )
-                .child(
-                    Button::new(reset_id)
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(AssetIcon::RotateCcw).xsmall())
-                        .text_color(palette.muted_foreground)
-                        .accessibility_label("Reset zoom")
-                        .tooltip("Reset zoom")
-                        .on_click(move |_, _, cx| {
-                            preview_for_reset
-                                .update(cx, |preview, cx| {
-                                    preview.reset_mermaid_zoom(key, source_for_reset.clone(), cx);
-                                })
-                                .ok();
-                        }),
-                )
-            })
-            .child(copy.xsmall());
+            });
 
         let body = self.render_mermaid_body(
             key,
@@ -632,6 +653,7 @@ impl<'a> BlockRenderer<'a> {
         );
 
         div()
+            .group(group)
             .relative()
             .min_w_0()
             .rounded(self.palette.radius_lg)
