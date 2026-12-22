@@ -739,8 +739,10 @@ impl Workspace {
                         this.pending_heading = None;
                         if error.kind() == std::io::ErrorKind::NotFound {
                             this.recent_files.retain(|p| p != &path);
+                            crate::session_file::forget_file(&path, cx);
                             this.refresh_folder(&RefreshFolder, window, cx);
                         }
+                        this.sync_tree_selection(cx);
                         this.remember_session(cx);
                         let name = file_name(&path);
                         window.push_notification(
@@ -1463,6 +1465,12 @@ impl Workspace {
     ) {
         let reveal = !matches!(mode, FolderLoad::Refresh(_));
         let open_last_file = matches!(mode, FolderLoad::Switch);
+        if open_last_file
+            && self.load_task.is_none()
+            && let (Some(folder), Some(file)) = (self.folder.as_deref(), self.tab().document.path())
+        {
+            crate::session_file::remember_folder_file(folder, file, cx);
+        }
         let select = match mode {
             FolderLoad::Refresh(select) => select,
             FolderLoad::Switch | FolderLoad::Restore => None,
@@ -1660,6 +1668,7 @@ impl Workspace {
         let target = if self.tab().document.is_dirty() {
             NoteTarget::Tab
         } else {
+            self.focus_content(window, cx);
             NoteTarget::Current
         };
         self.open_note(file, target, window, cx);

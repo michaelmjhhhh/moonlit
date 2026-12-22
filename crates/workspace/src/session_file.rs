@@ -38,21 +38,26 @@ impl StoredSession {
         }
     }
 
+    fn record_folder_file(&mut self, folder: &Path, file: &Path) {
+        if !file.starts_with(folder) {
+            return;
+        }
+        self.folder_files.retain(|entry| entry.folder != folder);
+        self.folder_files.insert(
+            0,
+            FolderFile {
+                folder: folder.to_path_buf(),
+                file: file.to_path_buf(),
+            },
+        );
+        self.folder_files.truncate(MAX_FOLDER_FILES);
+    }
+
     fn record(&mut self, session: Session) {
         self.folder = session.folder;
         self.file = session.file;
-        if let (Some(folder), Some(file)) = (&self.folder, &self.file)
-            && file.starts_with(folder)
-        {
-            self.folder_files.retain(|entry| entry.folder != *folder);
-            self.folder_files.insert(
-                0,
-                FolderFile {
-                    folder: folder.clone(),
-                    file: file.clone(),
-                },
-            );
-            self.folder_files.truncate(MAX_FOLDER_FILES);
+        if let (Some(folder), Some(file)) = (self.folder.clone(), self.file.clone()) {
+            self.record_folder_file(&folder, &file);
         }
     }
 
@@ -85,6 +90,17 @@ impl StoredSession {
             .and_then(|path| renamed_path(path, from, to))
         {
             self.file = Some(file);
+        }
+        let renamed_folders: Vec<PathBuf> = self
+            .folder_files
+            .iter()
+            .filter_map(|entry| renamed_path(&entry.folder, from, to))
+            .collect();
+        if !renamed_folders.is_empty() {
+            self.folder_files.retain(|entry| {
+                renamed_path(&entry.folder, from, to).is_some()
+                    || !renamed_folders.contains(&entry.folder)
+            });
         }
         for entry in &mut self.folder_files {
             if let Some(folder) = renamed_path(&entry.folder, from, to) {
@@ -185,6 +201,10 @@ pub(crate) fn folder_files(cx: &App) -> Vec<(PathBuf, PathBuf)> {
 
 pub(crate) fn remember(session: Session, cx: &mut App) {
     update(cx, |stored| stored.record(session));
+}
+
+pub(crate) fn remember_folder_file(folder: &Path, file: &Path, cx: &mut App) {
+    update(cx, |stored| stored.record_folder_file(folder, file));
 }
 
 pub(crate) fn rename(from: &Path, to: &Path, cx: &mut App) {
@@ -299,6 +319,28 @@ mod tests {
             vec![(
                 PathBuf::from("/fake/notes"),
                 PathBuf::from("/fake/notes/today.md")
+            )]
+        );
+    }
+
+    #[test]
+    fn renaming_a_folder_replaces_stale_colliding_entries() {
+        let mut stored = StoredSession::default();
+        stored.record(Session {
+            folder: Some(PathBuf::from("/fake/sub")),
+            file: Some(PathBuf::from("/fake/sub/live.md")),
+        });
+        stored.record(Session {
+            folder: Some(PathBuf::from("/fake/old")),
+            file: Some(PathBuf::from("/fake/old/stale.md")),
+        });
+
+        stored.rename(Path::new("/fake/sub"), Path::new("/fake/old"));
+        assert_eq!(
+            stored.folder_files_snapshot(),
+            vec![(
+                PathBuf::from("/fake/old"),
+                PathBuf::from("/fake/old/live.md")
             )]
         );
     }
