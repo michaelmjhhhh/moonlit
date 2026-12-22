@@ -1,0 +1,25 @@
+[package]
+name = "mermaid"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+merman = { version = "=0.12.2", default-features = false, features = [
+    "all-diagrams",
+    "layout-cytoscape",
+    "layout-dagre",
+    "svg",
+] }
+# EXTERNAL(gpui): Match the resvg/usvg version GPUI links so the SVG stack compiles once.
+resvg = { version = "0.46", default-features = false, features = [
+    "text",
+    "system-fonts",
+    "memmap-fonts",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# EXTERNAL(gpui): Match usvg's ttf-parser version to verify emoji glyph coverage during measurement.
+ttf-parser = { version = "0.25", default-features = false }
