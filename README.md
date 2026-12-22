@@ -59,7 +59,7 @@ Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crate
 
 ## Install
 
-Moonlit was previously called Neon. On first launch, Moonlit moves settings, sessions, recent folders and `lint.toml` from Neon's settings directory to its own, and it supports existing `.neonlint.toml` files.
+Moonlit was previously called Neon. On first launch, if no Moonlit settings directory exists, Moonlit moves settings, sessions, recent folders and `lint.toml` from Neon's settings directory to its own; it supports existing `.neonlint.toml` files.
 
 1. Download `Moonlit-0.28.0-macos.dmg` from the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest).
 2. Open it and drag **Moonlit** to Applications.
