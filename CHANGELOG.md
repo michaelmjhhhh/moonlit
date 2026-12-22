@@ -36,6 +36,10 @@ Groups, in this order:
 - Check for updates, view the current version and release notes, and toggle automatic update checks and downloads in Settings under Updates, or run `Check for Updates…` from the ⌘ K command palette.
 - Click a task checkbox in the preview to toggle it in the Markdown source.
 
+### Changed
+
+- Store settings, sessions, recent folders and `lint.toml` in Moonlit's settings folder (`~/Library/Application Support/Moonlit`, or `~/.config/moonlit` on Linux), and move existing files from Neon's folder on first launch.
+
 ## [0.32.0] - 2026-12-20
 
 ### Added
