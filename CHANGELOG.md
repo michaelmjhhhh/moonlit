@@ -33,6 +33,7 @@ Groups, in this order:
 
 ### Added
 
+- Switch between light and dark mode from the ⌘ K command palette with `Switch to Light Mode` / `Switch to Dark Mode`.
 - Render `mermaid` fenced code blocks as themed diagrams in the Markdown preview with horizontal scrolling and Ctrl/Cmd-scroll zoom.
 - Automatically open or switch to the last file you viewed when switching between folders.
 

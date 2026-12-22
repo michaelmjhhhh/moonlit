@@ -1,7 +1,7 @@
 use super::{
     ExportDocx, ExportHtml, ExportPdf, FixLintIssues, NewFile, NewTab, NoteTarget, OpenFolder,
     OpenSettings, QuickOpen, ShowChanges, ShowEditor, ShowOutline, ShowPreview, ShowSearch,
-    ShowSplit, SwitchFolder, ToggleSidebar, Workspace, file_name,
+    ShowSplit, SwitchFolder, ToggleSidebar, ToggleTheme, Workspace, file_name,
 };
 use crate::KEY_CONTEXT;
 use crate::updater::CheckForUpdates;
@@ -9,7 +9,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Rope};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _};
 use gpui_kit::{
     Action, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -59,7 +59,7 @@ pub(super) fn index_files(root: &Path, paths: Vec<PathBuf>) -> Arc<Vec<Entry>> {
     Arc::new(paths.into_iter().map(|p| Entry::file(p, root)).collect())
 }
 
-fn commands() -> Vec<Entry> {
+fn commands(is_dark: bool) -> Vec<Entry> {
     let command =
         |name: &'static str, alias: &'static str, action: fn() -> Box<dyn Action>| Entry {
             name: name.into(),
@@ -67,6 +67,19 @@ fn commands() -> Vec<Entry> {
             key: format!("{} {alias}", name.to_lowercase()),
             target: Target::Command(action),
         };
+    let toggle_theme = if is_dark {
+        command(
+            "Switch to Light Mode",
+            "toggle dark theme appearance 切换 浅色 深色 暗黑 明亮 主题 外观",
+            || Box::new(ToggleTheme),
+        )
+    } else {
+        command(
+            "Switch to Dark Mode",
+            "toggle light theme appearance 切换 浅色 深色 暗黑 明亮 主题 外观",
+            || Box::new(ToggleTheme),
+        )
+    };
     vec![
         command("New Tab", "新建标签", || Box::new(NewTab)),
         command("New File", "新建文件", || Box::new(NewFile)),
@@ -80,6 +93,7 @@ fn commands() -> Vec<Entry> {
         command("Split View", "分栏", || Box::new(ShowSplit)),
         command("Preview", "预览", || Box::new(ShowPreview)),
         command("Toggle Sidebar", "侧边栏", || Box::new(ToggleSidebar)),
+        toggle_theme,
         command("Fix Lint Issues", "format 格式化", || {
             Box::new(FixLintIssues)
         }),
@@ -161,6 +175,7 @@ struct Palette {
     files: Arc<Vec<Entry>>,
     recent: Arc<HashMap<PathBuf, usize>>,
     initial: Arc<Vec<Entry>>,
+    is_dark: bool,
     commands: Arc<Vec<Entry>>,
     document: (u64, u64),
     source: Rope,
@@ -229,13 +244,27 @@ impl Workspace {
                 },
             )
             .detach();
+            cx.observe_global_in::<Theme>(window, |this: &mut Palette, window, cx| {
+                let is_dark = cx.theme().is_dark();
+                if is_dark == this.is_dark {
+                    return;
+                }
+                this.is_dark = is_dark;
+                this.commands = Arc::new(commands(is_dark));
+                if this.input.read(cx).value().trim_start().starts_with('>') {
+                    this.filter(window, cx);
+                }
+            })
+            .detach();
+            let is_dark = cx.theme().is_dark();
             let mut palette = Palette {
                 workspace,
                 input: input.clone(),
                 files,
                 recent,
                 initial,
-                commands: Arc::new(commands()),
+                is_dark,
+                commands: Arc::new(commands(is_dark)),
                 document: (self.tab().id, self.tab().text_version),
                 source: self.tab().editor.read(cx).text().clone(),
                 outline: self.outline.read(cx).current(),
