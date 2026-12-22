@@ -104,13 +104,19 @@ impl DocumentTab {
                 }
                 cx.notify();
             }),
-            cx.subscribe(
+            cx.subscribe_in(
                 &preview,
-                move |this, preview, _: &MarkdownPreviewEvent, cx| {
-                    if this.tab().id == id {
-                        let outline = preview.read(cx).document().outline().clone();
-                        this.outline
-                            .update(cx, |view, cx| view.apply_from_preview(outline, false, cx));
+                window,
+                move |this, preview, event: &MarkdownPreviewEvent, window, cx| match event {
+                    MarkdownPreviewEvent::DocumentChanged => {
+                        if this.tab().id == id {
+                            let outline = preview.read(cx).document().outline().clone();
+                            this.outline
+                                .update(cx, |view, cx| view.apply_from_preview(outline, false, cx));
+                        }
+                    }
+                    MarkdownPreviewEvent::ToggleTask { marker, checked } => {
+                        this.toggle_task(id, marker.clone(), *checked, window, cx);
                     }
                 },
             ),
@@ -140,6 +146,49 @@ impl Workspace {
 
     pub(super) fn tab_mut(&mut self) -> &mut DocumentTab {
         &mut self.tabs[self.active_tab]
+    }
+
+    pub(super) fn toggle_task(
+        &mut self,
+        tab_id: u64,
+        marker: std::ops::Range<usize>,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_loading() {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        if tab.preview.read(cx).is_parsing() {
+            return;
+        }
+        let editor = tab.editor.clone();
+        editor.update(cx, |editor, cx| {
+            let text = editor.text();
+            if marker.start > marker.end
+                || marker.end > text.len()
+                || !text.is_char_boundary(marker.start)
+                || !text.is_char_boundary(marker.end)
+            {
+                return;
+            }
+            let current = text.slice(marker.clone()).to_string();
+            let replacement = match (checked, current.as_str()) {
+                (true, "[x]" | "[X]") => "[ ]",
+                (false, "[ ]") => "[x]",
+                _ => return,
+            };
+            let selection = editor.selected_range();
+            let scroll = editor.scroll_offset();
+            editor.set_selected_range(marker, cx);
+            editor.replace(replacement, window, cx);
+            editor.set_selected_range(selection, cx);
+            // EXTERNAL(gpui-kit): set_selected_range and replace scroll the editor to the edited range; restore the prior scroll offset.
+            editor.set_scroll_offset(scroll, cx);
+        });
     }
 
     pub(super) fn tab_index_of_editor(&self, editor: &Entity<EditorState>) -> Option<usize> {

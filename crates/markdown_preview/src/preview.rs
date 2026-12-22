@@ -77,6 +77,10 @@ const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownPreviewEvent {
     DocumentChanged,
+    ToggleTask {
+        marker: std::ops::Range<usize>,
+        checked: bool,
+    },
 }
 
 pub struct MarkdownPreview {

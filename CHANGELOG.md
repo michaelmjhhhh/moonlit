@@ -34,6 +34,7 @@ Groups, in this order:
 ### Added
 
 - Check for updates, view the current version and release notes, and toggle automatic update checks and downloads in Settings under Updates, or run `Check for Updates…` from the ⌘ K command palette.
+- Click a task checkbox in the preview to toggle it in the Markdown source.
 
 ## [0.32.0] - 2026-12-20
 
