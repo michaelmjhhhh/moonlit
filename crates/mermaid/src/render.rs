@@ -1,8 +1,9 @@
+use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
-use foldhash::HashMap;
+use foldhash::{HashMap, HashSet};
 use merman::svg::{
     DeterministicTextMeasurer, MeasurementProfileId, TextMeasurementPolicy, TextMeasurementProfile,
     TextMeasurementProfileIdentity, TextStyle,
@@ -13,6 +14,7 @@ use crate::MermaidTheme;
 
 const MEASUREMENT_BUDGET: usize = 2 << 20;
 const GLOBAL_MEASUREMENT_LIMIT: usize = 16_384;
+const MAX_CACHED_TEXT_LEN: usize = 256;
 const THEME_CACHE_LIMIT: usize = 8;
 const RESOLVED_FONT_CACHE_LIMIT: usize = 64;
 
@@ -112,7 +114,10 @@ pub fn render_to_svg_cancellable(
     );
     let label_measurer = Arc::new(LabelMeasurer {
         font_family: theme.font_family.clone(),
-        remaining_budget: Mutex::new(MEASUREMENT_BUDGET),
+        budget: Mutex::new(RenderBudget {
+            remaining: MEASUREMENT_BUDGET,
+            seen: HashSet::default(),
+        }),
         error: OnceLock::new(),
         control: control.clone(),
     });
@@ -147,9 +152,14 @@ pub fn render_to_svg_cancellable(
     Ok(RenderedSvg { svg, size })
 }
 
+struct RenderBudget {
+    remaining: usize,
+    seen: HashSet<u64>,
+}
+
 struct LabelMeasurer {
     font_family: String,
-    remaining_budget: Mutex<usize>,
+    budget: Mutex<RenderBudget>,
     error: OnceLock<String>,
     control: merman::OperationControl,
 }
@@ -247,6 +257,22 @@ impl LabelMeasurer {
         let font_style = style.font_style.as_deref().unwrap_or("normal");
 
         {
+            let mut hasher = foldhash::fast::FixedState::default().build_hasher();
+            family.hash(&mut hasher);
+            size_bits.hash(&mut hasher);
+            weight.hash(&mut hasher);
+            font_style.hash(&mut hasher);
+            text.hash(&mut hasher);
+            let key_hash = hasher.finish();
+            let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+            if budget.seen.insert(key_hash) {
+                let Some(after) = budget.remaining.checked_sub(measurement_cost(text)) else {
+                    return self.fail("the diagram has too much text".to_string());
+                };
+                budget.remaining = after;
+            }
+        }
+        if text.len() <= MAX_CACHED_TEXT_LEN {
             let cache = global_measurements()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
@@ -254,24 +280,16 @@ impl LabelMeasurer {
                 return width;
             }
         }
-        {
-            let mut remaining = self
-                .remaining_budget
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(after) = remaining.checked_sub(measurement_cost(text)) else {
-                return self.fail("the diagram has too much text".to_string());
-            };
-            *remaining = after;
-        }
         let width = match measure_text_width(text, family, size, weight, font_style) {
             Ok(width) => f64::from(width),
             Err(error) => return self.fail(error.to_string()),
         };
-        let mut cache = global_measurements()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache.insert(family, size_bits, weight, font_style, text, width);
+        if text.len() <= MAX_CACHED_TEXT_LEN {
+            let mut cache = global_measurements()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            cache.insert(family, size_bits, weight, font_style, text, width);
+        }
         width
     }
 
@@ -433,16 +451,16 @@ pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
 }
 
 fn parse_font_weight(weight: &str) -> usvg::fontdb::Weight {
-    let trimmed = weight.trim();
-    if let Ok(value) = trimmed.parse::<u16>() {
-        return usvg::fontdb::Weight(value);
-    }
-    if trimmed.eq_ignore_ascii_case("bold") || trimmed.eq_ignore_ascii_case("bolder") {
-        usvg::fontdb::Weight::BOLD
-    } else if trimmed.eq_ignore_ascii_case("lighter") {
-        usvg::fontdb::Weight::LIGHT
-    } else {
-        usvg::fontdb::Weight::NORMAL
+    match weight.trim().to_ascii_lowercase().as_str() {
+        "100" => usvg::fontdb::Weight(100),
+        "200" | "lighter" => usvg::fontdb::Weight(200),
+        "300" => usvg::fontdb::Weight(300),
+        "500" => usvg::fontdb::Weight(500),
+        "600" => usvg::fontdb::Weight(600),
+        "700" | "bold" | "bolder" => usvg::fontdb::Weight::BOLD,
+        "800" => usvg::fontdb::Weight(800),
+        "900" => usvg::fontdb::Weight(900),
+        _ => usvg::fontdb::Weight::NORMAL,
     }
 }
 
@@ -455,6 +473,47 @@ fn parse_font_style(style: &str) -> usvg::fontdb::Style {
     } else {
         usvg::fontdb::Style::Normal
     }
+}
+
+fn parse_family_list<'a>(family: &'a str) -> Option<Vec<usvg::fontdb::Family<'a>>> {
+    let mut families = Vec::new();
+    for raw in family.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let quote = trimmed.as_bytes()[0];
+        if quote == b'"' || quote == b'\'' {
+            if trimmed.len() < 2 || trimmed.as_bytes()[trimmed.len() - 1] != quote {
+                return None;
+            }
+            let inner = &trimmed[1..trimmed.len() - 1];
+            if inner.as_bytes().contains(&quote) {
+                return None;
+            }
+            if !inner.is_empty() {
+                families.push(usvg::fontdb::Family::Name(inner));
+            }
+        } else {
+            if trimmed.contains(['"', '\'']) {
+                return None;
+            }
+            let parsed = match trimmed {
+                "serif" => usvg::fontdb::Family::Serif,
+                "sans-serif" => usvg::fontdb::Family::SansSerif,
+                "monospace" => usvg::fontdb::Family::Monospace,
+                "cursive" => usvg::fontdb::Family::Cursive,
+                "fantasy" => usvg::fontdb::Family::Fantasy,
+                other => usvg::fontdb::Family::Name(other),
+            };
+            families.push(parsed);
+        }
+    }
+    if families.is_empty() {
+        families.push(usvg::fontdb::Family::Name("Times New Roman"));
+    }
+    families.push(usvg::fontdb::Family::Serif);
+    Some(families)
 }
 
 fn resolve_primary_face(
@@ -474,28 +533,12 @@ fn resolve_primary_face(
             return *id;
         }
     }
-    let families: Vec<usvg::fontdb::Family<'_>> = family
-        .split(',')
-        .map(|part| part.trim().trim_matches(['"', '\'']))
-        .filter(|part| !part.is_empty())
-        .map(|part| match part {
-            "serif" => usvg::fontdb::Family::Serif,
-            "sans-serif" | "system-ui" | "-apple-system" => usvg::fontdb::Family::SansSerif,
-            "monospace" => usvg::fontdb::Family::Monospace,
-            "cursive" => usvg::fontdb::Family::Cursive,
-            "fantasy" => usvg::fontdb::Family::Fantasy,
-            other => usvg::fontdb::Family::Name(other),
-        })
-        .collect();
+    let families = parse_family_list(family)?;
     let parsed_weight = parse_font_weight(weight);
     let parsed_style = parse_font_style(style);
     let id = db
         .query(&usvg::fontdb::Query {
-            families: if families.is_empty() {
-                &[usvg::fontdb::Family::SansSerif]
-            } else {
-                &families
-            },
+            families: &families,
             weight: parsed_weight,
             stretch: usvg::fontdb::Stretch::Normal,
             style: parsed_style,
@@ -549,10 +592,13 @@ fn measure_text_width_fast(
         buffer.push_str(text);
         buffer.guess_segment_properties();
         let output = rustybuzz::shape(&face, &[], buffer);
-        let advance: i32 = output
+        if output.glyph_infos().iter().any(|info| info.glyph_id == 0) {
+            return None;
+        }
+        let advance: i64 = output
             .glyph_positions()
             .iter()
-            .map(|pos| pos.x_advance)
+            .map(|pos| i64::from(pos.x_advance))
             .sum();
         Some(advance as f32 * (size / units_per_em as f32))
     })
@@ -730,19 +776,23 @@ mod tests {
 
     #[test]
     fn fast_text_measurement_matches_usvg() {
-        for (text, weight, style) in [
-            ("Start", "normal", "normal"),
-            ("Decision -> Retry (100%)", "normal", "normal"),
-            ("Bold Heading", "bold", "normal"),
-            ("Italic label", "normal", "italic"),
+        for (text, family, weight, style) in [
+            ("Start", "sans-serif", "normal", "normal"),
+            ("Decision -> Retry (100%)", "sans-serif", "normal", "normal"),
+            ("Bold Heading", "sans-serif", "bold", "normal"),
+            ("Italic label", "sans-serif", "normal", "italic"),
+            ("Light label", "sans-serif", "lighter", "normal"),
+            ("Fallback check", "-apple-system, Georgia, serif", "normal", "normal"),
+            ("Unknown family", ".SystemUIFont", "normal", "normal"),
+            ("Quoted generic", "\"sans-serif\", serif", "normal", "normal"),
         ] {
-            let fast = measure_text_width_fast(text, "sans-serif", 16.0, weight, style)
+            let fast = measure_text_width_fast(text, family, 16.0, weight, style)
                 .expect("fast path should handle ASCII");
-            let exact = measure_text_width_usvg(text, "sans-serif", 16.0, weight, style)
+            let exact = measure_text_width_usvg(text, family, 16.0, weight, style)
                 .expect("usvg measurement failed");
             assert!(
                 (fast - exact).abs() < 0.5,
-                "mismatch for {text:?} ({weight}/{style}): fast={fast} exact={exact}"
+                "mismatch for {text:?} ({family}/{weight}/{style}): fast={fast} exact={exact}"
             );
         }
     }
