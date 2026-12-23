@@ -1022,18 +1022,19 @@ impl<M: InputModeKind> InputBaseState<M> {
             return (0, 0, None);
         }
         if offsets.len() == lines.len() && last_layout.visible_line_tops.len() == lines.len() {
+            if offset < offsets[0] {
+                return (0, 0, None);
+            }
             let vi = offsets
                 .partition_point(|&start| start <= offset)
                 .saturating_sub(1);
-            for idx in vi..=(vi + 1).min(lines.len() - 1) {
-                let local_offset = offset.saturating_sub(offsets[idx]);
-                if let Some(pos) = lines[idx].position_for_index(local_offset, last_layout, false) {
-                    let sub_line_index = (pos.y / line_height) as usize;
-                    let y_offset = last_layout.visible_line_tops[idx];
-                    let adjusted_pos =
-                        point(pos.x + last_layout.line_number_width, pos.y + y_offset);
-                    return (idx, sub_line_index, Some(adjusted_pos));
-                }
+            let local_offset = offset - offsets[vi];
+            if let Some(pos) = lines[vi].position_for_index(local_offset, last_layout, false) {
+                let sub_line_index = (pos.y / line_height) as usize;
+                let y_offset = last_layout.visible_line_tops[vi];
+                let adjusted_pos =
+                    point(pos.x + last_layout.line_number_width, pos.y + y_offset);
+                return (vi, sub_line_index, Some(adjusted_pos));
             }
             return (0, 0, None);
         }
@@ -1041,8 +1042,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         let mut y_offset = last_layout.visible_top;
         for (vi, line) in lines.iter().enumerate() {
             let prev_lines_offset = offsets[vi];
-            let local_offset = offset.saturating_sub(prev_lines_offset);
-            if let Some(pos) = line.position_for_index(local_offset, last_layout, false) {
+            if let Some(local_offset) = offset.checked_sub(prev_lines_offset)
+                && let Some(pos) = line.position_for_index(local_offset, last_layout, false)
+            {
                 let sub_line_index = (pos.y / line_height) as usize;
                 let adjusted_pos = point(pos.x + last_layout.line_number_width, pos.y + y_offset);
                 return (vi, sub_line_index, Some(adjusted_pos));
@@ -4653,6 +4655,8 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             M::refresh_language_features(self, window, cx);
             self._pending_update = false;
         }
+
+        self.last_alt_modifier = window.modifiers().alt;
 
         let element = div()
             .id("input-state")
