@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Stop highlighting the site demo window when it is clicked.
+
 ### Fixed
 
 - Prevent a crash on launch when macOS delivers a reopen event before initialization finishes.
