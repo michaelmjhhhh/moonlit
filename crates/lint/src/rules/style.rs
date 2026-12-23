@@ -51,20 +51,33 @@ fn delimiters(cx: &Context<'_>, options: &Options, sink: &mut Sink<'_, '_>, stro
                 continue;
             }
         }
-        let text = (target as char).to_string().repeat(width);
+        let marker_str = match (target, width) {
+            (b'*', 1) => "*",
+            (b'*', 2) => "**",
+            (b'_', 1) => "_",
+            (b'_', 2) => "__",
+            _ => unreachable!(),
+        };
+        let found_str = match (marker, width) {
+            (b'*', 1) => "*",
+            (b'*', 2) => "**",
+            (b'_', 1) => "_",
+            (b'_', 2) => "__",
+            _ => unreachable!(),
+        };
         let kind = if strong { "Bold" } else { "Emphasis" };
         sink.report(
             range.clone(),
-            format!(
-                "{kind} marked with `{}`",
-                (marker as char).to_string().repeat(width)
-            ),
+            format!("{kind} marked with `{found_str}`"),
             vec![
                 Edit {
                     range: open,
-                    text: text.clone(),
+                    text: marker_str.to_string(),
                 },
-                Edit { range: close, text },
+                Edit {
+                    range: close,
+                    text: marker_str.to_string(),
+                },
             ],
         );
     }
@@ -121,10 +134,11 @@ pub(super) fn fence(cx: &Context<'_>, options: &Options, sink: &mut Sink<'_, '_>
                 });
             }
         }
+        let fence3 = if target == b'`' { "```" } else { "~~~" };
         let closes_early = (first + 1..body_end).any(|line| {
             source[lines.content(source, line)]
                 .trim_start_matches([' ', '\t', '>'])
-                .starts_with(&new_fence(3))
+                .starts_with(fence3)
         });
         if closes_early {
             continue;

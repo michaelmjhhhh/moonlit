@@ -17,14 +17,32 @@ impl Search {
         if self.query.is_empty() {
             return None;
         }
-        let mut pattern = regex::escape(&self.query);
-        if self.whole_word {
-            pattern = format!(r"\b{pattern}\b");
+        thread_local! {
+            static CACHE: std::cell::RefCell<Vec<(String, bool, Regex)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
         }
-        RegexBuilder::new(&pattern)
-            .case_insensitive(!self.query.chars().any(char::is_uppercase))
-            .build()
-            .ok()
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some((_, _, regex)) = cache
+                .iter()
+                .find(|(q, w, _)| q == &self.query && *w == self.whole_word)
+            {
+                return Some(regex.clone());
+            }
+            let mut pattern = regex::escape(&self.query);
+            if self.whole_word {
+                pattern = format!(r"\b{pattern}\b");
+            }
+            let regex = RegexBuilder::new(&pattern)
+                .case_insensitive(!self.query.chars().any(char::is_uppercase))
+                .build()
+                .ok()?;
+            if cache.len() >= 8 {
+                cache.remove(0);
+            }
+            cache.push((self.query.clone(), self.whole_word, regex.clone()));
+            Some(regex)
+        })
     }
 
     pub(crate) fn find(
@@ -36,13 +54,30 @@ impl Search {
     ) -> Option<usize> {
         let regex = self.regex()?;
         let haystack = text.to_string();
+        let backward = self.backward != reverse;
+        let steps = times.max(1);
+        if steps == 1 && !backward {
+            let start = offset.min(haystack.len());
+            if let Some(found) = regex.find_at(&haystack, start) {
+                if found.start() > offset {
+                    return Some(found.start());
+                }
+                let next_at = haystack[found.start()..]
+                    .chars()
+                    .next()
+                    .map_or(haystack.len(), |c| found.start() + c.len_utf8());
+                if let Some(after) = regex.find_at(&haystack, next_at) {
+                    return Some(after.start());
+                }
+            }
+            return regex.find(&haystack).map(|m| m.start());
+        }
         let starts: Vec<usize> = regex.find_iter(&haystack).map(|m| m.start()).collect();
         if starts.is_empty() {
             return None;
         }
-        let backward = self.backward != reverse;
         let mut at = offset;
-        for _ in 0..times.max(1) {
+        for _ in 0..steps {
             at = if backward {
                 let before = starts.partition_point(|&start| start < at);
                 starts[before.checked_sub(1).unwrap_or(starts.len() - 1)]

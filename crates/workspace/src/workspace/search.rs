@@ -161,7 +161,9 @@ impl Search {
             results.clear();
             self.match_count = 0;
             self.truncated = false;
+            Rc::make_mut(&mut self.rows).clear();
         }
+        let first_new_file = results.len();
         for mut file in batch {
             let room = MAX_MATCHES - self.match_count;
             if file.matches.len() > room {
@@ -174,7 +176,18 @@ impl Search {
             self.match_count += file.matches.len();
             results.push(file);
         }
-        self.rebuild_rows();
+        let rows = Rc::make_mut(&mut self.rows);
+        for (offset, file) in self.results[first_new_file..].iter().enumerate() {
+            let file_ix = first_new_file + offset;
+            let expanded = !self.collapsed.contains(&file.path);
+            rows.push(Row::File { file_ix, expanded });
+            if expanded {
+                rows.extend(
+                    (0..file.matches.len())
+                        .map(|match_ix| Row::Match(MatchIndex { file_ix, match_ix })),
+                );
+            }
+        }
     }
 
     fn rebuild_rows(&mut self) {
@@ -348,6 +361,15 @@ impl Workspace {
                 Some((path, tab.editor.read(cx).text().clone()))
             })
             .collect();
+        let cached_files: Option<Arc<Vec<PathBuf>>> =
+            (self.folder_task.is_none() && !self.quick_files.is_empty()).then(|| {
+                Arc::new(
+                    self.quick_files
+                        .iter()
+                        .filter_map(|entry| entry.file_path().map(Path::to_path_buf))
+                        .collect(),
+                )
+            });
         let cancelled = self.search.cancelled.clone();
         self.search.task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(delay) = delay {
@@ -361,11 +383,15 @@ impl Workspace {
                         .into_iter()
                         .map(|(path, rope)| (path, rope.to_string()))
                         .collect();
-                    (markdown_files(&folder), Arc::new(unsaved))
+                    let listing = match cached_files {
+                        Some(files) => Ok(files),
+                        None => markdown_files(&folder).map(Arc::new),
+                    };
+                    (listing, Arc::new(unsaved))
                 })
                 .await;
             let files = match listing {
-                Ok(files) => Arc::new(files),
+                Ok(files) => files,
                 Err(error) => {
                     this.update(cx, |this, cx| {
                         let message = sentence(&error.to_string());

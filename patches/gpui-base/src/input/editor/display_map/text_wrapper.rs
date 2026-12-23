@@ -33,8 +33,22 @@ fn measured_wrap_boundaries(
     text: &str,
     width: Pixels,
     wrapping_indent: WrappingIndent,
+    max_ascii_width: Option<Pixels>,
     mut measure: impl FnMut(&str) -> Pixels,
 ) -> Vec<gpui::Boundary> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if let Some(max_ascii) = max_ascii_width
+        && max_ascii > px(0.)
+        && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        && max_ascii * (text.len() as f32) <= width
+    {
+        return Vec::new();
+    }
+    if text.len() <= 512 && measure(text) <= width {
+        return Vec::new();
+    }
     let indent = if wrapping_indent == WrappingIndent::Same {
         text.chars()
             .take_while(|&c| c == ' ')
@@ -43,15 +57,16 @@ fn measured_wrap_boundaries(
     } else {
         0
     };
-    let indent_width = measure(&text[..indent]);
+    let indent_width = if indent == 0 {
+        px(0.)
+    } else {
+        measure(&text[..indent])
+    };
     let ends: Vec<usize> = text
         .grapheme_indices(true)
         .map(|(ix, grapheme)| ix + grapheme.len())
         .collect();
-    let opportunities: Vec<usize> = unicode_linebreak::linebreaks(text)
-        .map(|(ix, _)| ix)
-        .filter(|ix| ends.binary_search(ix).is_ok())
-        .collect();
+    let mut opportunities: Option<Vec<usize>> = None;
     let mut result = Vec::new();
     let mut first = 0;
     let mut start = 0;
@@ -86,6 +101,12 @@ fn measured_wrap_boundaries(
         if fitting_end == text.len() {
             break;
         }
+        let opportunities = opportunities.get_or_insert_with(|| {
+            unicode_linebreak::linebreaks(text)
+                .map(|(ix, _)| ix)
+                .filter(|ix| ends.binary_search(ix).is_ok())
+                .collect()
+        });
         let candidate = opportunities.partition_point(|&ix| ix <= fitting_end);
         let end = candidate
             .checked_sub(1)
@@ -228,6 +249,8 @@ pub(crate) struct TextWrapper {
     pub(crate) lines: SumTree<LineItem>,
 
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
+    text_system_cache: Option<gpui::WindowTextSystem>,
+    max_ascii_width: Option<Pixels>,
     _initialized: bool,
 }
 
@@ -242,6 +265,8 @@ impl TextWrapper {
             wrapping_indent: WrappingIndent::default(),
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
+            text_system_cache: None,
+            max_ascii_width: None,
             _initialized: false,
         }
     }
@@ -341,7 +366,44 @@ impl TextWrapper {
 
         self.font = font;
         self.font_size = font_size;
+        self.max_ascii_width = None;
         self.update_all(&self.text.clone(), cx);
+    }
+
+    pub(crate) fn configure(
+        &mut self,
+        font: Font,
+        font_size: Pixels,
+        wrap_width: Option<Pixels>,
+        wrapping_indent: WrappingIndent,
+        text: &Rope,
+        cx: &mut App,
+    ) -> bool {
+        let font_changed = !self.font.eq(&font) || self.font_size != font_size;
+        let wrap_changed = self.wrap_width != wrap_width;
+        let indent_changed = self.wrapping_indent != wrapping_indent;
+        let needs_init = !self._initialized;
+        if font_changed {
+            self.font = font;
+            self.font_size = font_size;
+            self.max_ascii_width = None;
+        }
+        self.wrap_width = wrap_width;
+        self.wrapping_indent = wrapping_indent;
+        if needs_init {
+            self._initialized = true;
+        }
+        if needs_init || font_changed || wrap_changed || indent_changed {
+            let source = if needs_init {
+                text.clone()
+            } else {
+                self.text.clone()
+            };
+            self.update_all(&source, cx);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn prepare_if_need(&mut self, text: &Rope, cx: &mut App) -> bool {
@@ -351,6 +413,26 @@ impl TextWrapper {
         self._initialized = true;
         self.update_all(text, cx);
         true
+    }
+
+    fn ensure_ascii_width_bound(&mut self, cx: &App) -> Pixels {
+        if let Some(width) = self.max_ascii_width {
+            return width;
+        }
+        let text_system = self
+            .text_system_cache
+            .get_or_insert_with(|| gpui::WindowTextSystem::new(cx.text_system().clone()));
+        let font_id = text_system.resolve_font(&self.font);
+        let mut max_width = px(0.);
+        for byte in b' '..=b'~' {
+            let w = text_system.layout_width(font_id, self.font_size, byte as char);
+            if w > max_width {
+                max_width = w;
+            }
+        }
+        let bound = max_width * 1.15;
+        self.max_ascii_width = Some(bound);
+        bound
     }
 
     /// Update the text wrapper and recalculate the wrapped lines.
@@ -373,7 +455,11 @@ impl TextWrapper {
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
         let metrics = self.inline_metrics.clone();
-        let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
+        let max_ascii_width = self.wrap_width.map(|_| self.ensure_ascii_width_bound(cx));
+        let text_system = self
+            .text_system_cache
+            .take()
+            .unwrap_or_else(|| gpui::WindowTextSystem::new(cx.text_system().clone()));
         let font = self.font.clone();
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
@@ -409,6 +495,7 @@ impl TextWrapper {
                         line_str,
                         wrap_width,
                         wrapping_indent,
+                        max_ascii_width,
                         |text| {
                             text_system
                                 .layout_line(
@@ -436,6 +523,7 @@ impl TextWrapper {
                     .collect()
             },
         );
+        self.text_system_cache = Some(text_system);
     }
 
     pub(crate) fn adjust_inline_metrics(&mut self, range: &Range<usize>, new_len: usize) {
@@ -564,11 +652,10 @@ impl TextWrapper {
                         }
                     }
                     WrappingIndent::None => {
-                        // The first visual line keeps the line's leading indentation, so it is
-                        // wrapped as is.
                         let boundaries =
                             wrap_line(&line_str, wrap_width, changed_text.line_start_offset(row));
-                        if let Some(first_ix) = boundaries.first().map(|b| b.ix) {
+                        if boundaries.first().is_some_and(|b| b.next_indent > 0) {
+                            let first_ix = boundaries[0].ix;
                             wrapped_lines.push(prev_boundary_ix..first_ix);
                             prev_boundary_ix = first_ix;
 
@@ -580,6 +667,11 @@ impl TextWrapper {
                                 let ix = first_ix + boundary.ix;
                                 wrapped_lines.push(prev_boundary_ix..ix);
                                 prev_boundary_ix = ix;
+                            }
+                        } else {
+                            for boundary in boundaries {
+                                wrapped_lines.push(prev_boundary_ix..boundary.ix);
+                                prev_boundary_ix = boundary.ix;
                             }
                         }
                     }
@@ -1602,6 +1694,7 @@ mod tests {
             visible_range: 0..1,
             visible_buffer_lines: vec![0],
             visible_line_byte_offsets: vec![0],
+            visible_line_tops: vec![px(0.)],
             visible_top: px(0.),
             visible_range_offset: 0..0,
             lines: Rc::new(vec![]),
@@ -1903,6 +1996,7 @@ mod tests {
             visible_range: 0..1,
             visible_buffer_lines: vec![0],
             visible_line_byte_offsets: vec![0],
+            visible_line_tops: vec![px(0.)],
             visible_top: px(0.),
             visible_range_offset: 0..0,
             lines: Rc::new(vec![]),

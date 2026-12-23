@@ -30,6 +30,8 @@ pub(crate) struct ScrollMetrics {
     layout: LayoutMode,
     preview_active: bool,
     offsets: PaneScrollOffsets,
+    last_editor_revision: u64,
+    last_editor_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
     viewed_percent: u8,
     fps: Option<u64>,
     #[cfg(feature = "diagnostics")]
@@ -63,6 +65,8 @@ impl ScrollMetrics {
             layout: LayoutMode::default(),
             preview_active: false,
             offsets: PaneScrollOffsets::default(),
+            last_editor_revision: u64::MAX,
+            last_editor_bounds: gpui_kit::Bounds::default(),
             viewed_percent: 100,
             fps: None,
             #[cfg(feature = "diagnostics")]
@@ -82,6 +86,8 @@ impl ScrollMetrics {
         self.editor = editor;
         self.preview = preview;
         self.offsets = PaneScrollOffsets::default();
+        self.last_editor_revision = u64::MAX;
+        self.last_editor_bounds = gpui_kit::Bounds::default();
         self.preview_active = self.layout == LayoutMode::Preview;
         self.update_viewed_percent(cx);
         cx.notify();
@@ -95,8 +101,11 @@ impl ScrollMetrics {
     }
 
     fn sample(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let editor_revision = editor.document_revision();
+        let editor_bounds = editor.input_bounds();
         let offsets = PaneScrollOffsets {
-            editor: f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
+            editor: f32::from((-editor.scroll_offset().y).max(px(0.))),
             preview: f32::from(self.preview.read(cx).scroll_offset()),
         };
         let previous = (self.preview_active, self.viewed_percent, self.fps);
@@ -107,8 +116,16 @@ impl ScrollMetrics {
             LayoutMode::Split if offsets.preview != self.offsets.preview => true,
             LayoutMode::Split => self.preview_active,
         };
+        let changed = offsets != self.offsets
+            || editor_revision != self.last_editor_revision
+            || editor_bounds != self.last_editor_bounds
+            || self.preview_active != previous.0;
         self.offsets = offsets;
-        self.update_viewed_percent(cx);
+        self.last_editor_revision = editor_revision;
+        self.last_editor_bounds = editor_bounds;
+        if changed {
+            self.update_viewed_percent(cx);
+        }
 
         #[cfg(feature = "diagnostics")]
         {
@@ -167,23 +184,25 @@ fn editor_viewed_fraction(editor: &EditorState) -> f32 {
     if text.len() == 0 {
         return 1.;
     }
-    let Some(visible) = editor.visible_row_range() else {
+    let Some(text_bounds) = editor.text_bounds() else {
         return 0.;
     };
-    let viewport_bottom = editor.input_bounds().bottom() - editor.scroll_offset().y;
-    for row in visible.rev() {
-        let range = text.line_start_offset(row)..text.line_end_offset(row);
-        let Some(bounds) = editor.range_to_bounds(&range) else {
-            continue;
-        };
-        if bounds.top() >= viewport_bottom || bounds.size.height <= px(0.) {
-            continue;
+    let viewport_bottom = editor.input_bounds().bottom() - text_bounds.top();
+    let mut last_visible = None;
+    for (row, top, bottom) in editor.laid_out_row_bounds() {
+        let height = bottom - top;
+        if top < viewport_bottom && height > px(0.) {
+            last_visible = Some((row, top, height));
         }
-        let fraction = ((viewport_bottom - bounds.top()) / bounds.size.height).clamp(0., 1.);
-        let viewed = range.start as f32 + range.len() as f32 * fraction;
-        return (viewed / text.len() as f32).clamp(0., 1.);
     }
-    0.
+    let Some((row, top, height)) = last_visible else {
+        return 0.;
+    };
+    let start = text.line_start_offset(row);
+    let end = text.line_end_offset(row);
+    let fraction = ((viewport_bottom - top) / height).clamp(0., 1.);
+    let viewed = start as f32 + (end - start) as f32 * fraction;
+    (viewed / text.len() as f32).clamp(0., 1.)
 }
 
 // EXTERNAL(gpui): Window::frame_duration_snapshot reports presented frames without enabling trace collection.

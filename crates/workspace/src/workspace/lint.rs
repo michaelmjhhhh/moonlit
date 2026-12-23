@@ -86,16 +86,18 @@ fn mark(editor: &Entity<EditorState>, issues: Vec<Issue>, cx: &mut App) {
         let Some(marked) = editor.diagnostics_mut() else {
             return;
         };
-        if marked.is_empty() && issues.is_empty() {
+        let next: Vec<Diagnostic> = issues
+            .into_iter()
+            .filter(|issue| !(issue.transient && issue.line == caret_line))
+            .map(|issue| issue.diagnostic)
+            .collect();
+        if marked.len() == next.len()
+            && marked.iter().map(|entry| &entry.diagnostic).eq(next.iter())
+        {
             return;
         }
         marked.clear();
-        marked.extend(
-            issues
-                .into_iter()
-                .filter(|issue| !(issue.transient && issue.line == caret_line))
-                .map(|issue| issue.diagnostic),
-        );
+        marked.extend(next);
         cx.notify();
     });
 }
@@ -162,14 +164,21 @@ impl Workspace {
 
     fn lint_tab(&mut self, ix: usize, wait: bool, cx: &mut Context<Self>) {
         let settings = crate::settings_file::lint_settings(cx);
+        let tab = &mut self.tabs[ix];
+        let version = tab.text_version;
+        tab.linted_version = Some(version);
+        if !settings.enabled {
+            tab.lint_task = None;
+            let editor = tab.editor.clone();
+            mark(&editor, Vec::new(), cx);
+            return;
+        }
         let LintInputs {
             resolver,
             file,
             folder,
         } = self.lint_inputs(ix, cx);
         let tab = &mut self.tabs[ix];
-        let version = tab.text_version;
-        tab.linted_version = Some(version);
         let editor = tab.editor.clone();
         let text: Rope = editor.read(cx).text().clone();
         let caret = editor.read(cx).cursor();
@@ -179,9 +188,6 @@ impl Workspace {
             }
             let issues = cx
                 .background_spawn(async move {
-                    if !settings.enabled {
-                        return Vec::new();
-                    }
                     let config = resolve(&resolver, file.as_deref(), folder.as_deref());
                     if config.is_empty() || !config.show_issues().unwrap_or(settings.issues) {
                         return Vec::new();

@@ -23,6 +23,7 @@ use crate::commit_graph::{self, Edge, GraphRow, Height};
 use crate::git::{CommitInfo, GitError, RefLabel};
 
 const HISTORY_LIMIT: usize = 500;
+const COMMIT_DIFF_CACHE_LIMIT: usize = 16;
 const MAX_LANES: usize = 6;
 const LANE_REMS: f32 = 0.75;
 const ROW_REMS: f32 = 2.75;
@@ -39,6 +40,7 @@ pub(super) struct History {
     selected: Option<String>,
     diff: Entity<DiffState>,
     shown: Option<String>,
+    diff_cache: Vec<(String, Vec<DiffFile>)>,
     diff_error: Option<SharedString>,
     diff_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
@@ -60,6 +62,7 @@ impl History {
             _diff_subscription: cx.observe(&diff, |_, _, cx| cx.notify()),
             diff,
             shown: None,
+            diff_cache: Vec::new(),
             diff_error: None,
             diff_task: None,
             scroll: UniformListScrollHandle::new(),
@@ -153,6 +156,20 @@ impl Workspace {
         if self.history.shown.as_ref() == Some(&id) {
             return;
         }
+        if let Some(pos) = self.history.diff_cache.iter().position(|(cached_id, _)| cached_id == &id)
+        {
+            let (cached_id, files) = self.history.diff_cache.remove(pos);
+            let files_for_view = files.clone();
+            self.history.diff_cache.push((cached_id, files));
+            self.history.diff_task = None;
+            self.history.diff_error = None;
+            self.history.shown = Some(id);
+            self.history
+                .diff
+                .update(cx, |diff, cx| diff.set_files(files_for_view, cx));
+            cx.notify();
+            return;
+        }
         let read = cx.background_spawn(async move {
             let patch = repo.show(&id)?;
             let files = DiffFile::parse(&patch)
@@ -165,6 +182,17 @@ impl Workspace {
                 this.history.diff_task = None;
                 match result {
                     Ok((id, files)) => {
+                        if let Some(pos) = this
+                            .history
+                            .diff_cache
+                            .iter()
+                            .position(|(cached_id, _)| cached_id == &id)
+                        {
+                            this.history.diff_cache.remove(pos);
+                        } else if this.history.diff_cache.len() >= COMMIT_DIFF_CACHE_LIMIT {
+                            this.history.diff_cache.remove(0);
+                        }
+                        this.history.diff_cache.push((id.clone(), files.clone()));
                         if this.history.selected.as_ref() != Some(&id) {
                             return;
                         }
@@ -401,11 +429,13 @@ impl Workspace {
         let id = self.history.selected.clone().unwrap_or_default();
         let commit = self.history.commit(&id);
         let shown = self.history.shown.as_ref() == Some(&id);
-        let files = shown.then(|| self.history.diff.read(cx).files().to_vec());
-        let totals = files.as_ref().map(|files| {
-            files.iter().fold((0, 0), |(added, removed), file| {
+        let summary = shown.then(|| {
+            let diff = self.history.diff.read(cx);
+            let files = diff.files();
+            let (added, removed) = files.iter().fold((0, 0), |(added, removed), file| {
                 (added + file.additions(), removed + file.deletions())
-            })
+            });
+            (files.len(), added, removed)
         });
         let tnum = FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
 
@@ -436,11 +466,8 @@ impl Workspace {
                     .items_center()
                     .gap_3()
                     .when_some(
-                        files
-                            .as_ref()
-                            .zip(totals)
-                            .filter(|(files, _)| files.len() > 1),
-                        |this, (files, (added, removed))| {
+                        summary.filter(|(file_count, _, _)| *file_count > 1),
+                        |this, (file_count, added, removed)| {
                             this.child(
                                 div()
                                     .flex()
@@ -450,7 +477,7 @@ impl Workspace {
                                     .child(
                                         div()
                                             .text_color(muted)
-                                            .child(format!("{} files", format_count(files.len()))),
+                                            .child(format!("{} files", format_count(file_count))),
                                     )
                                     .when(added > 0, |this| {
                                         this.child(

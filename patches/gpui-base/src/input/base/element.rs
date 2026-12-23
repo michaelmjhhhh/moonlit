@@ -756,13 +756,31 @@ impl<M: InputModeKind> TextElement<M> {
             return None;
         }
 
-        let mut y = last_layout.visible_top;
+        let offsets = &last_layout.visible_line_byte_offsets;
+        let lines = &last_layout.lines;
+        let has_tops = last_layout.visible_line_tops.len() == lines.len()
+            && offsets.len() == lines.len();
+        let start_vi = if has_tops {
+            offsets
+                .partition_point(|&line_offset| line_offset <= range.start)
+                .saturating_sub(1)
+        } else {
+            0
+        };
+        let mut y = if has_tops {
+            last_layout
+                .visible_line_tops
+                .get(start_vi)
+                .copied()
+                .unwrap_or(last_layout.visible_top)
+        } else {
+            last_layout.visible_top
+        };
         let mut corners = Vec::new();
-        for (&line_offset, line) in last_layout
-            .visible_line_byte_offsets
-            .iter()
-            .zip(last_layout.lines.iter())
-        {
+        for (&line_offset, line) in offsets[start_vi..].iter().zip(lines[start_vi..].iter()) {
+            if line_offset > range.end {
+                break;
+            }
             let mut offset = line_offset;
             let alignment = last_layout.alignment_offset(line.longest_width);
             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
@@ -1100,8 +1118,14 @@ impl<M: InputModeKind> TextElement<M> {
         let line_number_len = line_number_len(total_lines);
 
         let mut line_number_width = if state.mode.line_number() {
+            const PLUSES: &str = "++++++++";
+            let sample: SharedString = if line_number_len <= PLUSES.len() {
+                SharedString::new_static(&PLUSES[..line_number_len])
+            } else {
+                "+".repeat(line_number_len).into()
+            };
             let empty_line_number = window.text_system().shape_line(
-                "+".repeat(line_number_len).into(),
+                sample,
                 font_size,
                 &[TextRun {
                     len: line_number_len,
@@ -2073,21 +2097,38 @@ impl<M: InputModeKind> TextElement<M> {
         // This is separate from the visible_text offset because runs from highlight_lines
         // only cover visible (non-folded) lines.
         let mut run_offset = 0;
+        let mut run_index = 0usize;
+        let mut run_byte_cursor = 0usize;
 
         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
             let line_text: String = display_text.slice_line(buffer_line).into();
+            let line_len = line_text.len();
             let line_item = state
                 .display_map
                 .line(buffer_line)
                 .expect("line should exists in wrapper");
 
-            debug_assert_eq!(line_item.len(), line_text.len());
+            debug_assert_eq!(line_item.len(), line_len);
 
-            let mut wrapped_lines: SmallVec<[ShapedLine; 1]> = SmallVec::with_capacity(1);
+            let mut wrapped_lines: SmallVec<[ShapedLine; 1]> =
+                SmallVec::with_capacity(line_item.wrapped_lines.len());
             let mut line_has_background = false;
+            let single_full = line_item.wrapped_lines.len() == 1
+                && line_item.wrapped_lines[0] == (0..line_len);
+            let (mut owned_line, borrowed_line) = if single_full {
+                (Some(line_text), String::new())
+            } else {
+                (None, line_text)
+            };
 
             for range in &line_item.wrapped_lines {
-                let line_runs = runs_for_range(runs, run_offset, &range);
+                let line_runs = runs_for_range_cursor(
+                    runs,
+                    &mut run_index,
+                    &mut run_byte_cursor,
+                    run_offset,
+                    range,
+                );
                 let line_runs = if bg_segments.is_empty() {
                     line_runs
                 } else {
@@ -2098,7 +2139,11 @@ impl<M: InputModeKind> TextElement<M> {
                     )
                 };
 
-                let sub_line: SharedString = line_text[range.clone()].to_string().into();
+                let sub_line: SharedString = if let Some(whole) = owned_line.take() {
+                    whole.into()
+                } else {
+                    borrowed_line[range.clone()].to_string().into()
+                };
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
                 let shaped_line = window
@@ -2111,11 +2156,11 @@ impl<M: InputModeKind> TextElement<M> {
 
             // Use the first visual line's indentation width for continuation lines.
             let wrap_indent = if line_item.indent > 0 && wrapped_lines.len() > 1 {
-                let indent_byte_len = line_text
+                let indent_byte_len = borrowed_line
                     .char_indices()
                     .nth(line_item.indent as usize)
                     .map(|(ix, _)| ix)
-                    .unwrap_or(line_text.len());
+                    .unwrap_or(borrowed_line.len());
                 wrapped_lines[0].x_for_index(indent_byte_len)
             } else {
                 px(0.)
@@ -2129,7 +2174,7 @@ impl<M: InputModeKind> TextElement<M> {
             lines.push(line_layout);
 
             // +1 for the `\n`
-            run_offset += line_text.len() + 1;
+            run_offset += line_len + 1;
         }
 
         lines
@@ -2543,11 +2588,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window.text_system().layout_width(font_id, text_size, ' ')
         };
 
-        self.state.update(cx, |state, cx| {
-            state.display_map.set_font(font, text_size, cx);
-            state.display_map.ensure_text_prepared(&state.text, cx);
-        });
-
         let state = self.state.read(cx);
         let multi_line = state.is_multi_line();
         let text = state.text.clone();
@@ -2584,24 +2624,16 @@ impl<M: InputModeKind> Element for TextElement<M> {
         };
 
         let wrapping_indent = state.wrapping_indent;
-        let wrap_width_changed = state
-            .last_layout
-            .as_ref()
-            .map(|l| l.wrap_width != wrap_width)
-            .unwrap_or(true);
-
-        let wrapping_indent_changed = state
-            .last_layout
-            .as_ref()
-            .map(|l| l.wrapping_indent != wrapping_indent)
-            .unwrap_or(true);
-
-        if wrap_width_changed || wrapping_indent_changed {
-            self.state.update(cx, |state, cx| {
-                state.display_map.on_layout_changed(wrap_width, cx);
-                state.display_map.set_wrapping_indent(wrapping_indent, cx);
-            });
-        }
+        self.state.update(cx, |state, cx| {
+            state.display_map.configure(
+                font,
+                text_size,
+                wrap_width,
+                wrapping_indent,
+                &text,
+                cx,
+            );
+        });
 
         let line_height = window.line_height();
         let token_elements = self.measure_tokens(
@@ -2655,6 +2687,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             visible_range,
             visible_buffer_lines,
             visible_line_byte_offsets,
+            visible_line_tops: Vec::new(),
             visible_top,
             visible_range_offset,
             line_height,
@@ -2795,6 +2828,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     .map_or(px(0.), |cache| cache.unwrapped_width)
             };
         }
+        let mut visible_line_tops = Vec::with_capacity(lines.len());
+        let mut y_cursor = last_layout.visible_top;
+        for line in &lines {
+            visible_line_tops.push(y_cursor);
+            y_cursor += line.size(line_height).height;
+        }
+        last_layout.visible_line_tops = visible_line_tops;
         last_layout.lines = Rc::new(lines);
 
         let (ghost_first_line, ghost_lines) = Self::layout_inline_completion(
@@ -3409,6 +3449,51 @@ fn placeholder_line_runs<'a>(
         line_offset += line.len() + 1;
     }
 
+    result
+}
+
+fn runs_for_range_cursor(
+    runs: &[TextRun],
+    run_index: &mut usize,
+    run_byte_cursor: &mut usize,
+    line_offset: usize,
+    range: &Range<usize>,
+) -> Vec<TextRun> {
+    let mut result = Vec::new();
+    let range = (line_offset + range.start)..(line_offset + range.end);
+    while *run_index < runs.len() {
+        let run_end = *run_byte_cursor + runs[*run_index].len;
+        if run_end <= range.start {
+            *run_byte_cursor = run_end;
+            *run_index += 1;
+        } else {
+            break;
+        }
+    }
+    let mut ix = *run_index;
+    let mut cursor = *run_byte_cursor;
+    while ix < runs.len() {
+        let run = &runs[ix];
+        let run_start = cursor;
+        let run_end = cursor + run.len;
+        if run_start >= range.end {
+            break;
+        }
+        let start = range.start.max(run_start) - run_start;
+        let end = range.end.min(run_end) - run_start;
+        let len = end - start;
+        if len > 0 {
+            result.push(TextRun { len, ..run.clone() });
+        }
+        if run_end <= range.end {
+            cursor = run_end;
+            ix += 1;
+            *run_index = ix;
+            *run_byte_cursor = cursor;
+        } else {
+            break;
+        }
+    }
     result
 }
 

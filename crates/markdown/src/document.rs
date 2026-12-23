@@ -27,6 +27,7 @@ pub struct MarkdownDocument {
     fingerprint_counts: Arc<HashMap<u64, u32>>,
     has_ref_defs: bool,
     has_toc: bool,
+    has_mermaid: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +111,7 @@ impl MarkdownDocument {
             parsed.len(),
             Default::default(),
         );
+        let has_mermaid = parsed.iter().any(|item| block_kind_has_mermaid(&item.kind));
         let blocks = parsed
             .into_iter()
             .map(|item| {
@@ -132,6 +134,7 @@ impl MarkdownDocument {
             fingerprint_counts: Arc::new(occurrences),
             has_ref_defs,
             has_toc,
+            has_mermaid,
         })
     }
 
@@ -378,6 +381,12 @@ impl MarkdownDocument {
             block.id = BlockId(fingerprint_of(&(block.fingerprint, 0u64)));
         }
 
+        let window_has_mermaid = window_blocks
+            .iter()
+            .any(|block| block_kind_has_mermaid(block.kind()));
+        let old_had_mermaid = old_replaced
+            .iter()
+            .any(|block| block_kind_has_mermaid(block.kind()));
         let new_window_len = window_blocks.len();
         let mut new_blocks = Vec::with_capacity(n - old_replaced.len() + new_window_len);
         new_blocks.extend_from_slice(&self.blocks[..start_block]);
@@ -406,6 +415,18 @@ impl MarkdownDocument {
             }
         }
 
+        let has_mermaid = if window_has_mermaid {
+            true
+        } else if !self.has_mermaid {
+            false
+        } else if !old_had_mermaid {
+            true
+        } else {
+            new_blocks
+                .iter()
+                .any(|block| block_kind_has_mermaid(block.kind()))
+        };
+
         let new_end = start_block + new_window_len;
         Some(IncrementalUpdate {
             document: Self {
@@ -414,10 +435,15 @@ impl MarkdownDocument {
                 fingerprint_counts: Arc::new(counts),
                 has_ref_defs: false,
                 has_toc: self.has_toc,
+                has_mermaid,
             },
             old_blocks: start_block..replace_end,
             new_blocks: start_block..new_end,
         })
+    }
+
+    pub fn has_mermaid(&self) -> bool {
+        self.has_mermaid
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -700,19 +726,61 @@ impl Image {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub struct CodeBlock {
     language: Option<Arc<str>>,
     code: Arc<str>,
+    content_hash: u64,
+}
+
+impl PartialEq for CodeBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.content_hash == other.content_hash
+            && self.language == other.language
+            && (Arc::ptr_eq(&self.code, &other.code) || self.code == other.code)
+    }
+}
+
+impl Eq for CodeBlock {}
+
+impl Hash for CodeBlock {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content_hash.hash(state);
+    }
 }
 
 impl CodeBlock {
+    fn new(language: Option<Arc<str>>, code: Arc<str>) -> Self {
+        let content_hash = fingerprint_of(&(&language, &code));
+        Self {
+            language,
+            code,
+            content_hash,
+        }
+    }
+
     pub fn language(&self) -> Option<&Arc<str>> {
         self.language.as_ref()
     }
 
     pub fn code(&self) -> &Arc<str> {
         &self.code
+    }
+}
+
+fn block_kind_has_mermaid(kind: &BlockKind) -> bool {
+    match kind {
+        BlockKind::Code(code) => code
+            .language()
+            .is_some_and(|language| language.eq_ignore_ascii_case("mermaid")),
+        BlockKind::Quote(children) => children.iter().any(block_kind_has_mermaid),
+        BlockKind::Footnote(note) => note.children().iter().any(block_kind_has_mermaid),
+        BlockKind::Callout(callout) => callout.children().iter().any(block_kind_has_mermaid),
+        BlockKind::List(list) => list
+            .items()
+            .iter()
+            .any(|item| item.children().iter().any(block_kind_has_mermaid)),
+        _ => false,
     }
 }
 
@@ -925,19 +993,16 @@ impl<'a> BlockParser<'a> {
                         .map(Arc::from),
                     CodeBlockKind::Indented => None,
                 };
-                Some(BlockKind::Code(CodeBlock {
+                Some(BlockKind::Code(CodeBlock::new(
                     language,
-                    code: self.collect_text_until(TagEnd::CodeBlock, range.len()),
-                }))
+                    self.collect_text_until(TagEnd::CodeBlock, range.len()),
+                )))
             }
             Tag::MetadataBlock(kind) => {
                 let yaml = self.collect_text_until(TagEnd::MetadataBlock(kind), range.len());
                 let properties = parse_properties(&yaml);
                 Some(if properties.is_empty() {
-                    BlockKind::Code(CodeBlock {
-                        language: Some("yaml".into()),
-                        code: yaml,
-                    })
+                    BlockKind::Code(CodeBlock::new(Some("yaml".into()), yaml))
                 } else {
                     BlockKind::FrontMatter(properties)
                 })

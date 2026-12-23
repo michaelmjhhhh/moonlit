@@ -36,6 +36,11 @@ pub(crate) struct SearchOptions {
 #[derive(Clone, Debug)]
 enum Matcher {
     Literal(Finder<'static>),
+    AsciiCaseInsensitive {
+        needle: Vec<u8>,
+        first_lower: u8,
+        first_upper: u8,
+    },
     Regex(Regex),
 }
 
@@ -53,6 +58,18 @@ impl Query {
         if !options.regex && options.match_case {
             return Ok(Some(Self {
                 matcher: Matcher::Literal(Finder::new(text.as_bytes()).into_owned()),
+                whole_word: options.whole_word,
+            }));
+        }
+        if !options.regex && !options.match_case && text.is_ascii() {
+            let needle = text.as_bytes().to_vec();
+            let first = needle[0];
+            return Ok(Some(Self {
+                matcher: Matcher::AsciiCaseInsensitive {
+                    needle,
+                    first_lower: first.to_ascii_lowercase(),
+                    first_upper: first.to_ascii_uppercase(),
+                },
                 whole_word: options.whole_word,
             }));
         }
@@ -75,12 +92,34 @@ impl Query {
             .map_err(|error| regex_problem(&error))
     }
 
+    fn may_match_bytes(&self, bytes: &[u8]) -> bool {
+        match &self.matcher {
+            Matcher::Literal(finder) => finder.find(bytes).is_some(),
+            Matcher::AsciiCaseInsensitive {
+                needle,
+                first_lower,
+                first_upper,
+            } => find_ascii_ci(bytes, needle, *first_lower, *first_upper).is_some(),
+            Matcher::Regex(_) => true,
+        }
+    }
+
     fn find_at(&self, text: &str, at: usize) -> Option<Range<usize>> {
         match &self.matcher {
             Matcher::Literal(finder) => {
                 let offset = finder.find(&text.as_bytes()[at..])?;
                 let start = at + offset;
                 Some(start..start + finder.needle().len())
+            }
+            Matcher::AsciiCaseInsensitive {
+                needle,
+                first_lower,
+                first_upper,
+            } => {
+                let offset =
+                    find_ascii_ci(&text.as_bytes()[at..], needle, *first_lower, *first_upper)?;
+                let start = at + offset;
+                Some(start..start + needle.len())
             }
             Matcher::Regex(regex) => regex.find_at(text, at).map(|found| found.range()),
         }
@@ -103,6 +142,36 @@ impl Query {
             None
         })
     }
+}
+
+fn find_ascii_ci(
+    haystack: &[u8],
+    needle: &[u8],
+    first_lower: u8,
+    first_upper: u8,
+) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    if haystack.len() < nlen {
+        return None;
+    }
+    let last_start = haystack.len() - nlen;
+    let mut pos = 0;
+    while pos <= last_start {
+        let found = if first_lower == first_upper {
+            memchr::memchr(first_lower, &haystack[pos..=last_start])
+        } else {
+            memchr::memchr2(first_lower, first_upper, &haystack[pos..=last_start])
+        }?;
+        let candidate = pos + found;
+        if haystack[candidate..candidate + nlen].eq_ignore_ascii_case(needle) {
+            return Some(candidate);
+        }
+        pos = candidate + 1;
+    }
+    None
 }
 
 fn next_char(text: &str, ix: usize) -> usize {
@@ -280,8 +349,7 @@ pub(crate) fn search_files(
             let per_file = found.room().saturating_add(1);
             let matches = match unsaved.get(path) {
                 Some(text) => search_text(query, text, per_file),
-                None => read_text(path)
-                    .map_or_else(Vec::new, |text| search_text(query, &text, per_file)),
+                None => search_disk_file(path, query, per_file),
             };
             found.record(ix, matches.len());
             (!matches.is_empty()).then(|| FileMatches {
@@ -346,18 +414,50 @@ impl FoundSoFar {
     }
 }
 
-fn read_text(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > MAX_FILE_BYTES {
-        return None;
+fn search_disk_file(path: &Path, query: &Query, limit: usize) -> Vec<LineMatch> {
+    thread_local! {
+        static READ_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let mut bytes = Vec::with_capacity(len as usize);
-    file.read_to_end(&mut bytes).ok()?;
-    if memchr::memchr(0, &bytes[..bytes.len().min(BINARY_PROBE_BYTES)]).is_some() {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
+    READ_BUF.with(|buf| {
+        let mut bytes = buf.borrow_mut();
+        bytes.clear();
+        let Ok(file) = File::open(path) else {
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        let len = meta.len();
+        if len > MAX_FILE_BYTES {
+            return Vec::new();
+        }
+        let target = len as usize;
+        if bytes.capacity() < target {
+            bytes.reserve(target);
+        }
+        if file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
+            return Vec::new();
+        }
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Vec::new();
+        }
+        let probe = bytes.len().min(BINARY_PROBE_BYTES);
+        if memchr::memchr(0, &bytes[..probe]).is_some() {
+            return Vec::new();
+        }
+        if !query.may_match_bytes(&bytes) {
+            return Vec::new();
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Vec::new();
+        };
+        let found = search_text(query, text, limit);
+        if bytes.capacity() > 512 * 1024 {
+            bytes.clear();
+            bytes.shrink_to(64 * 1024);
+        }
+        found
+    })
 }
 
 #[cfg(test)]

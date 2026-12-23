@@ -38,6 +38,13 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    pub(super) fn file_path(&self) -> Option<&Path> {
+        match &self.target {
+            Target::File(path) => Some(path.as_path()),
+            _ => None,
+        }
+    }
+
     fn file(path: PathBuf, root: &Path) -> Self {
         let relative = path.strip_prefix(root).unwrap_or(&path);
         let name = file_name(&path);

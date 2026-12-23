@@ -345,10 +345,11 @@ impl Workspace {
         let Some(status) = self.changes.status.as_mut() else {
             return;
         };
+        let path_set: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
         let changes: Vec<Change> = status
             .changes_mut()
             .iter_mut()
-            .filter(|change| paths.iter().any(|path| path == change.path()))
+            .filter(|change| path_set.contains(change.path()))
             .map(|change| {
                 let original = change.clone();
                 change.set_staged(stage);
@@ -1069,15 +1070,19 @@ impl Workspace {
         let change = self.changes.change(&path);
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let (stem, extension) = split_extension(&name);
-        let file = self.changes.diff.read(cx).files().first().cloned();
         let shown = self
             .changes
             .shown_patch
             .as_ref()
             .is_some_and(|shown| shown.path == path);
-        let counts = file
-            .filter(|_| shown)
-            .map(|file| (file.additions(), file.deletions()));
+        let counts = shown.then(|| {
+            self.changes
+                .diff
+                .read(cx)
+                .files()
+                .first()
+                .map(|file| (file.additions(), file.deletions()))
+        }).flatten();
         let can_edit = change.is_some_and(|change| change.kind() != ChangeKind::Deleted);
         let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
 
@@ -1228,14 +1233,20 @@ impl Workspace {
                 .child(Spinner::new().small().color(cx.theme().muted_foreground))
                 .into_any_element();
         }
-        let file = self.changes.diff.read(cx).files().first().cloned();
-        match file {
-            Some(file) if file.is_binary() => message(
+        let file_state = self
+            .changes
+            .diff
+            .read(cx)
+            .files()
+            .first()
+            .map(|file| (file.is_binary(), file.has_changes(), file.status()));
+        match file_state {
+            Some((true, _, _)) => message(
                 IconName::File,
                 "No text to compare",
                 "This file isn’t text, so its changes can’t be shown line by line.".into(),
             ),
-            Some(file) if file.has_changes() => Diff::new(&self.changes.diff)
+            Some((false, true, _)) => Diff::new(&self.changes.diff)
                 .soft_wrap(true)
                 .change_background(true)
                 .header_visible(false)
@@ -1244,17 +1255,17 @@ impl Workspace {
                 .border_0()
                 .size_full()
                 .into_any_element(),
-            Some(file) if file.status() == DiffFileStatus::Renamed => message(
+            Some((_, _, DiffFileStatus::Renamed)) => message(
                 IconName::Check,
                 "Only the name changed",
                 "The text is the same as in the last commit.".into(),
             ),
-            Some(file) if file.status() == DiffFileStatus::Added => message(
+            Some((_, _, DiffFileStatus::Added)) => message(
                 IconName::File,
                 "Empty file",
                 "This new file has no text yet.".into(),
             ),
-            Some(file) if file.status() == DiffFileStatus::Deleted => message(
+            Some((_, _, DiffFileStatus::Deleted)) => message(
                 IconName::File,
                 "Empty file",
                 "The deleted file had no text.".into(),

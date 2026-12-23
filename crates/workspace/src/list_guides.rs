@@ -1,10 +1,11 @@
+use std::cell::RefCell;
 use std::ops::{Range, RangeInclusive};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{EditorState, Rope, RopeExt as _};
 use gpui_kit::{
-    App, Bounds, ContentMask, Entity, EntityInputHandler as _, Pixels, Point, SharedString,
-    TextRun, Window, fill, point, px, size,
+    App, Bounds, ContentMask, Entity, EntityId, Pixels, SharedString, TextRun, Window, fill, point,
+    px, size,
 };
 
 use crate::list_continuation;
@@ -13,12 +14,45 @@ use crate::typography::Typography;
 const MAX_CONTEXT_ROWS: usize = 1000;
 const GUIDE_VERTICAL_GAP_RATIO: f32 = 0.2;
 const ACTIVE_GUIDE_OPACITY: f32 = 0.45;
+const MAX_CACHED_MARKER_WIDTHS: usize = 64;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ListGuide {
     item_row: usize,
     marker: Range<usize>,
     rows: RangeInclusive<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GuidesCacheKey {
+    editor_id: EntityId,
+    revision: u64,
+    start: usize,
+    end: usize,
+}
+
+struct GuidesCache {
+    key: Option<GuidesCacheKey>,
+    guides: Vec<ListGuide>,
+    font_family: SharedString,
+    font_size_bits: u32,
+    marker_widths: Vec<MarkerWidth>,
+}
+
+impl Default for GuidesCache {
+    fn default() -> Self {
+        Self {
+            key: None,
+            guides: Vec::new(),
+            font_family: SharedString::default(),
+            font_size_bits: 0,
+            marker_widths: Vec::new(),
+        }
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<GuidesCache> = RefCell::new(GuidesCache::default());
 }
 
 struct LineLead {
@@ -157,184 +191,154 @@ pub(crate) fn paint(
     if visible.is_empty() {
         return;
     }
-    let text = state.text().clone();
+    let text = state.text();
     let cursor_row = text.offset_to_point(state.cursor()).row;
-    let guides = guides(&text, visible.clone());
-    if guides.is_empty() {
-        return;
-    }
-
-    let origin = |offset: usize, window: &mut Window, cx: &mut App| {
-        self::origin(editor, &text, offset, text_bounds, window, cx)
+    let cache_key = GuidesCacheKey {
+        editor_id: editor.entity_id(),
+        revision: state.document_revision(),
+        start: visible.start,
+        end: visible.end,
     };
-    let tops = row_tops(editor, &text, visible.clone(), line_height, window, cx);
-    let row_top = |row: usize| tops[row - visible.start];
 
-    let typography = typography.read(cx);
-    let font = gpui_kit::font(typography.editor_font(cx));
-    let font_size = window.rem_size() * (typography.editor_size(cx) / 16.);
-    let scale = window.scale_factor();
-    let gap = line_height * GUIDE_VERTICAL_GAP_RATIO;
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.key != Some(cache_key) {
+            cache.guides = guides(text, visible.clone());
+            cache.key = Some(cache_key);
+        }
+        if cache.guides.is_empty() {
+            return;
+        }
 
-    let mut marker_widths: Vec<MarkerWidth> = Vec::new();
-    let mut lines = Vec::with_capacity(guides.len());
-    for guide in guides {
-        let first = (*guide.rows.start()).max(visible.start);
-        let last = (*guide.rows.end()).min(visible.end - 1);
-        let mut top: Option<Pixels> = None;
-        let mut bottom_row: Option<usize> = None;
-        let mut measured_row: Option<usize> = None;
-        for row in first..=last {
-            if let Some(y) = row_top(row) {
-                if top.is_none() {
-                    top = Some(y);
+        let laid_out: Vec<(usize, Pixels, Pixels)> = state.laid_out_row_bounds().collect();
+        if laid_out.is_empty() {
+            return;
+        }
+
+        let typography = typography.read(cx);
+        let font_family = typography.editor_font(cx);
+        let font = gpui_kit::font(font_family.clone());
+        let font_size = window.rem_size() * (typography.editor_size(cx) / 16.);
+        let font_size_bits = f32::from(font_size).to_bits();
+        if cache.font_family != font_family || cache.font_size_bits != font_size_bits {
+            cache.font_family = font_family;
+            cache.font_size_bits = font_size_bits;
+            cache.marker_widths.clear();
+        }
+        let scale = window.scale_factor();
+        let gap = line_height * GUIDE_VERTICAL_GAP_RATIO;
+        let origin_y = text_bounds.top();
+
+        let GuidesCache {
+            guides,
+            marker_widths,
+            ..
+        } = &mut *cache;
+
+        let mut lines = Vec::with_capacity(guides.len());
+        let mut marker_buf = String::new();
+        for guide in guides.iter() {
+            let first = (*guide.rows.start()).max(visible.start);
+            let last = (*guide.rows.end()).min(visible.end - 1);
+            let start_ix = laid_out.partition_point(|&(row, _, _)| row < first);
+            let mut top: Option<Pixels> = None;
+            let mut bottom: Option<Pixels> = None;
+            let mut measured_row: Option<usize> = None;
+            for &(row, row_top, row_bottom) in &laid_out[start_ix..] {
+                if row > last {
+                    break;
                 }
-                bottom_row = Some(row);
-                if measured_row.is_none() && !is_blank_row(&text, row) {
+                if top.is_none() {
+                    top = Some(origin_y + row_top);
+                }
+                bottom = Some(origin_y + row_bottom);
+                if measured_row.is_none() && !is_blank_row(text, row) {
                     measured_row = Some(row);
                 }
             }
-        }
-        let (Some(top), Some(bottom_row), Some(measured_row)) = (top, bottom_row, measured_row)
-        else {
-            continue;
-        };
-        let left = origin(
-            text.line_start_offset(measured_row) + guide.marker.start,
-            window,
-            cx,
-        );
-        let bottom = origin(text.line_end_offset(bottom_row), window, cx);
-        let (Some(left), Some(bottom)) = (left, bottom) else {
-            continue;
-        };
-        let item_start = text.line_start_offset(guide.item_row);
-        let marker = text
-            .slice(item_start + guide.marker.start..item_start + guide.marker.end)
-            .to_string();
-        let marker_width = if let Some(cached) = marker_widths.iter().find(|m| m.marker == marker) {
-            cached.width
-        } else {
-            let width = window
-                .text_system()
-                .shape_line(
-                    SharedString::from(marker.clone()),
-                    font_size,
-                    &[TextRun {
-                        len: marker.len(),
-                        font: font.clone(),
-                        color: gpui_kit::black(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    None,
-                )
-                .width;
-            marker_widths.push(MarkerWidth { marker, width });
-            width
-        };
-
-        let mut y_top = top;
-        if *guide.rows.start() >= visible.start {
-            y_top += gap;
-        }
-        let mut y_bottom = bottom.y + line_height;
-        if *guide.rows.end() < visible.end {
-            y_bottom -= gap;
-        }
-        if y_bottom <= y_top {
-            continue;
-        }
-        let x = snap_to_device_pixel(left.x + marker_width / 2. - px(0.5), scale);
-        let bounds = Bounds::new(point(x, y_top), size(px(1.), y_bottom - y_top));
-        let around_cursor = (guide.item_row..=*guide.rows.end()).contains(&cursor_row);
-        lines.push(PaintedGuide {
-            item_row: guide.item_row,
-            bounds,
-            around_cursor,
-        });
-    }
-
-    let active = lines
-        .iter()
-        .filter(|line| line.around_cursor)
-        .map(|line| line.item_row)
-        .max();
-    let theme = cx.theme();
-    let (quiet, strong) = (
-        theme.border,
-        theme.muted_foreground.opacity(ACTIVE_GUIDE_OPACITY),
-    );
-    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-        for line in lines {
-            let color = if active == Some(line.item_row) {
-                strong
-            } else {
-                quiet
+            let (Some(top), Some(bottom), Some(measured_row)) = (top, bottom, measured_row) else {
+                continue;
             };
-            window.paint_quad(fill(line.bounds, color));
+            let Some(left) = state.offset_origin(text.line_start_offset(measured_row) + guide.marker.start)
+            else {
+                continue;
+            };
+            let item_start = text.line_start_offset(guide.item_row);
+            marker_buf.clear();
+            for chunk in text
+                .slice(item_start + guide.marker.start..item_start + guide.marker.end)
+                .chunks()
+            {
+                marker_buf.push_str(chunk);
+            }
+            let marker_width = if let Some(cached) =
+                marker_widths.iter().find(|m| m.marker == marker_buf)
+            {
+                cached.width
+            } else {
+                let marker = marker_buf.clone();
+                let width = window
+                    .text_system()
+                    .shape_line(
+                        SharedString::from(marker.clone()),
+                        font_size,
+                        &[TextRun {
+                            len: marker.len(),
+                            font: font.clone(),
+                            color: gpui_kit::black(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    )
+                    .width;
+                if marker_widths.len() < MAX_CACHED_MARKER_WIDTHS {
+                    marker_widths.push(MarkerWidth { marker, width });
+                }
+                width
+            };
+
+            let mut y_top = top;
+            if *guide.rows.start() >= visible.start {
+                y_top += gap;
+            }
+            let mut y_bottom = bottom;
+            if *guide.rows.end() < visible.end {
+                y_bottom -= gap;
+            }
+            if y_bottom <= y_top {
+                continue;
+            }
+            let x = snap_to_device_pixel(left.x + marker_width / 2. - px(0.5), scale);
+            let bounds = Bounds::new(point(x, y_top), size(px(1.), y_bottom - y_top));
+            let around_cursor = (guide.item_row..=*guide.rows.end()).contains(&cursor_row);
+            lines.push(PaintedGuide {
+                item_row: guide.item_row,
+                bounds,
+                around_cursor,
+            });
         }
+
+        let active = lines
+            .iter()
+            .filter(|line| line.around_cursor)
+            .map(|line| line.item_row)
+            .max();
+        let theme = cx.theme();
+        let (quiet, strong) = (
+            theme.border,
+            theme.muted_foreground.opacity(ACTIVE_GUIDE_OPACITY),
+        );
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for line in lines {
+                let color = if active == Some(line.item_row) {
+                    strong
+                } else {
+                    quiet
+                };
+                window.paint_quad(fill(line.bounds, color));
+            }
+        });
     });
-}
-
-fn origin(
-    editor: &Entity<EditorState>,
-    text: &Rope,
-    offset: usize,
-    text_bounds: Bounds<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Point<Pixels>> {
-    let offset = text.offset_to_offset_utf16(offset);
-    editor
-        .update(cx, |editor, cx| {
-            editor.bounds_for_range(offset..offset, text_bounds, window, cx)
-        })
-        .map(|bounds| bounds.origin)
-}
-
-// EXTERNAL(gpui-kit): EditorState::bounds_for_range maps offsets in folded rows to the next visible row's start (or the cursor if none follows), so hidden rows have identical start/end points or share y with the next row.
-fn row_tops(
-    editor: &Entity<EditorState>,
-    text: &Rope,
-    rows: Range<usize>,
-    line_height: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) -> Vec<Option<Pixels>> {
-    let state = editor.read(cx);
-    let Some(text_bounds) = state.text_bounds() else {
-        return vec![None; rows.len()];
-    };
-    let cursor = state.cursor();
-    let cursor_row = text.offset_to_point(cursor).row;
-    let at = |offset: usize, window: &mut Window, cx: &mut App| {
-        origin(editor, text, offset, text_bounds, window, cx)
-    };
-    let near = |a: Point<Pixels>, b: Point<Pixels>| {
-        (a.x - b.x).abs() < px(0.5) && (a.y - b.y).abs() < line_height / 2.
-    };
-    let cursor_at = at(cursor, window, cx);
-    let starts: Vec<Option<Point<Pixels>>> = rows
-        .clone()
-        .map(|row| at(text.line_start_offset(row), window, cx))
-        .collect();
-    let mut tops = Vec::with_capacity(rows.len());
-    for (ix, row) in rows.enumerate() {
-        let Some(start) = starts[ix] else {
-            tops.push(None);
-            continue;
-        };
-        let hidden = if !is_blank_row(text, row) {
-            at(text.line_end_offset(row), window, cx).is_some_and(|end| near(start, end))
-        } else if row == cursor_row {
-            false
-        } else {
-            let next = starts.get(ix + 1).copied().unwrap_or(cursor_at);
-            next.is_some_and(|next| (next.y - start.y).abs() < line_height / 2.)
-        };
-        tops.push((!hidden).then_some(start.y));
-    }
-    tops
 }

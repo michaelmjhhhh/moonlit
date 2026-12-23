@@ -40,6 +40,7 @@ pub(crate) struct FindBar {
     readonly: bool,
     unrevealed: bool,
     vim_search: Option<VimSearchDirection>,
+    last_match_state: (Option<usize>, usize),
     _subscriptions: [Subscription; 3],
 }
 
@@ -73,8 +74,14 @@ impl FindBar {
                         }
                     },
                 ),
-                cx.observe(&editor, |this, _, cx| {
-                    if this.open {
+                cx.observe(&editor, |this, editor, cx| {
+                    if !this.open {
+                        return;
+                    }
+                    let matcher = &editor.read(cx).search_session().matcher;
+                    let state = (matcher.current(), matcher.len());
+                    if this.last_match_state != state {
+                        this.last_match_state = state;
                         cx.notify();
                     }
                 }),
@@ -89,6 +96,7 @@ impl FindBar {
             readonly: false,
             unrevealed: false,
             vim_search: None,
+            last_match_state: (None, 0),
             _subscriptions: subscriptions,
         }
     }
@@ -103,8 +111,16 @@ impl FindBar {
     }
 
     pub(crate) fn show(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.editor.read(cx).selected_text().to_string();
-        if !selection.is_empty() && !selection.contains('\n') {
+        let selection = {
+            let editor = self.editor.read(cx);
+            let slice = editor.selected_text();
+            if slice.len() > 0 && !slice.chunks().any(|chunk| chunk.contains('\n')) {
+                Some(slice.to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(selection) = selection {
             self.query
                 .update(cx, |query, cx| query.set_value(selection, window, cx));
         }
@@ -174,6 +190,8 @@ impl FindBar {
         self.editor.update(cx, |editor, cx| {
             editor.set_search_query(query, case_insensitive, cx)
         });
+        let matcher = &self.editor.read(cx).search_session().matcher;
+        self.last_match_state = (matcher.current(), matcher.len());
         self.unrevealed = true;
         cx.notify();
     }

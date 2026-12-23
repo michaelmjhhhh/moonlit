@@ -177,9 +177,15 @@ impl Custom {
                 if found.is_empty() {
                     continue;
                 }
+                let range = found.range();
+                if cx.is_protected(&range)
+                    || (!cx.suppressions.is_empty() && cx.suppressions.covers(range.start, &names))
+                {
+                    continue;
+                }
                 let mut text = String::new();
                 captures.expand(replacement, &mut text);
-                report(found.range(), Some(text));
+                report(range, Some(text));
             }
         } else {
             for found in self.regex.find_iter(source) {

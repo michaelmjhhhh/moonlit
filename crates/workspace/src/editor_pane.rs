@@ -80,6 +80,7 @@ pub(crate) struct EditorPane {
     preview: Entity<MarkdownPreview>,
     sync_preview: bool,
     synced: Rc<Cell<Option<SyncedAnchor>>>,
+    resync_requested: Rc<Cell<bool>>,
     align_caret: Rc<Cell<bool>>,
     vim: Option<Vim>,
     shown_status: Option<(Mode, SharedString)>,
@@ -163,6 +164,7 @@ impl EditorPane {
             preview,
             sync_preview: false,
             synced: Rc::default(),
+            resync_requested: Rc::default(),
             align_caret: Rc::default(),
             vim: None,
             shown_status: None,
@@ -182,12 +184,13 @@ impl EditorPane {
         if self.sync_preview != on {
             self.sync_preview = on;
             self.synced.set(None);
+            self.resync_requested.set(false);
             cx.notify();
         }
     }
 
     pub(crate) fn resync(&self) {
-        self.synced.set(None);
+        self.resync_requested.set(true);
     }
 
     pub(crate) fn anchor_scroll(&mut self, cx: &mut Context<Self>) {
@@ -1581,6 +1584,7 @@ impl Render for EditorPane {
         let sync = self.sync_preview.then(|| PreviewSync {
             preview: self.preview.clone(),
             synced: self.synced.clone(),
+            resync_requested: self.resync_requested.clone(),
             align_caret: self.align_caret.clone(),
         });
         let size = typography.editor_size(cx);
@@ -1730,22 +1734,16 @@ impl BlockCaret {
         if !state.focus_handle(cx).is_focused(window) {
             return;
         }
-        let Some(text_bounds) = state.text_bounds() else {
+        let Some(line_height) = state.line_height() else {
             return;
         };
-        let text = state.text().clone();
+        let text = state.text();
         let offset = match self.offset {
-            Some(offset) => motion::snap(&text, offset),
-            None => motion::clamp(&text, state.cursor()),
+            Some(offset) => motion::snap(text, offset),
+            None => motion::clamp(text, state.cursor()),
         };
-        let next = motion::next_char(&text, offset);
-        let caret_at = |offset: usize, window: &mut Window, cx: &mut gpui_kit::App| {
-            let utf16 = text.offset_to_offset_utf16(offset);
-            editor.update(cx, |editor, cx| {
-                editor.bounds_for_range(utf16..utf16, text_bounds, window, cx)
-            })
-        };
-        let Some(start) = caret_at(offset, window, cx) else {
+        let next = motion::next_char(text, offset);
+        let Some(start) = state.offset_origin(offset) else {
             return;
         };
         let on_character = next > offset && text.char(offset) != '\n';
@@ -1763,18 +1761,17 @@ impl BlockCaret {
                 .shape_line(text, self.size, &[run], None)
         };
         let width = on_character
-            .then(|| caret_at(next, window, cx))
+            .then(|| state.offset_origin(next))
             .flatten()
-            .filter(|end| end.origin.y == start.origin.y && end.origin.x > start.origin.x)
-            .map(|end| end.origin.x - start.origin.x)
+            .filter(|end| end.y == start.y && end.x > start.x)
+            .map(|end| end.x - start.x)
             .unwrap_or_else(|| shape(" ".into(), window).width);
-        let line_height = start.size.height;
         let height = line_height * CARET_HEIGHT_RATIO;
-        let top = start.origin.y + (line_height - height) / 2.;
+        let top = start.y + (line_height - height) / 2.;
         let radius = gpui_kit::px(3.);
         if self.underline {
             let thickness = gpui_kit::px(2.);
-            let origin = point(start.origin.x, top + height - thickness);
+            let origin = point(start.x, top + height - thickness);
             window.paint_quad(
                 fill(Bounds::new(origin, size(width, thickness)), self.color)
                     .corner_radii(thickness / 2.),
@@ -1783,7 +1780,7 @@ impl BlockCaret {
         }
         window.paint_quad(
             fill(
-                Bounds::new(point(start.origin.x, top), size(width, height)),
+                Bounds::new(point(start.x, top), size(width, height)),
                 self.fill,
             )
             .corner_radii(radius),
@@ -1792,7 +1789,7 @@ impl BlockCaret {
         if let Some(ch) = ch.filter(|ch| !ch.is_whitespace()) {
             let glyph = shape(ch.to_string().into(), window);
             let _ = glyph.paint(
-                start.origin,
+                start,
                 line_height,
                 gpui_kit::TextAlign::Left,
                 None,
@@ -1806,6 +1803,7 @@ impl BlockCaret {
 struct PreviewSync {
     preview: Entity<MarkdownPreview>,
     synced: Rc<Cell<Option<SyncedAnchor>>>,
+    resync_requested: Rc<Cell<bool>>,
     align_caret: Rc<Cell<bool>>,
 }
 
@@ -1814,6 +1812,7 @@ impl PreviewSync {
         let state = editor.read(cx);
         let layout = LayoutKey::of(state);
         let last = self.synced.get();
+        let resync = self.resync_requested.take();
         let scroll_anchor = || {
             if last.map(|synced| synced.layout) == Some(layout) {
                 return last.map(|synced| synced.anchor);
@@ -1828,7 +1827,13 @@ impl PreviewSync {
             let anchor = scroll_anchor();
             self.synced
                 .set(anchor.map(|anchor| SyncedAnchor { layout, anchor }));
-            anchor.filter(|&anchor| last.map(|synced| synced.anchor) != Some(anchor))
+            anchor.filter(|&anchor| {
+                last.map(|synced| synced.anchor) != Some(anchor)
+                    || (resync && self.preview.read(cx).source_anchor() != Some(anchor))
+            })
+        } else if resync {
+            last.map(|synced| synced.anchor)
+                .filter(|&anchor| self.preview.read(cx).source_anchor() != Some(anchor))
         } else {
             None
         };

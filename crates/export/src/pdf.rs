@@ -101,9 +101,22 @@ fn run_worker_process(
 }
 
 fn check_pdf(path: &Path) -> Result<()> {
-    let bytes = std::fs::read(path).context("the PDF exporter wrote no file")?;
-    let tail = &bytes[bytes.len().saturating_sub(1024)..];
-    let complete = bytes.starts_with(b"%PDF-") && tail.windows(5).any(|window| window == b"%%EOF");
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path).context("the PDF exporter wrote no file")?;
+    let len = file.metadata().context("the PDF exporter wrote no file")?.len();
+    if len < 10 {
+        bail!("the PDF exporter wrote an incomplete file");
+    }
+    let mut head = [0u8; 5];
+    file.read_exact(&mut head)
+        .context("the PDF exporter wrote an incomplete file")?;
+    let tail_len = len.min(1024) as usize;
+    file.seek(SeekFrom::End(-(tail_len as i64)))
+        .context("the PDF exporter wrote an incomplete file")?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)
+        .context("the PDF exporter wrote an incomplete file")?;
+    let complete = head == *b"%PDF-" && tail.windows(5).any(|window| window == b"%%EOF");
     if !complete {
         bail!("the PDF exporter wrote an incomplete file");
     }

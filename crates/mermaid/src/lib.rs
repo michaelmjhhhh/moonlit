@@ -4,7 +4,7 @@ use anyhow::Result;
 use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
 use serde::Serialize;
 
-pub use render::{RenderedSvg, render_to_svg};
+pub use render::{CancelHandle, RenderedSvg, render_to_svg, render_to_svg_cancellable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MermaidColor {
@@ -41,7 +41,7 @@ impl Serialize for MermaidColor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MermaidTheme {
     pub dark_mode: bool,
     pub font_family: String,

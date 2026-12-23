@@ -453,6 +453,10 @@ impl MarkdownPreview {
         Some(self.rows.source_range(found?, &self.document).start)
     }
 
+    pub fn source_anchor(&self) -> Option<SourceAnchor> {
+        self.source_anchor
+    }
+
     pub fn scroll_to_source_line(&mut self, anchor: SourceAnchor, cx: &mut Context<Self>) {
         self.source_anchor = Some(SourceAnchor {
             line: anchor.line.max(0.),
@@ -735,6 +739,9 @@ impl MarkdownPreview {
     }
 
     fn sync_mermaid(&mut self, cx: &mut Context<Self>) {
+        if !self.document.has_mermaid() && !self.mermaid.read(cx).has_any() {
+            return;
+        }
         let font_family = self
             .font_family
             .clone()
@@ -965,10 +972,14 @@ impl Render for MarkdownPreview {
                 chosen
             }
         };
+        let palette = crate::blocks::Palette::from_theme(
+            cx,
+            inline_families.code,
+            inline_families.note,
+        );
         let layout = BlockLayout {
             font_family,
-            inline_code_family: inline_families.code,
-            note_reference_family: inline_families.note,
+            palette,
             font_scale: self.font_scale,
             side_padding: window.rem_size() * side,
             readable_line_length: self.readable_line_length,
@@ -1043,6 +1054,13 @@ impl Render for MarkdownPreview {
                     .pb(bottom_padding),
                 )
             });
+        let needs_anchor_settle = self.source_anchor.is_some()
+            && (self.anchor_steps > 0
+                || self.anchor_geometry
+                    != Some(AnchorGeometry {
+                        max_scroll_y: self.list_state.max_offset_for_scrollbar().y,
+                        viewport_size: self.list_state.viewport_bounds().size,
+                    }));
         content
             .when_some(finish_cache, |this, cache| {
                 this.child(
@@ -1056,7 +1074,7 @@ impl Render for MarkdownPreview {
                     .size_0(),
                 )
             })
-            .when(self.source_anchor.is_some(), |this| {
+            .when(needs_anchor_settle, |this| {
                 this.child(
                     canvas(
                         |_, _, _| {},
