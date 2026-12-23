@@ -1,6 +1,8 @@
 mod updater;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -34,6 +36,8 @@ fn main() {
     }
     // EXTERNAL(macos): Finder can deliver open-file events before app.run starts.
     let (open_requests, mut opened) = mpsc::unbounded::<Vec<PathBuf>>();
+    let launched = Rc::new(Cell::new(false));
+    let launched_for_reopen = Rc::clone(&launched);
     let launch_paths: Vec<PathBuf> = std::env::args_os()
         .skip(1)
         .filter(|arg| !arg.to_string_lossy().starts_with("-psn_"))
@@ -48,8 +52,9 @@ fn main() {
             .collect();
         open_requests.unbounded_send(paths).ok();
     })
-    .on_reopen(|cx| {
-        if cx.windows().is_empty() {
+    // EXTERNAL(macos): AppKit can deliver reopen events before app.run starts.
+    .on_reopen(move |cx| {
+        if launched_for_reopen.get() && cx.windows().is_empty() {
             open_window(WindowStart::Restore, WindowKind::Normal, cx);
         }
     });
@@ -81,6 +86,7 @@ fn main() {
         } else {
             open_paths(requested, cx);
         }
+        launched.set(true);
 
         // EXTERNAL(gpui): open_window draws synchronously; defer menu setup to the next turn.
         cx.spawn(async move |cx| {
