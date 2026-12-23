@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Prevent a crash on launch when macOS delivers a reopen event before initialization finishes.
+
 ## [0.34.0] - 2026-12-22
 
 ### Added
