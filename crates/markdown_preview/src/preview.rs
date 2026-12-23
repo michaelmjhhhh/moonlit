@@ -1054,13 +1054,7 @@ impl Render for MarkdownPreview {
                     .pb(bottom_padding),
                 )
             });
-        let needs_anchor_settle = self.source_anchor.is_some()
-            && (self.anchor_steps > 0
-                || self.anchor_geometry
-                    != Some(AnchorGeometry {
-                        max_scroll_y: self.list_state.max_offset_for_scrollbar().y,
-                        viewport_size: self.list_state.viewport_bounds().size,
-                    }));
+        let list_state = self.list_state.clone();
         content
             .when_some(finish_cache, |this, cache| {
                 this.child(
@@ -1074,11 +1068,25 @@ impl Render for MarkdownPreview {
                     .size_0(),
                 )
             })
-            .when(needs_anchor_settle, |this| {
+            .when(self.source_anchor.is_some(), |this| {
                 this.child(
                     canvas(
                         |_, _, _| {},
                         move |_, _, _, cx| {
+                            let needs_settle = preview.upgrade().is_some_and(|entity| {
+                                let state = entity.read(cx);
+                                if state.source_anchor.is_none() {
+                                    return false;
+                                }
+                                let geometry = AnchorGeometry {
+                                    max_scroll_y: list_state.max_offset_for_scrollbar().y,
+                                    viewport_size: list_state.viewport_bounds().size,
+                                };
+                                state.anchor_steps > 0 || state.anchor_geometry != Some(geometry)
+                            });
+                            if !needs_settle {
+                                return;
+                            }
                             // EXTERNAL(gpui): Entity updates during paint are disallowed; defer anchor settlement to the next turn.
                             cx.defer(move |cx| {
                                 preview
