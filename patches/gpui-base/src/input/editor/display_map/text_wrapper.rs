@@ -249,7 +249,6 @@ pub(crate) struct TextWrapper {
     pub(crate) lines: SumTree<LineItem>,
 
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
-    text_system_cache: Option<gpui::WindowTextSystem>,
     max_ascii_width: Option<Pixels>,
     _initialized: bool,
 }
@@ -265,7 +264,6 @@ impl TextWrapper {
             wrapping_indent: WrappingIndent::default(),
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
-            text_system_cache: None,
             max_ascii_width: None,
             _initialized: false,
         }
@@ -419,9 +417,7 @@ impl TextWrapper {
         if let Some(width) = self.max_ascii_width {
             return width;
         }
-        let text_system = self
-            .text_system_cache
-            .get_or_insert_with(|| gpui::WindowTextSystem::new(cx.text_system().clone()));
+        let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
         let font_id = text_system.resolve_font(&self.font);
         let mut max_width = px(0.);
         for byte in b' '..=b'~' {
@@ -456,13 +452,16 @@ impl TextWrapper {
             .line_wrapper(self.font.clone(), self.font_size);
         let metrics = self.inline_metrics.clone();
         let max_ascii_width = self.wrap_width.map(|_| self.ensure_ascii_width_bound(cx));
-        let text_system = self
-            .text_system_cache
-            .take()
-            .unwrap_or_else(|| gpui::WindowTextSystem::new(cx.text_system().clone()));
+        let base_text_system = cx.text_system().clone();
+        let mut text_system: Option<gpui::WindowTextSystem> = None;
         let font = self.font.clone();
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
+        let indent_adjustment = if wrapping_indent == WrappingIndent::None {
+            gpui::IndentAdjustment::NoIndent
+        } else {
+            gpui::IndentAdjustment::SameIndent
+        };
         self._update(
             changed_text,
             range,
@@ -497,21 +496,23 @@ impl TextWrapper {
                         wrapping_indent,
                         max_ascii_width,
                         |text| {
-                            text_system
-                                .layout_line(
-                                    text,
-                                    font_size,
-                                    &[gpui::TextRun {
-                                        len: text.len(),
-                                        font: font.clone(),
-                                        color: gpui::black(),
-                                        background_color: None,
-                                        underline: None,
-                                        strikethrough: None,
-                                    }],
-                                    None,
-                                )
-                                .width
+                            let ts = text_system.get_or_insert_with(|| {
+                                gpui::WindowTextSystem::new(base_text_system.clone())
+                            });
+                            ts.layout_line(
+                                text,
+                                font_size,
+                                &[gpui::TextRun {
+                                    len: text.len(),
+                                    font: font.clone(),
+                                    color: gpui::black(),
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                }],
+                                None,
+                            )
+                            .width
                         },
                     );
                 }
@@ -519,11 +520,10 @@ impl TextWrapper {
                     fragments.push(LineFragment::text(&line_str[offset..]));
                 }
                 line_wrapper
-                    .wrap_line(&fragments, wrap_width, gpui::IndentAdjustment::SameIndent)
+                    .wrap_line(&fragments, wrap_width, indent_adjustment)
                     .collect()
             },
         );
-        self.text_system_cache = Some(text_system);
     }
 
     pub(crate) fn adjust_inline_metrics(&mut self, range: &Range<usize>, new_len: usize) {
@@ -654,7 +654,7 @@ impl TextWrapper {
                     WrappingIndent::None => {
                         let boundaries =
                             wrap_line(&line_str, wrap_width, changed_text.line_start_offset(row));
-                        if boundaries.first().is_some_and(|b| b.next_indent > 0) {
+                        if boundaries.iter().any(|b| b.next_indent > 0) {
                             let first_ix = boundaries[0].ix;
                             wrapped_lines.push(prev_boundary_ix..first_ix);
                             prev_boundary_ix = first_ix;
@@ -711,7 +711,8 @@ impl TextWrapper {
     ///
     /// If the `text` is the same as the current text, do nothing.
     fn update_all(&mut self, text: &Rope, cx: &mut App) {
-        self.update(text, &(0..text.len()), &text, cx);
+        let old_len = self.text.len();
+        self.update(text, &(0..old_len), text, cx);
     }
 
     /// Return display point (with soft wrap) from the given byte offset in the text.

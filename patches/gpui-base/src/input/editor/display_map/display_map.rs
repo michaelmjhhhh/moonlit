@@ -260,7 +260,7 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
-    pub fn configure(
+    pub(crate) fn configure(
         &mut self,
         font: Font,
         font_size: Pixels,
