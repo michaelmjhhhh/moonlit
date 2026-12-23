@@ -90,6 +90,9 @@ impl Workspace {
         self.history.error = None;
         self.history.selected = None;
         self.history.shown = None;
+        self.history.diff_cache.clear();
+        self.history.diff_task = None;
+        self.history.diff_error = None;
     }
 
     pub(super) fn load_history(&mut self, cx: &mut Context<Self>) {

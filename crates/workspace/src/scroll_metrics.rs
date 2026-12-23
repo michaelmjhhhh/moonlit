@@ -30,8 +30,6 @@ pub(crate) struct ScrollMetrics {
     layout: LayoutMode,
     preview_active: bool,
     offsets: PaneScrollOffsets,
-    last_editor_revision: u64,
-    last_editor_bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
     viewed_percent: u8,
     fps: Option<u64>,
     #[cfg(feature = "diagnostics")]
@@ -65,8 +63,6 @@ impl ScrollMetrics {
             layout: LayoutMode::default(),
             preview_active: false,
             offsets: PaneScrollOffsets::default(),
-            last_editor_revision: u64::MAX,
-            last_editor_bounds: gpui_kit::Bounds::default(),
             viewed_percent: 100,
             fps: None,
             #[cfg(feature = "diagnostics")]
@@ -86,8 +82,6 @@ impl ScrollMetrics {
         self.editor = editor;
         self.preview = preview;
         self.offsets = PaneScrollOffsets::default();
-        self.last_editor_revision = u64::MAX;
-        self.last_editor_bounds = gpui_kit::Bounds::default();
         self.preview_active = self.layout == LayoutMode::Preview;
         self.update_viewed_percent(cx);
         cx.notify();
@@ -101,11 +95,8 @@ impl ScrollMetrics {
     }
 
     fn sample(&mut self, _window: &Window, cx: &mut Context<Self>) {
-        let editor = self.editor.read(cx);
-        let editor_revision = editor.document_revision();
-        let editor_bounds = editor.input_bounds();
         let offsets = PaneScrollOffsets {
-            editor: f32::from((-editor.scroll_offset().y).max(px(0.))),
+            editor: f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
             preview: f32::from(self.preview.read(cx).scroll_offset()),
         };
         let previous = (self.preview_active, self.viewed_percent, self.fps);
@@ -116,16 +107,8 @@ impl ScrollMetrics {
             LayoutMode::Split if offsets.preview != self.offsets.preview => true,
             LayoutMode::Split => self.preview_active,
         };
-        let changed = offsets != self.offsets
-            || editor_revision != self.last_editor_revision
-            || editor_bounds != self.last_editor_bounds
-            || self.preview_active != previous.0;
         self.offsets = offsets;
-        self.last_editor_revision = editor_revision;
-        self.last_editor_bounds = editor_bounds;
-        if changed {
-            self.update_viewed_percent(cx);
-        }
+        self.update_viewed_percent(cx);
 
         #[cfg(feature = "diagnostics")]
         {
