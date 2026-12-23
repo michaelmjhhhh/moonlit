@@ -57,20 +57,14 @@ impl Search {
         let backward = self.backward != reverse;
         let steps = times.max(1);
         if steps == 1 && !backward {
-            let start = offset.min(haystack.len());
-            if let Some(found) = regex.find_at(&haystack, start) {
+            let mut first = None;
+            for found in regex.find_iter(&haystack) {
+                first.get_or_insert(found.start());
                 if found.start() > offset {
                     return Some(found.start());
                 }
-                let next_at = haystack[found.start()..]
-                    .chars()
-                    .next()
-                    .map_or(haystack.len(), |c| found.start() + c.len_utf8());
-                if let Some(after) = regex.find_at(&haystack, next_at) {
-                    return Some(after.start());
-                }
             }
-            return regex.find(&haystack).map(|m| m.start());
+            return first;
         }
         let starts: Vec<usize> = regex.find_iter(&haystack).map(|m| m.start()).collect();
         if starts.is_empty() {
@@ -190,5 +184,16 @@ mod tests {
         );
         let (text, caret) = at("a |-- \nb");
         assert_eq!(word_at(&text, caret), None);
+    }
+
+    #[test]
+    fn repeated_characters_keep_non_overlapping_matches() {
+        let hashes = search("##", false, false);
+        assert_eq!(found("|### Heading", &hashes, 1, false), "|### Heading");
+        assert_eq!(found("|### Heading", &hashes, 1, true), "|### Heading");
+        let pair = search("aa", false, false);
+        assert_eq!(found("|aaaa", &pair, 1, false), "aa|aa");
+        assert_eq!(found("|aaaa", &pair, 2, false), "|aaaa");
+        assert_eq!(found("a|aaaa", &pair, 1, false), "aa|aaa");
     }
 }

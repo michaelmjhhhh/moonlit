@@ -99,6 +99,7 @@ pub(super) struct Search {
     pending_step: Option<StepDirection>,
     collapsed: HashSet<PathBuf>,
     rows: Rc<Vec<Row>>,
+    cached_files: Option<(PathBuf, Arc<Vec<PathBuf>>)>,
     selected: Option<MatchId>,
     pending_reveal: Option<MatchId>,
     highlight: Option<(RangeDecorationCollection, Subscription)>,
@@ -132,6 +133,7 @@ impl Search {
             pending_step: None,
             collapsed: HashSet::new(),
             rows: Rc::default(),
+            cached_files: None,
             selected: None,
             pending_reveal: None,
             highlight: None,
@@ -273,6 +275,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.search.cached_files = None;
         self.set_sidebar_view(SidebarView::Search, window, cx);
         let query = self.search.query.clone();
         let selection = self
@@ -301,6 +304,7 @@ impl Workspace {
     }
 
     pub(super) fn refresh_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.cached_files = None;
         if self.search.query.read(cx).value().is_empty() {
             return;
         }
@@ -315,6 +319,7 @@ impl Workspace {
         if !self.search_shown() {
             self.search.clear_highlight(cx);
         } else if self.search.outdated {
+            self.search.cached_files = None;
             self.run_search(None, window, cx);
         }
     }
@@ -361,15 +366,13 @@ impl Workspace {
                 Some((path, tab.editor.read(cx).text().clone()))
             })
             .collect();
-        let cached_files: Option<Arc<Vec<PathBuf>>> =
-            (self.folder_task.is_none() && !self.quick_files.is_empty()).then(|| {
-                Arc::new(
-                    self.quick_files
-                        .iter()
-                        .filter_map(|entry| entry.file_path().map(Path::to_path_buf))
-                        .collect(),
-                )
-            });
+        let cached_files: Option<Arc<Vec<PathBuf>>> = self
+            .search
+            .cached_files
+            .as_ref()
+            .filter(|(cached_folder, _)| cached_folder == &folder)
+            .map(|(_, files)| files.clone());
+        let had_cached = cached_files.is_some();
         let cancelled = self.search.cancelled.clone();
         self.search.task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(delay) = delay {
@@ -377,6 +380,7 @@ impl Workspace {
                 this.update(cx, |this, _| this.search.debouncing = false)
                     .ok();
             }
+            let folder_for_cache = folder.clone();
             let (listing, unsaved) = cx
                 .background_spawn(async move {
                     let unsaved: HashMap<PathBuf, String> = unsaved_ropes
@@ -391,7 +395,15 @@ impl Workspace {
                 })
                 .await;
             let files = match listing {
-                Ok(files) => files,
+                Ok(files) => {
+                    if !had_cached {
+                        this.update(cx, |this, _| {
+                            this.search.cached_files = Some((folder_for_cache, files.clone()));
+                        })
+                        .ok();
+                    }
+                    files
+                }
                 Err(error) => {
                     this.update(cx, |this, cx| {
                         let message = sentence(&error.to_string());

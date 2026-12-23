@@ -421,37 +421,31 @@ fn search_disk_file(path: &Path, query: &Query, limit: usize) -> Vec<LineMatch> 
     READ_BUF.with(|buf| {
         let mut bytes = buf.borrow_mut();
         bytes.clear();
-        let Ok(file) = File::open(path) else {
-            return Vec::new();
-        };
-        let Ok(meta) = file.metadata() else {
-            return Vec::new();
-        };
-        let len = meta.len();
-        if len > MAX_FILE_BYTES {
-            return Vec::new();
-        }
-        let target = len as usize;
-        if bytes.capacity() < target {
-            bytes.reserve(target);
-        }
-        if file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).is_err() {
-            return Vec::new();
-        }
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Vec::new();
-        }
-        let probe = bytes.len().min(BINARY_PROBE_BYTES);
-        if memchr::memchr(0, &bytes[..probe]).is_some() {
-            return Vec::new();
-        }
-        if !query.may_match_bytes(&bytes) {
-            return Vec::new();
-        }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            return Vec::new();
-        };
-        let found = search_text(query, text, limit);
+        let found = (|| {
+            let file = File::open(path).ok()?;
+            let len = file.metadata().ok()?.len();
+            if len > MAX_FILE_BYTES {
+                return None;
+            }
+            let target = len as usize;
+            if bytes.capacity() < target {
+                bytes.reserve(target);
+            }
+            file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 > MAX_FILE_BYTES {
+                return None;
+            }
+            let probe = bytes.len().min(BINARY_PROBE_BYTES);
+            if memchr::memchr(0, &bytes[..probe]).is_some() {
+                return None;
+            }
+            if !query.may_match_bytes(&bytes) {
+                return None;
+            }
+            let text = std::str::from_utf8(&bytes).ok()?;
+            Some(search_text(query, text, limit))
+        })()
+        .unwrap_or_default();
         if bytes.capacity() > 512 * 1024 {
             bytes.clear();
             bytes.shrink_to(64 * 1024);
