@@ -37,7 +37,7 @@ Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crate
 
 **Reading**
 
-- **Live preview** in Charter, a book face, of headings, links, nested and numbered lists, task lists, block quotes, code, tables with alignment, images and footnotes.
+- **Live preview** in the system font of headings, links, nested and numbered lists, task lists, block quotes, code, tables with alignment, images and footnotes.
 - **Outline and table of contents.** The sidebar lists the document's headings and lights the section you are in; click one to go there. Write `[TOC]` for a table of contents in the preview and the exports, and link to any heading with `#anchor` or `[[Note#Heading]]`.
 - **Obsidian-style notes:** callouts (`> [!tip]`), `==highlights==`, front matter as properties, and `[[wikilinks]]` that open the linked note in Moonlit.
 - **Three layouts:** Editor, Split and Preview. In Split, the preview follows the cursor; in Editor, the text sits in a centered column of readable width.

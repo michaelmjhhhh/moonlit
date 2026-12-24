@@ -7,6 +7,8 @@ use crate::settings_file;
 const THEMES: &str = include_str!("../themes/moonlit.json");
 const LIGHT: &str = "Moonlit Light";
 const DARK: &str = "Moonlit Dark";
+#[cfg(target_os = "macos")]
+const SYSTEM_MONO_FONT: &str = ".AppleSystemUIFontMonospaced";
 
 pub(crate) fn install(cx: &mut App) {
     let registry = ThemeRegistry::global_mut(cx);
@@ -15,9 +17,15 @@ pub(crate) fn install(cx: &mut App) {
         return;
     }
     let themes = registry.themes();
-    let (Some(light), Some(dark)) = (themes.get(LIGHT).cloned(), themes.get(DARK).cloned()) else {
+    let (Some(mut light), Some(mut dark)) = (themes.get(LIGHT).cloned(), themes.get(DARK).cloned())
+    else {
         return;
     };
+    #[cfg(target_os = "macos")]
+    {
+        std::rc::Rc::make_mut(&mut light).mono_font_family = Some(SYSTEM_MONO_FONT.into());
+        std::rc::Rc::make_mut(&mut dark).mono_font_family = Some(SYSTEM_MONO_FONT.into());
+    }
     Theme::update(cx, |theme| {
         theme.light_theme = light;
         theme.dark_theme = dark;
