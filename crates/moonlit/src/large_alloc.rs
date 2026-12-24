@@ -154,10 +154,10 @@ mod tests {
     #[test]
     fn realloc_preserves_bytes_across_threshold_boundaries() {
         let small = Layout::from_size_align(1024, 16).unwrap();
-        // SAFETY: Valid layout for test allocation.
-        let ptr = unsafe { LargeAlloc.alloc(small) };
+        // SAFETY: Valid layout for test allocation; zeroed before forming a slice reference.
+        let ptr = unsafe { LargeAlloc.alloc_zeroed(small) };
         assert!(!ptr.is_null());
-        // SAFETY: `ptr` is valid for `small.size()` bytes.
+        // SAFETY: `ptr` is valid for `small.size()` initialized bytes.
         unsafe {
             std::slice::from_raw_parts_mut(ptr, small.size())
                 .iter_mut()
@@ -169,12 +169,13 @@ mod tests {
         // SAFETY: `ptr` was allocated with `small`, `large_size` is valid for align 16.
         let ptr = unsafe { LargeAlloc.realloc(ptr, small, large_size) };
         assert!(!ptr.is_null());
-        // SAFETY: First `small.size()` bytes were preserved across realloc.
-        let grown = unsafe { std::slice::from_raw_parts_mut(ptr, large_size) };
-        for (index, &byte) in grown[..small.size()].iter().enumerate() {
+        // SAFETY: First `small.size()` bytes are initialized and preserved across realloc.
+        let prefix = unsafe { std::slice::from_raw_parts(ptr, small.size()) };
+        for (index, &byte) in prefix.iter().enumerate() {
             assert_eq!(byte, (index % 251) as u8);
         }
-        grown[large_size - 1] = 0x7f;
+        // SAFETY: Offset `large_size - 1` is within the reallocated buffer.
+        unsafe { ptr.add(large_size - 1).write(0x7f) };
 
         let large = Layout::from_size_align(large_size, 16).unwrap();
         // SAFETY: Reallocating to the exact same size keeps the buffer intact.
@@ -185,18 +186,23 @@ mod tests {
         // SAFETY: `ptr` was allocated with `large`.
         let ptr = unsafe { LargeAlloc.realloc(ptr, large, bigger_size) };
         assert!(!ptr.is_null());
-        // SAFETY: First `large_size` bytes were preserved across realloc.
-        let bigger = unsafe { std::slice::from_raw_parts(ptr, bigger_size) };
-        assert_eq!(bigger[0], 0);
-        assert_eq!(bigger[small.size() - 1], ((small.size() - 1) % 251) as u8);
-        assert_eq!(bigger[large_size - 1], 0x7f);
+        // SAFETY: First `small.size()` bytes and offset `large_size - 1` were initialized and preserved.
+        unsafe {
+            let bigger_prefix = std::slice::from_raw_parts(ptr, small.size());
+            assert_eq!(bigger_prefix[0], 0);
+            assert_eq!(
+                bigger_prefix[small.size() - 1],
+                ((small.size() - 1) % 251) as u8
+            );
+            assert_eq!(ptr.add(large_size - 1).read(), 0x7f);
+        }
 
         let bigger_layout = Layout::from_size_align(bigger_size, 16).unwrap();
         let shrunk_size = 512;
         // SAFETY: `ptr` was allocated with `bigger_layout`.
         let ptr = unsafe { LargeAlloc.realloc(ptr, bigger_layout, shrunk_size) };
         assert!(!ptr.is_null());
-        // SAFETY: First `shrunk_size` bytes were preserved across shrink.
+        // SAFETY: First `shrunk_size` bytes are initialized and preserved across shrink.
         let shrunk = unsafe { std::slice::from_raw_parts(ptr, shrunk_size) };
         for (index, &byte) in shrunk.iter().enumerate() {
             assert_eq!(byte, (index % 251) as u8);
