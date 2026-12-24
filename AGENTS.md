@@ -15,6 +15,7 @@
 ## Tests
 
 - Do not NEVER EVER write any unit tests for UI changes. If you are a codex agent, you may just use computer use to test the UI. 
+- Do not NEVER EVER use real folders or files on the machine for tests. Make temp files or fake data. 
 
 ## Git
 
@@ -22,6 +23,8 @@
 - Always use conventional commit.
 - For non-trivial changes, ask the user whether we should open an issue or not.
 - Your issue/PR description should be concise and simple. keep it short, concrete, and worth reading.
+- Prefer `squash merge` for PRs. 
+- If a PR is large (like more than thousands lines), you may prefer to separate them. You have the rights to decide. 
 - If you are a Claude model, do not add a "Co-Authored-By" line to any commit message or PR description, and do not end PRs with the "Generated with Claude Code" line.
 
 ## Changlog
