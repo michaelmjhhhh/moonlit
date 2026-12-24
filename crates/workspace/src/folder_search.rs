@@ -40,6 +40,7 @@ enum Matcher {
         needle: Vec<u8>,
         first_lower: u8,
         first_upper: u8,
+        unicode_fallback: Option<Regex>,
     },
     Regex(Regex),
 }
@@ -64,11 +65,26 @@ impl Query {
         if !options.regex && !options.match_case && text.is_ascii() {
             let needle = text.as_bytes().to_vec();
             let first = needle[0];
+            let unicode_fallback = if needle
+                .iter()
+                .any(|&b| matches!(b, b'k' | b'K' | b's' | b'S'))
+            {
+                let regex = RegexBuilder::new(&regex::escape(text))
+                    .case_insensitive(true)
+                    .multi_line(true)
+                    .crlf(true)
+                    .build()
+                    .map_err(|error| regex_problem(&error))?;
+                Some(regex)
+            } else {
+                None
+            };
             return Ok(Some(Self {
                 matcher: Matcher::AsciiCaseInsensitive {
                     needle,
                     first_lower: first.to_ascii_lowercase(),
                     first_upper: first.to_ascii_uppercase(),
+                    unicode_fallback,
                 },
                 whole_word: options.whole_word,
             }));
@@ -99,12 +115,19 @@ impl Query {
                 needle,
                 first_lower,
                 first_upper,
-            } => find_ascii_ci(bytes, needle, *first_lower, *first_upper).is_some(),
+                unicode_fallback,
+            } => {
+                if unicode_fallback.is_some() && !bytes.is_ascii() {
+                    true
+                } else {
+                    find_ascii_ci(bytes, needle, *first_lower, *first_upper).is_some()
+                }
+            }
             Matcher::Regex(_) => true,
         }
     }
 
-    fn find_at(&self, text: &str, at: usize) -> Option<Range<usize>> {
+    fn find_at(&self, text: &str, at: usize, use_unicode_fallback: bool) -> Option<Range<usize>> {
         match &self.matcher {
             Matcher::Literal(finder) => {
                 let offset = finder.find(&text.as_bytes()[at..])?;
@@ -115,7 +138,11 @@ impl Query {
                 needle,
                 first_lower,
                 first_upper,
+                unicode_fallback,
             } => {
+                if use_unicode_fallback && let Some(regex) = unicode_fallback {
+                    return regex.find_at(text, at).map(|found| found.range());
+                }
                 let offset =
                     find_ascii_ci(&text.as_bytes()[at..], needle, *first_lower, *first_upper)?;
                 let start = at + offset;
@@ -126,10 +153,17 @@ impl Query {
     }
 
     fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        let use_unicode_fallback = matches!(
+            &self.matcher,
+            Matcher::AsciiCaseInsensitive {
+                unicode_fallback: Some(_),
+                ..
+            }
+        ) && !text.is_ascii();
         let mut at = 0;
         std::iter::from_fn(move || {
             while at <= text.len() {
-                let range = self.find_at(text, at)?;
+                let range = self.find_at(text, at, use_unicode_fallback)?;
                 if range.is_empty() {
                     at = next_char(text, range.end);
                 } else if self.whole_word && !is_whole_word(text, &range) {
@@ -773,5 +807,39 @@ mod tests {
             &AtomicBool::new(true),
         );
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn matches_unicode_case_folding_for_ascii_queries() {
+        let kelvin = "\u{212A}elvin";
+        assert_eq!(found(&plain("kelvin"), kelvin), [(0, 0..kelvin.len())]);
+        let long_s = "be\u{017F}t";
+        assert_eq!(found(&plain("best"), long_s), [(0, 0..long_s.len())]);
+        assert_eq!(found(&plain("s"), "\u{017F}"), [(0, 0.."\u{017F}".len())]);
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("kelvin.md"), kelvin).unwrap();
+        fs::write(root.path().join("long_s.md"), long_s).unwrap();
+        let files = crate::folder::markdown_files(root.path()).unwrap();
+
+        let kelvin_results = search_files(
+            &plain("kelvin"),
+            &files,
+            &HashMap::new(),
+            usize::MAX,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(kelvin_results.len(), 1);
+        assert_eq!(kelvin_results[0].matches.len(), 1);
+
+        let long_s_results = search_files(
+            &plain("best"),
+            &files,
+            &HashMap::new(),
+            usize::MAX,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(long_s_results.len(), 1);
+        assert_eq!(long_s_results[0].matches.len(), 1);
     }
 }

@@ -24,6 +24,7 @@ use crate::git::{CommitInfo, GitError, RefLabel};
 
 const HISTORY_LIMIT: usize = 500;
 const COMMIT_DIFF_CACHE_LIMIT: usize = 16;
+const COMMIT_DIFF_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LANES: usize = 6;
 const LANE_REMS: f32 = 0.75;
 const ROW_REMS: f32 = 2.75;
@@ -40,7 +41,8 @@ pub(super) struct History {
     selected: Option<String>,
     diff: Entity<DiffState>,
     shown: Option<String>,
-    diff_cache: Vec<(String, Vec<DiffFile>)>,
+    diff_cache: Vec<(String, Vec<DiffFile>, usize)>,
+    diff_cache_bytes: usize,
     diff_error: Option<SharedString>,
     diff_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
@@ -63,6 +65,7 @@ impl History {
             diff,
             shown: None,
             diff_cache: Vec::new(),
+            diff_cache_bytes: 0,
             diff_error: None,
             diff_task: None,
             scroll: UniformListScrollHandle::new(),
@@ -91,6 +94,7 @@ impl Workspace {
         self.history.selected = None;
         self.history.shown = None;
         self.history.diff_cache.clear();
+        self.history.diff_cache_bytes = 0;
         self.history.diff_task = None;
         self.history.diff_error = None;
     }
@@ -159,11 +163,15 @@ impl Workspace {
         if self.history.shown.as_ref() == Some(&id) {
             return;
         }
-        if let Some(pos) = self.history.diff_cache.iter().position(|(cached_id, _)| cached_id == &id)
+        if let Some(pos) = self
+            .history
+            .diff_cache
+            .iter()
+            .position(|(cached_id, _, _)| cached_id == &id)
         {
-            let (cached_id, files) = self.history.diff_cache.remove(pos);
+            let (cached_id, files, bytes) = self.history.diff_cache.remove(pos);
             let files_for_view = files.clone();
-            self.history.diff_cache.push((cached_id, files));
+            self.history.diff_cache.push((cached_id, files, bytes));
             self.history.diff_task = None;
             self.history.diff_error = None;
             self.history.shown = Some(id);
@@ -175,27 +183,42 @@ impl Workspace {
         }
         let read = cx.background_spawn(async move {
             let patch = repo.show(&id)?;
+            let patch_bytes = patch.len();
             let files = DiffFile::parse(&patch)
                 .map_err(|error| GitError::new(error.message().to_string()))?;
-            Ok::<_, GitError>((id, files))
+            Ok::<_, GitError>((id, files, patch_bytes))
         });
         self.history.diff_task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |this, cx| {
                 this.history.diff_task = None;
                 match result {
-                    Ok((id, files)) => {
-                        if let Some(pos) = this
-                            .history
-                            .diff_cache
-                            .iter()
-                            .position(|(cached_id, _)| cached_id == &id)
-                        {
-                            this.history.diff_cache.remove(pos);
-                        } else if this.history.diff_cache.len() >= COMMIT_DIFF_CACHE_LIMIT {
-                            this.history.diff_cache.remove(0);
+                    Ok((id, files, patch_bytes)) => {
+                        if patch_bytes <= COMMIT_DIFF_CACHE_MAX_BYTES {
+                            if let Some(pos) = this
+                                .history
+                                .diff_cache
+                                .iter()
+                                .position(|(cached_id, _, _)| cached_id == &id)
+                            {
+                                let (_, _, evicted_bytes) = this.history.diff_cache.remove(pos);
+                                this.history.diff_cache_bytes =
+                                    this.history.diff_cache_bytes.saturating_sub(evicted_bytes);
+                            }
+                            while !this.history.diff_cache.is_empty()
+                                && (this.history.diff_cache.len() >= COMMIT_DIFF_CACHE_LIMIT
+                                    || this.history.diff_cache_bytes + patch_bytes
+                                        > COMMIT_DIFF_CACHE_MAX_BYTES)
+                            {
+                                let (_, _, evicted_bytes) = this.history.diff_cache.remove(0);
+                                this.history.diff_cache_bytes =
+                                    this.history.diff_cache_bytes.saturating_sub(evicted_bytes);
+                            }
+                            this.history
+                                .diff_cache
+                                .push((id.clone(), files.clone(), patch_bytes));
+                            this.history.diff_cache_bytes += patch_bytes;
                         }
-                        this.history.diff_cache.push((id.clone(), files.clone()));
                         if this.history.selected.as_ref() != Some(&id) {
                             return;
                         }

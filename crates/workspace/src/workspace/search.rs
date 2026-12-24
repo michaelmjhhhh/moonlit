@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -40,6 +40,7 @@ gpui_kit::actions!(
 pub(crate) const FIELD_KEY_CONTEXT: &str = "SearchField";
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
+const FILE_LIST_TTL: Duration = Duration::from_secs(5);
 const FIRST_BATCH: usize = 32;
 const MAX_BATCH: usize = 1024;
 
@@ -99,7 +100,7 @@ pub(super) struct Search {
     pending_step: Option<StepDirection>,
     collapsed: HashSet<PathBuf>,
     rows: Rc<Vec<Row>>,
-    cached_files: Option<(PathBuf, Arc<Vec<PathBuf>>)>,
+    cached_files: Option<(PathBuf, Instant, Arc<Vec<PathBuf>>)>,
     selected: Option<MatchId>,
     pending_reveal: Option<MatchId>,
     highlight: Option<(RangeDecorationCollection, Subscription)>,
@@ -366,12 +367,15 @@ impl Workspace {
                 Some((path, tab.editor.read(cx).text().clone()))
             })
             .collect();
+        let now = Instant::now();
         let cached_files: Option<Arc<Vec<PathBuf>>> = self
             .search
             .cached_files
             .as_ref()
-            .filter(|(cached_folder, _)| cached_folder == &folder)
-            .map(|(_, files)| files.clone());
+            .filter(|(cached_folder, cached_at, _)| {
+                cached_folder == &folder && now.saturating_duration_since(*cached_at) < FILE_LIST_TTL
+            })
+            .map(|(_, _, files)| files.clone());
         let had_cached = cached_files.is_some();
         let cancelled = self.search.cancelled.clone();
         self.search.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -398,7 +402,8 @@ impl Workspace {
                 Ok(files) => {
                     if !had_cached {
                         this.update(cx, |this, _| {
-                            this.search.cached_files = Some((folder_for_cache, files.clone()));
+                            this.search.cached_files =
+                                Some((folder_for_cache, Instant::now(), files.clone()));
                         })
                         .ok();
                     }
