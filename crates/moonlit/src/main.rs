@@ -1,4 +1,8 @@
+mod large_alloc;
 mod updater;
+
+#[global_allocator]
+static ALLOCATOR: large_alloc::LargeAlloc = large_alloc::LargeAlloc;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};

@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Performance
+
+- Reduce memory usage after closing or replacing large notes and images.
+
 ## [0.34.1] - 2026-12-24
 
 ### Changed
