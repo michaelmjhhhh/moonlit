@@ -13,9 +13,18 @@ pub(crate) type FontSelect = SelectState<SearchableVec<FontItem>>;
 pub(crate) type SizeSelect = SelectState<Vec<SharedString>>;
 
 const SYSTEM_DEFAULT: &str = "System default";
+const SYSTEM_MONOSPACE: &str = "System monospace";
 const EDITOR_DEFAULT_SIZE: &str = "14";
 const PREVIEW_DEFAULT_SIZE: &str = "17";
-const PREVIEW_DEFAULT_FONT: &str = "Charter";
+const EDITOR_DEFAULT_FONT: &str = SYSTEM_MONOSPACE;
+const PREVIEW_DEFAULT_FONT: &str = SYSTEM_DEFAULT;
+const EXPORT_SYSTEM_MONO_FONT: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};
 const ZOOM_STEP_PX: f32 = 2.;
 const MIN_SIZE_PX: f32 = 10.;
 const MAX_SIZE_PX: f32 = 32.;
@@ -62,7 +71,6 @@ pub(super) struct Typography {
     preview_font: SharedString,
     editor_size: SharedString,
     preview_size: SharedString,
-    editor_default_font: SharedString,
     pickers: Option<TypographyPickers>,
 }
 
@@ -101,10 +109,9 @@ impl EventEmitter<TypographyChanged> for Typography {}
 
 impl Typography {
     pub(super) fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor_default = cx.theme().mono_font_family.clone();
         let saved = settings_file::saved(cx);
-        let font = |saved: &PaneTypography, default: SharedString| {
-            saved.font.clone().map_or(default, Into::into)
+        let font = |saved: &PaneTypography, default: &'static str| {
+            saved.font.clone().map_or(default.into(), Into::into)
         };
         let size = |saved: &PaneTypography, default: &'static str| {
             saved
@@ -112,11 +119,10 @@ impl Typography {
                 .map_or(default.into(), |size| size.to_string().into())
         };
         Self {
-            editor_font: font(&saved.editor, editor_default.clone()),
-            preview_font: font(&saved.preview, PREVIEW_DEFAULT_FONT.into()),
+            editor_font: font(&saved.editor, EDITOR_DEFAULT_FONT),
+            preview_font: font(&saved.preview, PREVIEW_DEFAULT_FONT),
             editor_size: size(&saved.editor, EDITOR_DEFAULT_SIZE),
             preview_size: size(&saved.preview, PREVIEW_DEFAULT_SIZE),
-            editor_default_font: editor_default,
             pickers: None,
         }
     }
@@ -144,21 +150,22 @@ impl Typography {
         }
         let mut names = cx.global::<InstalledFonts>().0.clone();
         names.extend([
-            self.editor_default_font.clone(),
             SYSTEM_DEFAULT.into(),
+            SYSTEM_MONOSPACE.into(),
             self.editor_font.clone(),
             self.preview_font.clone(),
         ]);
         names.sort();
         names.dedup();
         let system_family = cx.theme().font_family.clone();
+        let mono_family = cx.theme().mono_font_family.clone();
         let fonts: Vec<FontItem> = names
             .into_iter()
             .map(|name| FontItem {
-                family: if name.as_ref() == SYSTEM_DEFAULT {
-                    system_family.clone()
-                } else {
-                    name.clone()
+                family: match name.as_ref() {
+                    SYSTEM_DEFAULT => system_family.clone(),
+                    SYSTEM_MONOSPACE => mono_family.clone(),
+                    _ => name.clone(),
                 },
                 name,
             })
@@ -267,10 +274,10 @@ impl Typography {
 
     pub(crate) fn font(&self, pane: Pane, cx: &App) -> SharedString {
         let value = self.font_value(pane);
-        if value.as_ref() == SYSTEM_DEFAULT {
-            cx.theme().font_family.clone()
-        } else {
-            value.clone()
+        match value.as_ref() {
+            SYSTEM_DEFAULT => cx.theme().font_family.clone(),
+            SYSTEM_MONOSPACE => cx.theme().mono_font_family.clone(),
+            _ => value.clone(),
         }
     }
 
@@ -283,9 +290,12 @@ impl Typography {
             is_public_font_family(family).then(|| family.to_string())
         };
         export::ExportStyle {
-            text_font: (self.preview_font.as_ref() != SYSTEM_DEFAULT)
-                .then(|| named(&self.preview_font))
-                .flatten(),
+            text_font: match self.preview_font.as_ref() {
+                SYSTEM_DEFAULT => None,
+                SYSTEM_MONOSPACE => named(&cx.theme().mono_font_family)
+                    .or_else(|| Some(EXPORT_SYSTEM_MONO_FONT.into())),
+                _ => named(&self.preview_font),
+            },
             text_size_px: self.size(Pane::Preview, cx),
             code_font: named(&cx.theme().mono_font_family),
             ..export::ExportStyle::default()
@@ -332,9 +342,9 @@ impl Typography {
         }
     }
 
-    fn default_font(&self, pane: Pane) -> SharedString {
+    fn default_font(pane: Pane) -> SharedString {
         match pane {
-            Pane::Editor => self.editor_default_font.clone(),
+            Pane::Editor => EDITOR_DEFAULT_FONT.into(),
             Pane::Preview => PREVIEW_DEFAULT_FONT.into(),
         }
     }
@@ -347,7 +357,7 @@ impl Typography {
 
     fn save(&self, cx: &mut App) {
         let pane = |pane: Pane| PaneTypography {
-            font: (self.font_value(pane) != &self.default_font(pane))
+            font: (self.font_value(pane) != &Self::default_font(pane))
                 .then(|| self.font_value(pane).to_string()),
             size: self.saved_size(pane),
         };
@@ -376,7 +386,7 @@ impl Typography {
     }
 
     pub(crate) fn is_default(&self, pane: Pane, _: &App) -> bool {
-        self.font_value(pane) == &self.default_font(pane)
+        self.font_value(pane) == &Self::default_font(pane)
             && self.size_value(pane) == &Self::default_size(pane)
     }
 
@@ -429,7 +439,7 @@ impl Typography {
     }
 
     pub(crate) fn reset(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        let font = self.default_font(pane);
+        let font = Self::default_font(pane);
         let size = Self::default_size(pane);
         *self.font_value_mut(pane) = font.clone();
         *self.size_value_mut(pane) = size.clone();

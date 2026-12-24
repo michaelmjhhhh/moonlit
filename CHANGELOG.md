@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Use the system sans-serif font as the default preview font and the system monospace font (SF Mono on macOS) as the default editor and code font.
+
 ## [0.34.2] - 2026-12-24
 
 ### Fixed

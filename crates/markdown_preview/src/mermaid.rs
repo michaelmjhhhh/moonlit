@@ -887,6 +887,11 @@ fn fallback_base_size(image: &RenderImage, rasterized_scale: f32) -> Size<Pixels
 }
 
 pub(crate) fn build_mermaid_theme(font_family: &str, theme: &Theme) -> MermaidTheme {
+    let font_family = match font_family {
+        ".AppleSystemUIFontMonospaced" => "monospace",
+        other if other.starts_with('.') => "sans-serif",
+        other => other,
+    };
     MermaidTheme {
         dark_mode: theme.is_dark(),
         font_family: font_family.to_string(),
