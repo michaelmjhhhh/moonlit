@@ -18,6 +18,13 @@ const EDITOR_DEFAULT_SIZE: &str = "14";
 const PREVIEW_DEFAULT_SIZE: &str = "17";
 const EDITOR_DEFAULT_FONT: &str = SYSTEM_MONOSPACE;
 const PREVIEW_DEFAULT_FONT: &str = SYSTEM_DEFAULT;
+const EXPORT_SYSTEM_MONO_FONT: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};
 const ZOOM_STEP_PX: f32 = 2.;
 const MIN_SIZE_PX: f32 = 10.;
 const MAX_SIZE_PX: f32 = 32.;
@@ -285,7 +292,8 @@ impl Typography {
         export::ExportStyle {
             text_font: match self.preview_font.as_ref() {
                 SYSTEM_DEFAULT => None,
-                SYSTEM_MONOSPACE => named(&cx.theme().mono_font_family),
+                SYSTEM_MONOSPACE => named(&cx.theme().mono_font_family)
+                    .or_else(|| Some(EXPORT_SYSTEM_MONO_FONT.into())),
                 _ => named(&self.preview_font),
             },
             text_size_px: self.size(Pane::Preview, cx),
