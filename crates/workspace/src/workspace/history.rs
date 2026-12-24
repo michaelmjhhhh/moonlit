@@ -25,6 +25,7 @@ use crate::git::{CommitInfo, GitError, RefLabel};
 const HISTORY_LIMIT: usize = 500;
 const COMMIT_DIFF_CACHE_LIMIT: usize = 16;
 const COMMIT_DIFF_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const COMMIT_DIFF_LINE_OVERHEAD_BYTES: usize = 192;
 const MAX_LANES: usize = 6;
 const LANE_REMS: f32 = 0.75;
 const ROW_REMS: f32 = 2.75;
@@ -91,6 +92,8 @@ impl Workspace {
         self.history.graph = Rc::default();
         self.history.loaded = false;
         self.history.error = None;
+        self.history.task = None;
+        self.history.reload_queued = false;
         self.history.selected = None;
         self.history.shown = None;
         self.history.diff_cache.clear();
@@ -183,10 +186,13 @@ impl Workspace {
         }
         let read = cx.background_spawn(async move {
             let patch = repo.show(&id)?;
-            let patch_bytes = patch.len();
+            let lines = memchr::memchr_iter(b'\n', patch.as_bytes()).count();
+            let estimated_bytes = patch
+                .len()
+                .saturating_add(lines.saturating_mul(COMMIT_DIFF_LINE_OVERHEAD_BYTES));
             let files = DiffFile::parse(&patch)
                 .map_err(|error| GitError::new(error.message().to_string()))?;
-            Ok::<_, GitError>((id, files, patch_bytes))
+            Ok::<_, GitError>((id, files, estimated_bytes))
         });
         self.history.diff_task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
