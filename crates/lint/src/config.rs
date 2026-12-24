@@ -149,12 +149,11 @@ impl Custom {
     pub fn check(&self, cx: &Context<'_>, out: &mut Vec<Finding>) {
         let source = cx.source;
         let names = [&*self.name];
-        let mut report = |range: std::ops::Range<usize>, text: Option<String>| {
-            if cx.is_protected(&range)
+        let is_skipped = |range: &std::ops::Range<usize>| {
+            cx.is_protected(range)
                 || (!cx.suppressions.is_empty() && cx.suppressions.covers(range.start, &names))
-            {
-                return;
-            }
+        };
+        let mut report = |range: std::ops::Range<usize>, text: Option<String>| {
             if text.as_deref() == Some(&source[range.clone()]) {
                 return;
             }
@@ -178,9 +177,7 @@ impl Custom {
                     continue;
                 }
                 let range = found.range();
-                if cx.is_protected(&range)
-                    || (!cx.suppressions.is_empty() && cx.suppressions.covers(range.start, &names))
-                {
+                if is_skipped(&range) {
                     continue;
                 }
                 let mut text = String::new();
@@ -189,9 +186,14 @@ impl Custom {
             }
         } else {
             for found in self.regex.find_iter(source) {
-                if !found.is_empty() {
-                    report(found.range(), self.replacement.clone());
+                if found.is_empty() {
+                    continue;
                 }
+                let range = found.range();
+                if is_skipped(&range) {
+                    continue;
+                }
+                report(range, self.replacement.clone());
             }
         }
     }
