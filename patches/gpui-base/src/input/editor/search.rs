@@ -598,4 +598,39 @@ mod tests {
         assert_eq!(matcher.current_match_index(), 1);
         assert_eq!(matcher.label(), "2/2");
     }
+
+    #[test]
+    fn streaming_rope_search_finds_matches_across_chunk_boundaries() {
+        let mut text = String::new();
+        for ix in 0..400 {
+            text.push_str(&format!("line {ix:04} alpha beta gamma delta\n"));
+        }
+        let rope = Rope::from(text.as_str());
+        assert!(rope.chunks().count() > 1, "expected multi-chunk rope");
+
+        let mut chunk_boundary = 0;
+        let first_chunk_len = rope.chunks().next().unwrap().len();
+        chunk_boundary += first_chunk_len;
+        let span_start = chunk_boundary.saturating_sub(6);
+        let span_end = (chunk_boundary + 6).min(text.len());
+        let mut cross_chunk_needle = String::new();
+        for ch in text[span_start..span_end].chars() {
+            cross_chunk_needle.push(ch);
+        }
+        assert!(!cross_chunk_needle.is_empty());
+
+        let expected: Vec<Range<usize>> = text
+            .match_indices(&cross_chunk_needle)
+            .map(|(ix, s)| ix..ix + s.len())
+            .collect();
+        assert!(!expected.is_empty());
+
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&rope);
+        matcher.update_query(&cross_chunk_needle, false);
+        assert_eq!(&*matcher.matched_ranges(), expected.as_slice());
+
+        matcher.update_query(&cross_chunk_needle.to_uppercase(), true);
+        assert_eq!(&*matcher.matched_ranges(), expected.as_slice());
+    }
 }
