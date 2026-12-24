@@ -1324,7 +1324,11 @@ impl Workspace {
                         this.remember_session(cx);
                         this.update_window_title(window);
                         if same_existing_path {
-                            this.refresh_changes(cx);
+                            if let Some(folder) = this.folder.clone() {
+                                this.discover_repository(folder, cx);
+                            } else {
+                                this.refresh_changes(cx);
+                            }
                             this.refresh_search(window, cx);
                         } else {
                             this.refresh_folder(&RefreshFolder, window, cx);
