@@ -31,10 +31,15 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Render italic text slanted for Chinese and other fonts without a native italic face.
+
 ### Performance
 
 - Reduce memory usage after closing or replacing large notes and images.
 - Reduce peak memory when opening notes with large images.
+- Speed up text shaping when opening, scrolling, and reflowing long notes, especially mixed Chinese and English text.
 
 ## [0.34.1] - 2026-12-24
 
