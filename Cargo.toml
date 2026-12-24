@@ -73,12 +73,6 @@ opt-level = 3
 [profile.release.package.mermaid]
 opt-level = 3
 
-[profile.release.package.merman]
-opt-level = 3
-
-[profile.release.package.export]
-opt-level = 3
-
 [profile.release.package.gpui-base]
 opt-level = 3
 
