@@ -1307,7 +1307,7 @@ mod tests {
                 &(start..previous.len()),
                 &inserted,
                 &mut |line, width, _| {
-                    measured_wrap_boundaries(line, width, WrappingIndent::None, measure)
+                    measured_wrap_boundaries(line, width, WrappingIndent::None, None, measure)
                 },
             );
             let expected = if value.ends_with('s') {
@@ -1325,7 +1325,7 @@ mod tests {
     #[test]
     fn measured_wrap_preserves_words_graphemes_and_indentation() {
         let wrap = |text: &str, width, indent| {
-            measured_wrap_boundaries(text, px(width), indent, |s| {
+            measured_wrap_boundaries(text, px(width), indent, None, |s| {
                 px(s.graphemes(true).count() as f32)
             })
             .into_iter()
