@@ -12,6 +12,7 @@ use crate::{
 
 const TEXT_FALLBACKS: &str = "-apple-system, BlinkMacSystemFont, \"Helvetica Neue\", sans-serif";
 const CODE_FALLBACKS: &str = "ui-monospace, Menlo, monospace";
+const IMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
     let mut page = String::with_capacity(source.markdown.len() * 3 / 2 + 4096);
@@ -27,6 +28,7 @@ pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
         source,
         footnotes: markdown::FootnoteNumbers::default(),
         image_cache: HashMap::new(),
+        image_cache_bytes: 0,
     };
     pulldown_cmark::html::push_html(&mut page, events);
     page.push_str("</main>\n</body>\n</html>\n");
@@ -39,6 +41,7 @@ struct Events<'a, 'b> {
     // EXTERNAL(pulldown-cmark): Matches `[^Note]` and `[^note]:` case-insensitively but emits original spellings, breaking HTML ids unless canonicalized.
     footnotes: markdown::FootnoteNumbers,
     image_cache: HashMap<String, Option<String>>,
+    image_cache_bytes: usize,
 }
 
 impl<'a> Iterator for Events<'a, '_> {
@@ -147,6 +150,7 @@ fn contents(entries: &[TocEntry]) -> String {
 
 impl Events<'_, '_> {
     fn image_tag(&mut self, url: &str, title: &str, alt: &str) -> String {
+        let uncached;
         let data_uri = if let Some(cached) = self.image_cache.get(url) {
             cached.as_deref()
         } else {
@@ -158,10 +162,17 @@ impl Events<'_, '_> {
                 base64::engine::general_purpose::STANDARD.encode_string(&image.bytes, &mut uri);
                 uri
             });
-            self.image_cache
-                .entry(url.to_string())
-                .or_insert(encoded)
-                .as_deref()
+            let entry_bytes = encoded.as_ref().map_or(0, String::len);
+            if self.image_cache_bytes.saturating_add(entry_bytes) <= IMAGE_CACHE_MAX_BYTES {
+                self.image_cache_bytes += entry_bytes;
+                self.image_cache
+                    .entry(url.to_string())
+                    .or_insert(encoded)
+                    .as_deref()
+            } else {
+                uncached = encoded;
+                uncached.as_deref()
+            }
         };
         let extra = data_uri.map_or(url.len(), str::len) + alt.len() + title.len() + 48;
         let mut tag = String::with_capacity(extra);
