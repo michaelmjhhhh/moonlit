@@ -117,6 +117,7 @@ pub fn render_to_svg_cancellable(
         budget: Mutex::new(RenderBudget {
             remaining: MEASUREMENT_BUDGET,
             seen: HashSet::default(),
+            oversized: MeasurementTable::default(),
         }),
         error: OnceLock::new(),
         control: control.clone(),
@@ -155,6 +156,7 @@ pub fn render_to_svg_cancellable(
 struct RenderBudget {
     remaining: usize,
     seen: HashSet<u64>,
+    oversized: MeasurementTable,
 }
 
 struct LabelMeasurer {
@@ -182,12 +184,12 @@ impl FontKey {
 }
 
 #[derive(Default)]
-struct GlobalMeasurements {
+struct MeasurementTable {
     fonts: Vec<(FontKey, HashMap<Box<str>, f64>)>,
     total_entries: usize,
 }
 
-impl GlobalMeasurements {
+impl MeasurementTable {
     fn get(&self, family: &str, size_bits: u32, weight: &str, style: &str, text: &str) -> Option<f64> {
         self.fonts
             .iter()
@@ -203,8 +205,11 @@ impl GlobalMeasurements {
         style: &str,
         text: &str,
         width: f64,
+        limit: Option<usize>,
     ) {
-        if self.total_entries >= GLOBAL_MEASUREMENT_LIMIT {
+        if let Some(limit) = limit
+            && self.total_entries >= limit
+        {
             self.fonts.clear();
             self.total_entries = 0;
         }
@@ -232,9 +237,9 @@ impl GlobalMeasurements {
     }
 }
 
-fn global_measurements() -> &'static Mutex<GlobalMeasurements> {
-    static CACHE: LazyLock<Mutex<GlobalMeasurements>> =
-        LazyLock::new(|| Mutex::new(GlobalMeasurements::default()));
+fn global_measurements() -> &'static Mutex<MeasurementTable> {
+    static CACHE: LazyLock<Mutex<MeasurementTable>> =
+        LazyLock::new(|| Mutex::new(MeasurementTable::default()));
     &CACHE
 }
 
@@ -256,6 +261,31 @@ impl LabelMeasurer {
         let weight = style.font_weight.as_deref().unwrap_or("normal");
         let font_style = style.font_style.as_deref().unwrap_or("normal");
 
+        if text.len() > MAX_CACHED_TEXT_LEN {
+            {
+                let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(width) = budget
+                    .oversized
+                    .get(family, size_bits, weight, font_style, text)
+                {
+                    return width;
+                }
+                let Some(after) = budget.remaining.checked_sub(measurement_cost(text)) else {
+                    return self.fail("the diagram has too much text".to_string());
+                };
+                budget.remaining = after;
+            }
+            let width = match measure_text_width(text, family, size, weight, font_style) {
+                Ok(width) => f64::from(width),
+                Err(error) => return self.fail(error.to_string()),
+            };
+            let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+            budget
+                .oversized
+                .insert(family, size_bits, weight, font_style, text, width, None);
+            return width;
+        }
+
         {
             let mut hasher = foldhash::fast::FixedState::default().build_hasher();
             family.hash(&mut hasher);
@@ -272,7 +302,7 @@ impl LabelMeasurer {
                 budget.remaining = after;
             }
         }
-        if text.len() <= MAX_CACHED_TEXT_LEN {
+        {
             let cache = global_measurements()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
@@ -284,11 +314,19 @@ impl LabelMeasurer {
             Ok(width) => f64::from(width),
             Err(error) => return self.fail(error.to_string()),
         };
-        if text.len() <= MAX_CACHED_TEXT_LEN {
+        {
             let mut cache = global_measurements()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            cache.insert(family, size_bits, weight, font_style, text, width);
+            cache.insert(
+                family,
+                size_bits,
+                weight,
+                font_style,
+                text,
+                width,
+                Some(GLOBAL_MEASUREMENT_LIMIT),
+            );
         }
         width
     }
@@ -795,5 +833,57 @@ mod tests {
                 "mismatch for {text:?} ({family}/{weight}/{style}): fast={fast} exact={exact}"
             );
         }
+    }
+
+    #[test]
+    fn oversized_labels_are_cached_per_render_and_respect_budget() {
+        let measurer = LabelMeasurer {
+            font_family: "sans-serif".to_string(),
+            budget: Mutex::new(RenderBudget {
+                remaining: 2_000,
+                seen: HashSet::default(),
+                oversized: MeasurementTable::default(),
+            }),
+            error: OnceLock::new(),
+            control: merman::OperationControl::new(),
+        };
+        let style = TextStyle {
+            font_family: Some("sans-serif".to_string()),
+            font_size: 16.0,
+            font_weight: Some("normal".to_string()),
+            font_style: Some("normal".to_string()),
+        };
+        let label = "a".repeat(MAX_CACHED_TEXT_LEN + 64);
+        let first = measurer.width(&label, &style);
+        assert!(first > 0.0);
+        let remaining_after_first = measurer.budget.lock().unwrap().remaining;
+        assert_eq!(remaining_after_first, 2_000 - measurement_cost(&label));
+        assert_eq!(measurer.budget.lock().unwrap().oversized.total_entries, 1);
+        assert!(
+            global_measurements()
+                .lock()
+                .unwrap()
+                .get("sans-serif", 16.0_f32.to_bits(), "normal", "normal", &label)
+                .is_none()
+        );
+
+        let second = measurer.width(&label, &style);
+        assert_eq!(first, second);
+        assert_eq!(
+            measurer.budget.lock().unwrap().remaining,
+            remaining_after_first
+        );
+
+        for ix in 0..20 {
+            let distinct = format!("{ix:04}{}", "b".repeat(MAX_CACHED_TEXT_LEN + 64));
+            let _ = measurer.width(&distinct, &style);
+            if measurer.error.get().is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            measurer.error.get().map(String::as_str),
+            Some("the diagram has too much text")
+        );
     }
 }
