@@ -33,7 +33,7 @@ Groups, in this order:
 
 ### Performance
 
-- Return freed large memory buffers directly to the operating system via `mmap`/`munmap` so physical memory drops after closing or replacing large notes and images.
+- Reduce memory usage after closing or replacing large notes and images.
 
 ## [0.34.1] - 2026-12-24
 

@@ -1,19 +1,16 @@
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-mod unix {
+#[cfg(target_os = "macos")]
+mod macos {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::ffi::c_void;
 
     // EXTERNAL(macos): libmalloc retains freed multi-megabyte buffers as dirty pages; bypass it via mmap/munmap.
     pub(crate) const MMAP_THRESHOLD: usize = 1 << 20;
-    // EXTERNAL(posix): Anonymous mmap is page-aligned (4 KiB on x86_64, 16 KiB on Apple Silicon).
+    // EXTERNAL(macos): Anonymous mmap is page-aligned (4 KiB on Intel, 16 KiB on Apple Silicon).
     pub(crate) const MIN_OS_PAGE_ALIGN: usize = 4096;
 
     const PROT_READ_WRITE: i32 = 0x1 | 0x2;
     const MAP_PRIVATE: i32 = 0x2;
-    #[cfg(target_vendor = "apple")]
     const MAP_ANON: i32 = 0x1000;
-    #[cfg(target_os = "linux")]
-    const MAP_ANON: i32 = 0x20;
 
     unsafe extern "C" {
         fn mmap(
@@ -111,18 +108,18 @@ mod unix {
     }
 }
 
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-pub(crate) use unix::LargeAlloc;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::LargeAlloc;
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-pub(crate) type LargeAlloc = std::alloc::System;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use std::alloc::System as LargeAlloc;
 
-#[cfg(all(test, any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use std::alloc::{GlobalAlloc as _, Layout};
 
     use super::LargeAlloc;
-    use super::unix::{MIN_OS_PAGE_ALIGN, MMAP_THRESHOLD, uses_mmap};
+    use super::macos::{MIN_OS_PAGE_ALIGN, MMAP_THRESHOLD, uses_mmap};
 
     #[test]
     fn routes_by_size_and_alignment() {
