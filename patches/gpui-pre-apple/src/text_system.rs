@@ -70,23 +70,7 @@ struct FontKey {
 }
 
 const MAX_SIZED_FONTS: usize = 256;
-const MAX_CJK_FALLBACKS: usize = 8192;
 const OBLIQUE_SKEW: f32 = 0.2493;
-
-fn is_cjk_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{2E80}'..='\u{9FFF}'
-            | '\u{F900}'..='\u{FAFF}'
-            | '\u{FE10}'..='\u{FE1F}'
-            | '\u{FE30}'..='\u{FE4F}'
-            | '\u{FF00}'..='\u{FFEF}'
-    )
-}
-
-fn is_variation_selector(ch: char) -> bool {
-    matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
-}
 
 struct AppleTextSystemState {
     memory_source: MemSource,
@@ -97,7 +81,6 @@ struct AppleTextSystemState {
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
     sized_fonts: HashMap<(FontId, u32), CTFont>,
-    cjk_fallbacks: HashMap<(FontId, u32, char), CTFont>,
     oblique: HashSet<FontId>,
     oblique_twins: HashMap<FontId, FontId>,
 }
@@ -114,7 +97,6 @@ impl AppleTextSystem {
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
             sized_fonts: HashMap::default(),
-            cjk_fallbacks: HashMap::default(),
             oblique: HashSet::default(),
             oblique_twins: HashMap::default(),
         }))
@@ -483,7 +465,6 @@ impl AppleTextSystemState {
         }
         if self.sized_fonts.len() >= MAX_SIZED_FONTS {
             self.sized_fonts.clear();
-            self.cjk_fallbacks.clear();
         }
         let font = self.fonts[font_id.0]
             .native_font()
@@ -635,7 +616,6 @@ impl AppleTextSystemState {
 
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         let mut italic_ranges: SmallVec<[(isize, isize); 4]> = SmallVec::new();
-        let mut sized_ranges: SmallVec<[(isize, isize, FontId, u32, CTFont); 4]> = SmallVec::new();
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
         let mut max_ascent = 0.0f32;
@@ -674,56 +654,6 @@ impl AppleTextSystemState {
                 unsafe {
                     string.set_attribute(cf_range, kCTFontAttributeName, &sized);
                 }
-                let size_bits = f32::from(font_size).to_bits();
-                if length > 0
-                    && text_run.chars().any(is_cjk_char)
-                    && length == text_run.encode_utf16().count() as isize
-                {
-                    let mut at = utf16_start;
-                    let mut pending: Option<(isize, isize, CTFont)> = None;
-                    let mut chars = text_run.chars().peekable();
-                    while let Some(ch) = chars.next() {
-                        let n = ch.len_utf16() as isize;
-                        let face = if is_cjk_char(ch)
-                            && !chars.peek().copied().is_some_and(is_variation_selector)
-                        {
-                            self.cjk_fallbacks.get(&(run.font_id, size_bits, ch)).cloned()
-                        } else {
-                            None
-                        };
-                        match (&mut pending, face) {
-                            (Some((_, end, cached)), Some(face))
-                                if *end == at
-                                    && cached.as_concrete_TypeRef() == face.as_concrete_TypeRef() =>
-                            {
-                                *end += n;
-                            }
-                            (_, face) => {
-                                if let Some((start, end, cached)) = pending.take() {
-                                    unsafe {
-                                        string.set_attribute(
-                                            CFRange::init(start, end - start),
-                                            kCTFontAttributeName,
-                                            &cached,
-                                        );
-                                    }
-                                }
-                                pending = face.map(|face| (at, at + n, face));
-                            }
-                        }
-                        at += n;
-                    }
-                    if let Some((start, end, cached)) = pending {
-                        unsafe {
-                            string.set_attribute(
-                                CFRange::init(start, end - start),
-                                kCTFontAttributeName,
-                                &cached,
-                            );
-                        }
-                    }
-                }
-                sized_ranges.push((utf16_start, utf16_end, run.font_id, size_bits, sized));
                 break_ligature = !break_ligature;
             }
         }
@@ -740,20 +670,16 @@ impl AppleTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
+            let mut font_id = self.id_for_native_font(font);
             let first16 = run.string_indices().first().copied().unwrap_or(-1);
-            let fell_back = sized_ranges
-                .iter()
-                .find(|r| (r.0..r.1).contains(&first16))
-                .filter(|r| r.4.as_concrete_TypeRef() != font.as_concrete_TypeRef())
-                .map(|r| (r.2, r.3));
-            let mut font_id = self.id_for_native_font(font.clone());
-            if !self.is_italic(font_id)
-                && !self.is_emoji(font_id)
-                && italic_ranges
-                    .iter()
-                    .any(|&(start, end)| (start..end).contains(&first16))
-            {
-                font_id = self.oblique_twin(font_id);
+            if !self.is_italic(font_id) && !self.is_emoji(font_id) && !italic_ranges.is_empty() {
+                let ix = italic_ranges.partition_point(|&(_, end)| end <= first16);
+                if italic_ranges
+                    .get(ix)
+                    .is_some_and(|&(start, end)| (start..end).contains(&first16))
+                {
+                    font_id = self.oblique_twin(font_id);
+                }
             }
 
             let glyphs = match runs.last_mut() {
@@ -778,21 +704,6 @@ impl AppleTextSystemState {
                     ix_converter = StringIndexConverter::new(text);
                 }
                 ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
-                if let Some((from, size_bits)) = fell_back {
-                    let mut chars = text[ix_converter.utf8_ix..].chars();
-                    if let Some(ch) = chars.next()
-                        && is_cjk_char(ch)
-                        && !chars.next().is_some_and(is_variation_selector)
-                    {
-                        let key = (from, size_bits, ch);
-                        if !self.cjk_fallbacks.contains_key(&key) {
-                            if self.cjk_fallbacks.len() >= MAX_CJK_FALLBACKS {
-                                self.cjk_fallbacks.clear();
-                            }
-                            self.cjk_fallbacks.insert(key, font.clone());
-                        }
-                    }
-                }
                 glyphs.push(ShapedGlyph {
                     id: GlyphId(glyph_id as u32),
                     position: point(position.x as f32, position.y as f32).map(px),
@@ -1112,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cjk_fallback_cache_matches_coretext() {
+    fn test_sized_font_cache_preserves_shaping_and_context_fallbacks() {
         use gpui::FontWeight;
 
         let fonts = AppleTextSystem::new();
@@ -1142,7 +1053,37 @@ mod tests {
                 }
             }
         }
-        assert!(!fonts.0.read().cjk_fallbacks.is_empty());
+        assert!(!fonts.0.read().sized_fonts.is_empty());
+
+        let fresh = AppleTextSystem::new();
+        let fresh_charter = fresh.font_id(&font("Charter")).unwrap();
+        for sample in ["가。", "か\u{3099}", "\u{feff}中😀"] {
+            let cached = fonts.layout_line(
+                sample,
+                px(17.),
+                &[FontRun {
+                    font_id: regular,
+                    len: sample.len(),
+                }],
+            );
+            let baseline = fresh.layout_line(
+                sample,
+                px(17.),
+                &[FontRun {
+                    font_id: fresh_charter,
+                    len: sample.len(),
+                }],
+            );
+            assert_eq!(cached.width, baseline.width);
+            assert_eq!(cached.runs.len(), baseline.runs.len());
+            for (a, b) in cached.runs.iter().zip(&baseline.runs) {
+                assert_eq!(a.glyphs.len(), b.glyphs.len());
+                for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
+                    assert_eq!(ga.id, gb.id);
+                    assert_eq!(ga.position, gb.position);
+                }
+            }
+        }
     }
 
     #[test]
