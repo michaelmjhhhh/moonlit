@@ -1971,7 +1971,65 @@ mod tests {
         assert_eq!(MarkdownDocument::parse("").block_ix_for_offset(0), None);
     }
 
+    #[test]
+    fn tracks_has_mermaid_across_parse_and_incremental_edits() {
+        assert!(!MarkdownDocument::parse("# Title\n\nJust text.\n").has_mermaid());
+        assert!(MarkdownDocument::parse("```mermaid\ngraph TD\nA-->B\n```\n").has_mermaid());
+        assert!(MarkdownDocument::parse("```MERMAID\ngraph TD\nA-->B\n```\n").has_mermaid());
+        assert!(MarkdownDocument::parse("> ```mermaid\n> graph TD\n> ```\n").has_mermaid());
+        assert!(MarkdownDocument::parse("- item\n\n  ```mermaid\n  graph TD\n  ```\n").has_mermaid());
+        assert!(
+            MarkdownDocument::parse("> [!note] Diagram\n> ```mermaid\n> graph TD\n> ```\n")
+                .has_mermaid()
+        );
+        assert!(
+            MarkdownDocument::parse("Ref[^1].\n\n[^1]:\n    ```mermaid\n    graph TD\n    ```\n")
+                .has_mermaid()
+        );
+
+        let base = "# Doc\n\nIntro paragraph.\n\nMiddle paragraph.\n\nTail paragraph.\n";
+        let doc = MarkdownDocument::parse(base);
+        assert!(!doc.has_mermaid());
+
+        let with_one = base.replace(
+            "Middle paragraph.",
+            "```mermaid\ngraph TD\nA-->B\n```",
+        );
+        let doc = doc.update(base, &with_one);
+        assert!(doc.has_mermaid());
+        assert_same_document(&doc, &MarkdownDocument::parse(&with_one), "add mermaid");
+
+        let with_two = with_one.replace(
+            "Tail paragraph.",
+            "```mermaid\nsequenceDiagram\nA->>B: hi\n```",
+        );
+        let doc = doc.update(&with_one, &with_two);
+        assert!(doc.has_mermaid());
+        assert_same_document(&doc, &MarkdownDocument::parse(&with_two), "add second mermaid");
+
+        let back_to_one = with_two.replace(
+            "```mermaid\ngraph TD\nA-->B\n```",
+            "Middle paragraph.",
+        );
+        let doc = doc.update(&with_two, &back_to_one);
+        assert!(doc.has_mermaid());
+        assert_same_document(
+            &doc,
+            &MarkdownDocument::parse(&back_to_one),
+            "remove one of two mermaid blocks",
+        );
+
+        let doc = doc.update(&back_to_one, base);
+        assert!(!doc.has_mermaid());
+        assert_same_document(&doc, &MarkdownDocument::parse(base), "remove last mermaid");
+    }
+
     fn assert_same_document(actual: &MarkdownDocument, expected: &MarkdownDocument, label: &str) {
+        assert_eq!(
+            actual.has_mermaid(),
+            expected.has_mermaid(),
+            "has_mermaid mismatch for {label}"
+        );
         assert_eq!(
             actual.outline(),
             expected.outline(),
