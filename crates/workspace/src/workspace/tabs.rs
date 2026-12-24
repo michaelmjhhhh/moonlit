@@ -212,9 +212,15 @@ impl Workspace {
         if self.showing_diff() {
             self.close_diff(window, cx);
         }
+        if self.home_open && self.has_blank_only_tab(cx) {
+            self.set_settings_open(false, window, cx);
+            self.set_home_open(false, window, cx);
+            return;
+        }
         let ix = self.push_tab(window, cx);
         self.activate_tab(ix, window, cx);
         self.set_settings_open(false, window, cx);
+        self.set_home_open(false, window, cx);
     }
 
     pub(super) fn push_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
@@ -234,9 +240,16 @@ impl Workspace {
     }
 
     pub fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.tabs.len() || ix == self.active_tab || self.is_busy() {
+        if ix >= self.tabs.len() || self.is_busy() {
             return;
         }
+        if ix == self.active_tab {
+            if self.home_open {
+                self.set_home_open(false, window, cx);
+            }
+            return;
+        }
+        self.home_open = false;
         self.active_tab = ix;
         self.show_active_tab(window, cx);
     }
@@ -348,12 +361,36 @@ impl Workspace {
         self.close_tab_at(self.active_tab, window, cx);
     }
 
+    fn reset_to_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.showing_diff() {
+            self.close_diff(window, cx);
+        }
+        while self.tabs.len() > 1 {
+            let last = self.tabs.len() - 1;
+            self.remove_tab(last, window, cx);
+        }
+        self.splits.clear();
+        self.show_document(DocumentFile::default(), "", window, cx);
+        self.set_home_open(true, window, cx);
+    }
+
     pub fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() || self.is_busy() {
             return;
         }
         if self.tabs.len() == 1 {
-            self.close_window(&super::CloseWindow, window, cx);
+            if self.home_open && self.has_blank_only_tab(cx) {
+                self.close_window(&super::CloseWindow, window, cx);
+                return;
+            }
+            if !self.tabs[ix].document.is_dirty() {
+                self.reset_to_home(window, cx);
+                return;
+            }
+            self.activate_tab(ix, window, cx);
+            self.confirm_discard(window, cx, |this, window, cx| {
+                this.reset_to_home(window, cx);
+            });
             return;
         }
         if !self.tabs[ix].document.is_dirty() {
@@ -382,12 +419,13 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
-        if self.tabs.len() == 2 {
-            self.close_window(&super::CloseWindow, window, cx);
-            return;
-        }
         let ids = [split.left, split.right];
+        let to_home = self.tabs.len() == 2;
         let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if to_home {
+                this.reset_to_home(window, cx);
+                return;
+            }
             for id in ids {
                 if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
                     this.remove_tab(ix, window, cx);
@@ -457,9 +495,14 @@ impl Workspace {
             }
         }
 
-        let entries = self.tab_entries();
+        let hide_pristine_tab = self.home_open && self.has_blank_only_tab(cx);
+        let entries = if hide_pristine_tab {
+            Vec::new()
+        } else {
+            self.tab_entries()
+        };
         let count = entries.len();
-        let active_entry = (!self.showing_diff())
+        let active_entry = (!self.showing_diff() && !self.home_open)
             .then(|| {
                 entries
                     .iter()
@@ -520,6 +563,7 @@ impl Workspace {
                     "Close tab"
                 })
                 .disabled(self.is_busy())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
@@ -658,7 +702,9 @@ impl Workspace {
                         Tooltip::new(locations.clone()).build(window, cx)
                     })
                 })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
                     this.activate_entry(id, window, cx);
                 }))
                 .on_mouse_up(
@@ -702,17 +748,23 @@ impl Workspace {
                     .track_scroll(&self.tab_scroll)
                     .children(tabs),
             )
-            .child(
-                crate::chrome::icon_button(
-                    "new-tab",
-                    IconName::Plus,
-                    "New tab",
-                    &NewTab,
-                    false,
-                    cx,
+            .when(!hide_pristine_tab, |this| {
+                this.child(
+                    crate::chrome::icon_button(
+                        "new-tab",
+                        IconName::Plus,
+                        "New tab",
+                        &NewTab,
+                        false,
+                        cx,
+                    )
+                    .disabled(self.is_busy())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.new_tab(&NewTab, window, cx);
+                    })),
                 )
-                .disabled(self.is_busy())
-                .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
-            )
+            })
     }
 }

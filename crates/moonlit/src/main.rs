@@ -24,8 +24,8 @@ use workspace::{
     OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder,
     ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline,
     ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
-    ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme,
-    ToggleVimMode, Workspace, ZoomIn, ZoomOut,
+    ToggleHome, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar,
+    ToggleTheme, ToggleVimMode, Workspace, ZoomIn, ZoomOut,
 };
 
 #[derive(Default)]
@@ -145,12 +145,16 @@ fn live_workspaces(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
 fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
     let path = &action.path;
     let workspaces = live_workspaces(cx);
-    if let Some((window, _)) = workspaces
+    if let Some((window, workspace)) = workspaces
         .iter()
         .find(|(_, workspace)| workspace.read(cx).shows_folder(path))
     {
+        let workspace = workspace.clone();
         window
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.leave_home(window, cx));
+                window.activate_window();
+            })
             .ok();
         return;
     }
@@ -416,6 +420,7 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("Split", ShowSplit),
             MenuItem::action("Preview", ShowPreview),
             MenuItem::separator(),
+            MenuItem::action("Home", ToggleHome),
             MenuItem::action("Files", ShowFiles),
             MenuItem::action("Outline", ShowOutline),
             MenuItem::action("Search", ShowSearch),

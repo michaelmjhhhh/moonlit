@@ -7,13 +7,12 @@ use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::list::ListItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, Keystroke, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -451,114 +450,7 @@ impl Switcher {
     }
 }
 
-const SIDEBAR_RECENT_COUNT: usize = 5;
-
 impl Workspace {
-    pub(super) fn render_recent_folders(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let enabled = self.folder_task.is_none() && !self.is_busy();
-        let all = recent_folders::recent(cx);
-        let labels = recent_folders::label_parts(&all);
-        let theme = cx.theme();
-        let (muted, radius) = (theme.muted_foreground, theme.radius);
-        let rem = window.rem_size();
-        let more = all.len() > SIDEBAR_RECENT_COUNT;
-        let this = cx.weak_entity();
-        let row = |id: SharedString, icon: Icon, label: Label| {
-            ListItem::new(id)
-                .h_7()
-                .px_0()
-                .py_0()
-                .pl(rem * 0.5)
-                .pr(rem * 0.5)
-                .rounded(radius)
-                .text_size(crate::chrome::label_size())
-                .disabled(!enabled)
-                .accessibility_label(label.to_string())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .w_full()
-                        .min_w_0()
-                        .child(icon.small().flex_none().text_color(muted))
-                        .child(div().flex_shrink(1.).min_w_0().truncate().child(label.name))
-                        .children(label.parents.map(|parents| {
-                            div()
-                                .flex_shrink(10.)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(muted)
-                                .child(parents)
-                        })),
-                )
-        };
-        div()
-            .when(!all.is_empty(), |list| {
-                list.flex()
-                    .flex_col()
-                    .self_stretch()
-                    .text_left()
-                    .mt_6()
-                    .child(
-                        div()
-                            .pl(rem * 0.5)
-                            .pb_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Recent"),
-                    )
-                    .children(all.iter().zip(labels).take(SIDEBAR_RECENT_COUNT).map(
-                        |(folder, label)| {
-                            let path = folder.path().to_path_buf();
-                            let pinned = folder.is_pinned();
-                            row(
-                                format!("recent-folder-{}", path.display()).into(),
-                                Icon::new(IconName::Folder),
-                                label,
-                            )
-                            .suffix(move |_, _| {
-                                div().when(pinned, |this| {
-                                    this.child(Icon::new(AssetIcon::Pin).xsmall().text_color(muted))
-                                })
-                            })
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(
-                                    Box::new(OpenRecentFolder {
-                                        path: path.clone(),
-                                        new_window: false,
-                                    }),
-                                    cx,
-                                );
-                            })
-                        },
-                    ))
-                    .when(more, |list| {
-                        list.child(
-                            row(
-                                "more-recent-folders".into(),
-                                Icon::new(IconName::Ellipsis),
-                                Label {
-                                    name: "More…".into(),
-                                    parents: None,
-                                },
-                            )
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.switch_folder(&SwitchFolder, window, cx)
-                                })
-                                .ok();
-                            }),
-                        )
-                    })
-            })
-            .into_any_element()
-    }
-
     pub(super) fn switch_folder(
         &mut self,
         _: &SwitchFolder,
