@@ -322,11 +322,23 @@ impl MermaidDiagrams {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let rendered =
-                        mermaid::render_to_svg_cancellable(&source_for_task, &theme, &cancel_for_task)?;
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
+                    let rendered = mermaid::render_to_svg_cancellable(
+                        &source_for_task,
+                        &theme,
+                        &cancel_for_task,
+                    )?;
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
                     let tree = svg_renderer
                         .parse_svg(rendered.svg.as_bytes())
                         .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
                     let tree = Arc::new(tree);
                     let image = svg_renderer
                         .render_parsed(&tree, scale)
@@ -631,9 +643,14 @@ impl MermaidDiagrams {
         let parsed_for_task = parsed_svg.clone();
         let source_for_task = source_owned.clone();
 
+        let cancel = CancelHandle::new();
+        let cancel_for_task = cancel.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
                     svg_renderer
                         .render_parsed(&parsed_for_task, target_scale)
                         .map_err(|error| anyhow::anyhow!("{error}"))
@@ -662,7 +679,7 @@ impl MermaidDiagrams {
                 logical_size,
                 fallback_image: new_fallback,
                 rasterized_scale: target_scale,
-                cancel: None,
+                cancel: Some(cancel),
                 _task: task,
             },
         );

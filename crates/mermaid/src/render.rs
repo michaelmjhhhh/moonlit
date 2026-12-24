@@ -1,5 +1,5 @@
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -47,15 +47,26 @@ pub struct RenderedSvg {
 }
 
 #[derive(Clone)]
-pub struct CancelHandle(merman::OperationControl);
+pub struct CancelHandle {
+    control: merman::OperationControl,
+    cancelled: Arc<AtomicBool>,
+}
 
 impl CancelHandle {
     pub fn new() -> Self {
-        Self(merman::OperationControl::new())
+        Self {
+            control: merman::OperationControl::new(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub fn cancel(&self) {
-        self.0.cancel();
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.control.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 }
 
@@ -108,7 +119,7 @@ pub fn render_to_svg_cancellable(
     let diagram_id = format!("merman-{id}");
 
     let compiled = compiled_theme(theme)?;
-    let control = cancel.0.clone();
+    let control = cancel.control.clone();
     let renderer = merman::Renderer::new().with_presentation_engine(
         merman::MermaidEngine::new().with_site_config(compiled.config),
     );

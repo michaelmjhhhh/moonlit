@@ -38,7 +38,7 @@ Groups, in this order:
 ### Performance
 
 - Open, resize, scroll, and edit long notes faster by caching soft-wrap measurements, skipping unnecessary shaping and layout rescans, and avoiding redundant redraws in the editor and preview.
-- Render Mermaid diagrams faster with direct text shaping, cached diagram themes and label widths, and immediate cancellation of superseded renders.
+- Render Mermaid diagrams faster with direct text shaping, cached diagram themes and label widths, and cancellation of superseded renders.
 - Speed up folder search, Find, and Vim search with zero-copy buffer scanning, SIMD case-insensitive matching, cached file lists, and incremental result updates.
 - Save existing notes without re-scanning the open folder, and switch between Git diffs and commits without copying diffs on every frame or re-running `git show` for recently viewed commits.
 - Speed up word counting, lint fixing, and HTML, PDF, and Word exports while compiling hot editor, rendering, and layout crates at full optimization in release builds.
