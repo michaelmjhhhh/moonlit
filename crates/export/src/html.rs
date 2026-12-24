@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -11,17 +12,10 @@ use crate::{
 
 const TEXT_FALLBACKS: &str = "-apple-system, BlinkMacSystemFont, \"Helvetica Neue\", sans-serif";
 const CODE_FALLBACKS: &str = "ui-monospace, Menlo, monospace";
+const IMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
-    let mut body = String::with_capacity(source.markdown.len() * 3 / 2);
-    let events = Events {
-        inner: markdown::events(source.markdown).into_iter(),
-        source,
-        footnotes: markdown::FootnoteNumbers::default(),
-    };
-    pulldown_cmark::html::push_html(&mut body, events);
-
-    let mut page = String::with_capacity(body.len() + 4096);
+    let mut page = String::with_capacity(source.markdown.len() * 3 / 2 + 4096);
     page.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
     page.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     page.push_str("<meta name=\"generator\" content=\"Moonlit\">\n<title>");
@@ -29,7 +23,14 @@ pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
     page.push_str("</title>\n<style>\n");
     page.push_str(&stylesheet(style));
     page.push_str("</style>\n</head>\n<body>\n<main>\n");
-    page.push_str(&body);
+    let events = Events {
+        inner: markdown::events(source.markdown).into_iter(),
+        source,
+        footnotes: markdown::FootnoteNumbers::default(),
+        image_cache: HashMap::new(),
+        image_cache_bytes: 0,
+    };
+    pulldown_cmark::html::push_html(&mut page, events);
     page.push_str("</main>\n</body>\n</html>\n");
     page
 }
@@ -39,6 +40,8 @@ struct Events<'a, 'b> {
     source: &'b ExportSource<'b>,
     // EXTERNAL(pulldown-cmark): Matches `[^Note]` and `[^note]:` case-insensitively but emits original spellings, breaking HTML ids unless canonicalized.
     footnotes: markdown::FootnoteNumbers,
+    image_cache: HashMap<String, Option<String>>,
+    image_cache_bytes: usize,
 }
 
 impl<'a> Iterator for Events<'a, '_> {
@@ -146,14 +149,37 @@ fn contents(entries: &[TocEntry]) -> String {
 }
 
 impl Events<'_, '_> {
-    fn image_tag(&self, url: &str, title: &str, alt: &str) -> String {
-        let mut tag = String::from("<img src=\"");
-        match images::load(url, self.source.base_dir) {
-            Some(image) => {
-                tag.push_str("data:");
-                tag.push_str(image.mime);
-                tag.push_str(";base64,");
-                base64::engine::general_purpose::STANDARD.encode_string(&image.bytes, &mut tag);
+    fn image_tag(&mut self, url: &str, title: &str, alt: &str) -> String {
+        let uncached;
+        let data_uri = if let Some(cached) = self.image_cache.get(url) {
+            cached.as_deref()
+        } else {
+            let encoded = images::load(url, self.source.base_dir).map(|image| {
+                let mut uri = String::with_capacity(image.bytes.len() * 4 / 3 + 32);
+                uri.push_str("data:");
+                uri.push_str(image.mime);
+                uri.push_str(";base64,");
+                base64::engine::general_purpose::STANDARD.encode_string(&image.bytes, &mut uri);
+                uri
+            });
+            let entry_bytes = encoded.as_ref().map_or(0, String::len);
+            if self.image_cache_bytes.saturating_add(entry_bytes) <= IMAGE_CACHE_MAX_BYTES {
+                self.image_cache_bytes += entry_bytes;
+                self.image_cache
+                    .entry(url.to_string())
+                    .or_insert(encoded)
+                    .as_deref()
+            } else {
+                uncached = encoded;
+                uncached.as_deref()
+            }
+        };
+        let extra = data_uri.map_or(url.len(), str::len) + alt.len() + title.len() + 48;
+        let mut tag = String::with_capacity(extra);
+        tag.push_str("<img src=\"");
+        match data_uri {
+            Some(uri) => {
+                tag.push_str(uri);
                 tag.push('"');
             }
             None => {

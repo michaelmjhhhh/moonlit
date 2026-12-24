@@ -5,28 +5,87 @@ pub struct WordCounter {
     run_counted: bool,
 }
 
+const ASCII_SPACE: u8 = 0;
+const ASCII_PUNCT: u8 = 1;
+const ASCII_ALNUM: u8 = 2;
+
+const ASCII_CLASS: [u8; 128] = {
+    let mut table = [ASCII_PUNCT; 128];
+    let mut b = 0usize;
+    while b < 128 {
+        let byte = b as u8;
+        // EXTERNAL(rust-std): `u8::is_ascii_whitespace` omits vertical tab (0x0B), unlike `char::is_whitespace`.
+        if matches!(byte, b'\t'..=b'\r' | b' ') {
+            table[b] = ASCII_SPACE;
+        } else if byte.is_ascii_alphanumeric() {
+            table[b] = ASCII_ALNUM;
+        }
+        b += 1;
+    }
+    table
+};
+
 impl WordCounter {
     pub fn push(&mut self, text: &str) {
         let bytes = text.as_bytes();
+        let len = bytes.len();
         let mut ix = 0;
-        while ix < bytes.len() {
+        let mut words = self.words;
+        let mut in_run = self.in_run;
+        let mut run_counted = self.run_counted;
+
+        while ix < len {
             let byte = bytes[ix];
-            if byte.is_ascii() {
+            if byte < 0x80 {
+                let class = ASCII_CLASS[byte as usize];
                 ix += 1;
-                // EXTERNAL(rust-std): `u8::is_ascii_whitespace` omits vertical tab (0x0B), unlike `char::is_whitespace`.
-                if matches!(byte, b'\t'..=b'\r' | b' ') {
-                    self.in_run = false;
-                } else {
-                    self.continue_run(byte.is_ascii_alphanumeric());
+                if class == ASCII_SPACE {
+                    in_run = false;
+                } else if !in_run {
+                    in_run = true;
+                    if class == ASCII_ALNUM {
+                        words += 1;
+                        run_counted = true;
+                    } else {
+                        run_counted = false;
+                    }
+                } else if !run_counted && class == ASCII_ALNUM {
+                    words += 1;
+                    run_counted = true;
                 }
             } else {
-                let character = text[ix..].chars().next().unwrap_or_default();
-                ix += character.len_utf8();
-                self.push_char(character);
+                let start = ix;
+                for character in text[start..].chars() {
+                    if character.is_ascii() {
+                        break;
+                    }
+                    ix += character.len_utf8();
+                    if is_counted_per_character(character) {
+                        words += 1;
+                        in_run = false;
+                    } else if character.is_whitespace() || is_east_asian_punctuation(character) {
+                        in_run = false;
+                    } else if !in_run {
+                        in_run = true;
+                        if character.is_alphanumeric() {
+                            words += 1;
+                            run_counted = true;
+                        } else {
+                            run_counted = false;
+                        }
+                    } else if !run_counted && character.is_alphanumeric() {
+                        words += 1;
+                        run_counted = true;
+                    }
+                }
             }
         }
+        self.words = words;
+        self.in_run = in_run;
+        self.run_counted = run_counted;
     }
 
+    #[cfg(test)]
     fn push_char(&mut self, character: char) {
         if is_counted_per_character(character) {
             self.words += 1;
@@ -38,6 +97,7 @@ impl WordCounter {
         }
     }
 
+    #[cfg(test)]
     fn continue_run(&mut self, alphanumeric: bool) {
         if !self.in_run {
             self.in_run = true;

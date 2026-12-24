@@ -4310,8 +4310,10 @@ name = "mermaid"
 version = "0.34.0"
 dependencies = [
  "anyhow",
+ "foldhash 0.2.0",
  "merman",
  "resvg 0.46.0",
+ "rustybuzz",
  "serde",
  "serde_json",
  "ttf-parser",

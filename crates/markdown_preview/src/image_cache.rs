@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use gpui_kit::{
     App, AppContext as _, Entity, EntityId, ImageCache, ImageCacheError, ImageCacheItem,
     RenderImage, Resource, Task, WeakEntity, Window,
@@ -22,6 +23,7 @@ struct Entry {
     state: State,
     fit_task: Option<Task<()>>,
     last_used: u64,
+    bytes: usize,
 }
 
 impl Entry {
@@ -37,6 +39,8 @@ impl Entry {
 pub struct PreviewImageCache {
     this: WeakEntity<Self>,
     entries: HashMap<Resource, Entry>,
+    total_bytes: usize,
+    loading_count: usize,
     frame: u64,
 }
 
@@ -44,7 +48,9 @@ impl PreviewImageCache {
     pub fn new(cx: &mut App) -> Entity<Self> {
         let cache = cx.new(|cx| Self {
             this: cx.weak_entity(),
-            entries: HashMap::new(),
+            entries: HashMap::default(),
+            total_bytes: 0,
+            loading_count: 0,
             frame: 0,
         });
         cx.observe_release(&cache, |cache, cx| cache.clear(cx))
@@ -53,6 +59,8 @@ impl PreviewImageCache {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut App) {
+        self.total_bytes = 0;
+        self.loading_count = 0;
         let images = std::mem::take(&mut self.entries)
             .into_values()
             .filter_map(|entry| entry.image())
@@ -72,25 +80,41 @@ impl PreviewImageCache {
     }
 
     pub(crate) fn finish_frame(&mut self, window: &mut Window, cx: &mut App) {
-        let mut bytes = 0usize;
-        let mut evictable = Vec::new();
-        for (source, entry) in &self.entries {
-            let image_bytes = entry.image().map_or(0, |image| decoded_bytes(&image));
-            bytes = bytes.saturating_add(image_bytes);
-            if entry.last_used != self.frame {
-                evictable.push((entry.last_used, source.clone(), image_bytes));
+        if self.loading_count > 0 {
+            for entry in self.entries.values_mut() {
+                if let State::Loading(item) = &entry.state
+                    && let Some(result) = item.get()
+                {
+                    let new_bytes = result.as_ref().map_or(0, |image| decoded_bytes(image));
+                    if new_bytes != entry.bytes {
+                        self.total_bytes = self
+                            .total_bytes
+                            .saturating_sub(entry.bytes)
+                            .saturating_add(new_bytes);
+                        entry.bytes = new_bytes;
+                    }
+                }
             }
         }
-        if bytes <= DECODED_BYTE_BUDGET && self.entries.len() <= ENTRY_BUDGET {
+        if self.total_bytes <= DECODED_BYTE_BUDGET && self.entries.len() <= ENTRY_BUDGET {
             return;
         }
-        evictable.sort_unstable_by_key(|(last_used, _, _)| *last_used);
-        for (_, source, image_bytes) in evictable {
-            if bytes <= DECODED_BYTE_BUDGET && self.entries.len() <= ENTRY_BUDGET {
+        let mut evictable = Vec::new();
+        for (source, entry) in &self.entries {
+            if entry.last_used != self.frame {
+                evictable.push((entry.last_used, source.clone()));
+            }
+        }
+        evictable.sort_unstable_by_key(|(last_used, _)| *last_used);
+        for (_, source) in evictable {
+            if self.total_bytes <= DECODED_BYTE_BUDGET && self.entries.len() <= ENTRY_BUDGET {
                 break;
             }
             if let Some(entry) = self.entries.remove(&source) {
-                bytes = bytes.saturating_sub(image_bytes);
+                if matches!(entry.state, State::Loading(_)) {
+                    self.loading_count = self.loading_count.saturating_sub(1);
+                }
+                self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
                 if let Some(image) = entry.image() {
                     cx.drop_image(image, Some(window));
                 }
@@ -108,6 +132,12 @@ impl PreviewImageCache {
                 let Some(entry) = cache.entries.get_mut(&resource) else {
                     return;
                 };
+                let new_bytes = decoded_bytes(&fitted);
+                cache.total_bytes = cache
+                    .total_bytes
+                    .saturating_sub(entry.bytes)
+                    .saturating_add(new_bytes);
+                entry.bytes = new_bytes;
                 let previous = std::mem::replace(&mut entry.state, State::Loaded(Ok(fitted)));
                 if let State::Fitting(views) = previous {
                     let cx: &mut App = cx;
@@ -129,14 +159,19 @@ impl ImageCache for PreviewImageCache {
         cx: &mut App,
     ) -> Option<LoadResult> {
         let frame = self.frame;
-        let entry = self
-            .entries
-            .entry(resource.clone())
-            .or_insert_with(|| Entry {
+        let mut inserted_loading = false;
+        let entry = self.entries.entry(resource.clone()).or_insert_with(|| {
+            inserted_loading = true;
+            Entry {
                 state: State::Loading(ImageCacheItem::new(resource, cx)),
                 fit_task: None,
                 last_used: frame,
-            });
+                bytes: 0,
+            }
+        });
+        if inserted_loading {
+            self.loading_count += 1;
+        }
         entry.last_used = frame;
         let image = match &mut entry.state {
             State::Loaded(result) => return Some(result.clone()),
@@ -147,11 +182,21 @@ impl ImageCache for PreviewImageCache {
             State::Loading(item) => match item.use_image(window)? {
                 Ok(image) if needs_fit(&image) => image,
                 result => {
+                    self.loading_count = self.loading_count.saturating_sub(1);
+                    let new_bytes = result.as_ref().map_or(0, |image| decoded_bytes(image));
+                    self.total_bytes = self
+                        .total_bytes
+                        .saturating_sub(entry.bytes)
+                        .saturating_add(new_bytes);
+                    entry.bytes = new_bytes;
                     entry.state = State::Loaded(result.clone());
                     return Some(result);
                 }
             },
         };
+        self.loading_count = self.loading_count.saturating_sub(1);
+        self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+        entry.bytes = 0;
         entry.state = State::Fitting(HashSet::from([window.current_view()]));
         let task = self.fit(resource.clone(), image, cx);
         if let Some(entry) = self.entries.get_mut(resource) {

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -40,6 +40,7 @@ gpui_kit::actions!(
 pub(crate) const FIELD_KEY_CONTEXT: &str = "SearchField";
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
+const FILE_LIST_TTL: Duration = Duration::from_secs(5);
 const FIRST_BATCH: usize = 32;
 const MAX_BATCH: usize = 1024;
 
@@ -99,6 +100,7 @@ pub(super) struct Search {
     pending_step: Option<StepDirection>,
     collapsed: HashSet<PathBuf>,
     rows: Rc<Vec<Row>>,
+    cached_files: Option<(PathBuf, Instant, Arc<Vec<PathBuf>>)>,
     selected: Option<MatchId>,
     pending_reveal: Option<MatchId>,
     highlight: Option<(RangeDecorationCollection, Subscription)>,
@@ -132,6 +134,7 @@ impl Search {
             pending_step: None,
             collapsed: HashSet::new(),
             rows: Rc::default(),
+            cached_files: None,
             selected: None,
             pending_reveal: None,
             highlight: None,
@@ -161,7 +164,9 @@ impl Search {
             results.clear();
             self.match_count = 0;
             self.truncated = false;
+            Rc::make_mut(&mut self.rows).clear();
         }
+        let first_new_file = results.len();
         for mut file in batch {
             let room = MAX_MATCHES - self.match_count;
             if file.matches.len() > room {
@@ -174,7 +179,18 @@ impl Search {
             self.match_count += file.matches.len();
             results.push(file);
         }
-        self.rebuild_rows();
+        let rows = Rc::make_mut(&mut self.rows);
+        for (offset, file) in self.results[first_new_file..].iter().enumerate() {
+            let file_ix = first_new_file + offset;
+            let expanded = !self.collapsed.contains(&file.path);
+            rows.push(Row::File { file_ix, expanded });
+            if expanded {
+                rows.extend(
+                    (0..file.matches.len())
+                        .map(|match_ix| Row::Match(MatchIndex { file_ix, match_ix })),
+                );
+            }
+        }
     }
 
     fn rebuild_rows(&mut self) {
@@ -260,6 +276,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.search.cached_files = None;
         self.set_sidebar_view(SidebarView::Search, window, cx);
         let query = self.search.query.clone();
         let selection = self
@@ -288,6 +305,7 @@ impl Workspace {
     }
 
     pub(super) fn refresh_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.cached_files = None;
         if self.search.query.read(cx).value().is_empty() {
             return;
         }
@@ -302,6 +320,7 @@ impl Workspace {
         if !self.search_shown() {
             self.search.clear_highlight(cx);
         } else if self.search.outdated {
+            self.search.cached_files = None;
             self.run_search(None, window, cx);
         }
     }
@@ -348,6 +367,16 @@ impl Workspace {
                 Some((path, tab.editor.read(cx).text().clone()))
             })
             .collect();
+        let now = Instant::now();
+        let cached_files: Option<Arc<Vec<PathBuf>>> = self
+            .search
+            .cached_files
+            .as_ref()
+            .filter(|(cached_folder, cached_at, _)| {
+                cached_folder == &folder && now.saturating_duration_since(*cached_at) < FILE_LIST_TTL
+            })
+            .map(|(_, _, files)| files.clone());
+        let had_cached = cached_files.is_some();
         let cancelled = self.search.cancelled.clone();
         self.search.task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(delay) = delay {
@@ -355,17 +384,31 @@ impl Workspace {
                 this.update(cx, |this, _| this.search.debouncing = false)
                     .ok();
             }
+            let folder_for_cache = folder.clone();
             let (listing, unsaved) = cx
                 .background_spawn(async move {
                     let unsaved: HashMap<PathBuf, String> = unsaved_ropes
                         .into_iter()
                         .map(|(path, rope)| (path, rope.to_string()))
                         .collect();
-                    (markdown_files(&folder), Arc::new(unsaved))
+                    let listing = match cached_files {
+                        Some(files) => Ok(files),
+                        None => markdown_files(&folder).map(Arc::new),
+                    };
+                    (listing, Arc::new(unsaved))
                 })
                 .await;
             let files = match listing {
-                Ok(files) => Arc::new(files),
+                Ok(files) => {
+                    if !had_cached {
+                        this.update(cx, |this, _| {
+                            this.search.cached_files =
+                                Some((folder_for_cache, Instant::now(), files.clone()));
+                        })
+                        .ok();
+                    }
+                    files
+                }
                 Err(error) => {
                     this.update(cx, |this, cx| {
                         let message = sentence(&error.to_string());

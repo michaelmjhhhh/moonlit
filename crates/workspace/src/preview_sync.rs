@@ -11,6 +11,7 @@ pub(crate) struct LayoutKey {
     scroll: Point<Pixels>,
     viewport: Bounds<Pixels>,
     text: Option<Bounds<Pixels>>,
+    revision: u64,
     len: usize,
     lines: usize,
 }
@@ -21,6 +22,7 @@ impl LayoutKey {
             scroll: editor.scroll_offset(),
             viewport: editor.input_bounds(),
             text: editor.text_bounds(),
+            revision: editor.document_revision(),
             len: editor.text().len(),
             lines: editor.text().lines_len(),
         }

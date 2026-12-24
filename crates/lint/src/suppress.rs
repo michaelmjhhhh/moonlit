@@ -27,6 +27,7 @@ struct OpenDisable {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Suppressions {
     spans: Vec<(Range<usize>, Rules)>,
+    prefix_max_end: Vec<usize>,
 }
 
 impl Suppressions {
@@ -74,13 +75,31 @@ impl Suppressions {
         for entry in open {
             spans.push((entry.start..source.len() + 1, entry.rules));
         }
-        Self { spans }
+        spans.sort_by_key(|(span, _)| span.start);
+        let mut prefix_max_end = Vec::with_capacity(spans.len());
+        let mut max_end = 0usize;
+        for (span, _) in &spans {
+            max_end = max_end.max(span.end);
+            prefix_max_end.push(max_end);
+        }
+        Self {
+            spans,
+            prefix_max_end,
+        }
     }
 
     pub fn covers(&self, offset: usize, names: &[&str]) -> bool {
-        self.spans
-            .iter()
-            .any(|(span, rules)| span.contains(&offset) && rules.covers(names))
+        let limit = self.spans.partition_point(|(span, _)| span.start <= offset);
+        for ix in (0..limit).rev() {
+            if self.prefix_max_end[ix] <= offset {
+                break;
+            }
+            let (span, rules) = &self.spans[ix];
+            if span.end > offset && rules.covers(names) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn is_empty(&self) -> bool {

@@ -42,8 +42,7 @@ const TOC_INDENT_REMS: f32 = 1.25;
 
 pub(crate) struct BlockLayout {
     pub(crate) font_family: SharedString,
-    pub(crate) inline_code_family: SharedString,
-    pub(crate) note_reference_family: SharedString,
+    pub(crate) palette: Palette,
     pub(crate) font_scale: f32,
     pub(crate) readable_line_length: bool,
     pub(crate) side_padding: Pixels,
@@ -63,8 +62,7 @@ pub(crate) fn render_block(
 ) -> AnyElement {
     let BlockLayout {
         font_family,
-        inline_code_family,
-        note_reference_family,
+        palette,
         font_scale,
         readable_line_length,
         side_padding,
@@ -80,14 +78,12 @@ pub(crate) fn render_block(
         code_highlights,
         mermaid_ref,
         preview,
-        cx,
+        palette,
     );
     renderer.block_start = block.source_range().start;
     renderer.block_id = block.id().as_u64();
     renderer.mermaid_index = mermaid_ref.row_start_index(row_id);
     renderer.font_scale = font_scale;
-    renderer.palette.inline_code_font_family = inline_code_family.clone();
-    renderer.palette.note_reference_font_family = note_reference_family.clone();
     let (content, continues_list) = match (block.kind(), list_items) {
         (BlockKind::List(list), Some(items)) => {
             let continues = items.end < list.items().len();
@@ -131,7 +127,7 @@ pub(crate) fn render_block(
         .into_any_element()
 }
 
-struct Palette {
+pub(crate) struct Palette {
     background: Hsla,
     foreground: Hsla,
     muted: Hsla,
@@ -158,13 +154,57 @@ struct Palette {
     task_done_bg: Hsla,
 }
 
+impl Palette {
+    pub(crate) fn from_theme(
+        cx: &App,
+        inline_code_font_family: SharedString,
+        note_reference_font_family: SharedString,
+    ) -> Self {
+        let theme = cx.theme();
+        let highlight_opacity = if theme.is_dark() { 0.3 } else { 0.18 };
+        Self {
+            background: theme.background,
+            foreground: theme.foreground,
+            muted: theme.muted,
+            muted_foreground: theme.muted_foreground,
+            border: theme.border,
+            link: theme.link,
+            primary: theme.primary,
+            highlight: theme.primary.opacity(highlight_opacity),
+            highlight_opacity,
+            code_chip: theme
+                .foreground
+                .opacity(if theme.is_dark() { 0.1 } else { 0.07 }),
+            info: theme.info,
+            success: theme.success,
+            warning: theme.warning,
+            danger: theme.danger,
+            table_head: theme.foreground.opacity(0.045),
+            code_background: theme.foreground.opacity(0.04),
+            quote_border: theme.foreground.opacity(0.24),
+            radius: theme.radius,
+            radius_lg: theme.radius_lg,
+            ui_font_family: theme.font_family.clone(),
+            mono_font_family: theme.mono_font_family.clone(),
+            inline_code_font_family,
+            note_reference_font_family,
+            task_done_bg: theme.muted_foreground.opacity(if theme.is_dark() {
+                0.2
+            } else {
+                0.16
+            }),
+        }
+    }
+}
+
 struct BlockRenderer<'a> {
     base_dir: Option<&'a Arc<Path>>,
     image_cache: &'a Entity<PreviewImageCache>,
     code_highlights: &'a CodeHighlights,
     mermaid: &'a MermaidDiagrams,
     preview: &'a WeakEntity<MarkdownPreview>,
-    palette: Palette,
+    palette: &'a Palette,
+    highlight: Hsla,
     next_id: usize,
     block_start: usize,
     block_id: u64,
@@ -180,48 +220,16 @@ impl<'a> BlockRenderer<'a> {
         code_highlights: &'a CodeHighlights,
         mermaid: &'a MermaidDiagrams,
         preview: &'a WeakEntity<MarkdownPreview>,
-        cx: &App,
+        palette: &'a Palette,
     ) -> Self {
-        let theme = cx.theme();
-        let highlight_opacity = if theme.is_dark() { 0.3 } else { 0.18 };
         Self {
             base_dir,
             image_cache,
             code_highlights,
             mermaid,
             preview,
-            palette: Palette {
-                background: theme.background,
-                foreground: theme.foreground,
-                muted: theme.muted,
-                muted_foreground: theme.muted_foreground,
-                border: theme.border,
-                link: theme.link,
-                primary: theme.primary,
-                highlight: theme.primary.opacity(highlight_opacity),
-                highlight_opacity,
-                code_chip: theme
-                    .foreground
-                    .opacity(if theme.is_dark() { 0.1 } else { 0.07 }),
-                info: theme.info,
-                success: theme.success,
-                warning: theme.warning,
-                danger: theme.danger,
-                table_head: theme.foreground.opacity(0.045),
-                code_background: theme.foreground.opacity(0.04),
-                quote_border: theme.foreground.opacity(0.24),
-                radius: theme.radius,
-                radius_lg: theme.radius_lg,
-                ui_font_family: theme.font_family.clone(),
-                mono_font_family: theme.mono_font_family.clone(),
-                inline_code_font_family: theme.mono_font_family.clone(),
-                note_reference_font_family: theme.font_family.clone(),
-                task_done_bg: theme.muted_foreground.opacity(if theme.is_dark() {
-                    0.2
-                } else {
-                    0.16
-                }),
-            },
+            palette,
+            highlight: palette.highlight,
             next_id: 0,
             block_start: 0,
             block_id: 0,
@@ -355,7 +363,7 @@ impl<'a> BlockRenderer<'a> {
         let styled = StyledText::new(SharedString::from(text.text().clone()))
             .with_highlights(highlights)
             .with_font_family_overrides(family_overrides);
-        let backgrounds = run_backgrounds(text, palette);
+        let backgrounds = run_backgrounds(text, self.highlight, palette.code_chip);
         let layout = styled.layout().clone();
         let radius = palette.radius * 0.75;
 
@@ -728,9 +736,9 @@ impl<'a> BlockRenderer<'a> {
     }
 
     fn render_callout(&mut self, callout: &Callout) -> AnyElement {
-        let (color, icon) = callout_look(callout.tone(), &self.palette);
+        let (color, icon) = callout_look(callout.tone(), self.palette);
         let highlight = std::mem::replace(
-            &mut self.palette.highlight,
+            &mut self.highlight,
             color.opacity(self.palette.highlight_opacity + 0.1),
         );
         let title = match callout.title() {
@@ -739,8 +747,8 @@ impl<'a> BlockRenderer<'a> {
         };
         let children =
             (!callout.children().is_empty()).then(|| self.render_children(callout.children()));
-        self.palette.highlight = highlight;
-        let palette = &self.palette;
+        self.highlight = highlight;
+        let palette = self.palette;
         div()
             .flex()
             .flex_col()
@@ -1203,13 +1211,13 @@ pub(crate) fn inline_code_family(
     best_family
 }
 
-fn run_backgrounds(text: &InlineText, palette: &Palette) -> Vec<(Range<usize>, Hsla)> {
+fn run_backgrounds(text: &InlineText, highlight: Hsla, code_chip: Hsla) -> Vec<(Range<usize>, Hsla)> {
     let mut backgrounds: Vec<(Range<usize>, Hsla)> = Vec::new();
     for run in text.runs() {
         let tint = if run.style().contains(InlineStyle::HIGHLIGHT) {
-            palette.highlight
+            highlight
         } else if run.style().contains(InlineStyle::CODE) {
-            palette.code_chip
+            code_chip
         } else {
             continue;
         };

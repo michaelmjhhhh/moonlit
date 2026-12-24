@@ -41,23 +41,29 @@ pub(crate) fn load(url: &str, base_dir: Option<&Path>) -> Option<LocalImage> {
 }
 
 impl LocalImage {
-    pub(crate) fn to_png(&self) -> Option<Vec<u8>> {
+    pub(crate) fn into_png(self) -> Option<(Vec<u8>, u32, u32)> {
+        let (width_px, height_px) = (self.width_px, self.height_px);
         if self.mime == "image/png" {
-            return Some(self.bytes.clone());
+            return Some((self.bytes, width_px, height_px));
         }
         let image = image::load_from_memory(&self.bytes).ok()?;
         let mut png = std::io::Cursor::new(Vec::new());
         image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-        Some(png.into_inner())
+        Some((png.into_inner(), width_px, height_px))
     }
 
+    #[cfg(test)]
     pub(crate) fn fitted(&self, max_width: f32) -> (f32, f32) {
-        let (width, height) = (self.width_px as f32, self.height_px as f32);
-        if width <= max_width {
-            (width, height)
-        } else {
-            (max_width, height * max_width / width)
-        }
+        fitted_dimensions(self.width_px, self.height_px, max_width)
+    }
+}
+
+pub(crate) fn fitted_dimensions(width_px: u32, height_px: u32, max_width: f32) -> (f32, f32) {
+    let (width, height) = (width_px as f32, height_px as f32);
+    if width <= max_width {
+        (width, height)
+    } else {
+        (max_width, height * max_width / width)
     }
 }
 

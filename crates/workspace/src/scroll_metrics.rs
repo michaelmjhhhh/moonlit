@@ -167,23 +167,25 @@ fn editor_viewed_fraction(editor: &EditorState) -> f32 {
     if text.len() == 0 {
         return 1.;
     }
-    let Some(visible) = editor.visible_row_range() else {
+    let Some(text_bounds) = editor.text_bounds() else {
         return 0.;
     };
-    let viewport_bottom = editor.input_bounds().bottom() - editor.scroll_offset().y;
-    for row in visible.rev() {
-        let range = text.line_start_offset(row)..text.line_end_offset(row);
-        let Some(bounds) = editor.range_to_bounds(&range) else {
-            continue;
-        };
-        if bounds.top() >= viewport_bottom || bounds.size.height <= px(0.) {
-            continue;
+    let viewport_bottom = editor.input_bounds().bottom() - text_bounds.top();
+    let mut last_visible = None;
+    for (row, top, bottom) in editor.laid_out_row_bounds() {
+        let height = bottom - top;
+        if top < viewport_bottom && height > px(0.) {
+            last_visible = Some((row, top, height));
         }
-        let fraction = ((viewport_bottom - bounds.top()) / bounds.size.height).clamp(0., 1.);
-        let viewed = range.start as f32 + range.len() as f32 * fraction;
-        return (viewed / text.len() as f32).clamp(0., 1.);
     }
-    0.
+    let Some((row, top, height)) = last_visible else {
+        return 0.;
+    };
+    let start = text.line_start_offset(row);
+    let end = text.line_end_offset(row);
+    let fraction = ((viewport_bottom - top) / height).clamp(0., 1.);
+    let viewed = start as f32 + (end - start) as f32 * fraction;
+    (viewed / text.len() as f32).clamp(0., 1.)
 }
 
 // EXTERNAL(gpui): Window::frame_duration_snapshot reports presented frames without enabling trace collection.

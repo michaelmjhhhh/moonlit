@@ -67,6 +67,30 @@ opt-level = 3
 [profile.release.package.lint]
 opt-level = 3
 
+[profile.release.package.workspace]
+opt-level = 3
+
+[profile.release.package.mermaid]
+opt-level = 3
+
+[profile.release.package.gpui-base]
+opt-level = 3
+
+[profile.release.package.gpui-pre]
+opt-level = 3
+
+[profile.release.package.gpui-pre-apple]
+opt-level = 3
+
+[profile.release.package.gpui-pre-macos]
+opt-level = 3
+
+[profile.release.package.gpui-pre-sum-tree]
+opt-level = 3
+
+[profile.release.package.ropey]
+opt-level = 3
+
 [profile.release.package.pulldown-cmark]
 opt-level = 3
 
@@ -74,6 +98,30 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.resvg]
+opt-level = 3
+
+[profile.release.package.usvg]
+opt-level = 3
+
+[profile.release.package.rustybuzz]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.foldhash]
+opt-level = 3
+
+[profile.release.package.aho-corasick]
+opt-level = 3
+
+[profile.release.package.regex-automata]
 opt-level = 3
 
 # EXTERNAL(block): 0.1.6 declares a static of an empty enum (rust#74840); patches/block fixes the type.

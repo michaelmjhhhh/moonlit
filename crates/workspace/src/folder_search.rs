@@ -36,6 +36,13 @@ pub(crate) struct SearchOptions {
 #[derive(Clone, Debug)]
 enum Matcher {
     Literal(Finder<'static>),
+    AsciiCaseInsensitive {
+        needle: Vec<u8>,
+        lps: Vec<usize>,
+        first_lower: u8,
+        first_upper: u8,
+        unicode_fallback: Option<Regex>,
+    },
     Regex(Regex),
 }
 
@@ -53,6 +60,35 @@ impl Query {
         if !options.regex && options.match_case {
             return Ok(Some(Self {
                 matcher: Matcher::Literal(Finder::new(text.as_bytes()).into_owned()),
+                whole_word: options.whole_word,
+            }));
+        }
+        if !options.regex && !options.match_case && text.is_ascii() {
+            let needle = text.as_bytes().to_vec();
+            let lps = compute_ascii_ci_lps(&needle);
+            let first = needle[0];
+            let unicode_fallback = if needle
+                .iter()
+                .any(|&b| matches!(b, b'k' | b'K' | b's' | b'S'))
+            {
+                let regex = RegexBuilder::new(&regex::escape(text))
+                    .case_insensitive(true)
+                    .multi_line(true)
+                    .crlf(true)
+                    .build()
+                    .map_err(|error| regex_problem(&error))?;
+                Some(regex)
+            } else {
+                None
+            };
+            return Ok(Some(Self {
+                matcher: Matcher::AsciiCaseInsensitive {
+                    needle,
+                    lps,
+                    first_lower: first.to_ascii_lowercase(),
+                    first_upper: first.to_ascii_uppercase(),
+                    unicode_fallback,
+                },
                 whole_word: options.whole_word,
             }));
         }
@@ -75,22 +111,69 @@ impl Query {
             .map_err(|error| regex_problem(&error))
     }
 
-    fn find_at(&self, text: &str, at: usize) -> Option<Range<usize>> {
+    fn may_match_bytes(&self, bytes: &[u8]) -> bool {
+        match &self.matcher {
+            Matcher::Literal(finder) => finder.find(bytes).is_some(),
+            Matcher::AsciiCaseInsensitive {
+                needle,
+                lps,
+                first_lower,
+                first_upper,
+                unicode_fallback,
+            } => {
+                if unicode_fallback.is_some() && !bytes.is_ascii() {
+                    true
+                } else {
+                    find_ascii_ci(bytes, needle, lps, *first_lower, *first_upper).is_some()
+                }
+            }
+            Matcher::Regex(_) => true,
+        }
+    }
+
+    fn find_at(&self, text: &str, at: usize, use_unicode_fallback: bool) -> Option<Range<usize>> {
         match &self.matcher {
             Matcher::Literal(finder) => {
                 let offset = finder.find(&text.as_bytes()[at..])?;
                 let start = at + offset;
                 Some(start..start + finder.needle().len())
             }
+            Matcher::AsciiCaseInsensitive {
+                needle,
+                lps,
+                first_lower,
+                first_upper,
+                unicode_fallback,
+            } => {
+                if use_unicode_fallback && let Some(regex) = unicode_fallback {
+                    return regex.find_at(text, at).map(|found| found.range());
+                }
+                let offset = find_ascii_ci(
+                    &text.as_bytes()[at..],
+                    needle,
+                    lps,
+                    *first_lower,
+                    *first_upper,
+                )?;
+                let start = at + offset;
+                Some(start..start + needle.len())
+            }
             Matcher::Regex(regex) => regex.find_at(text, at).map(|found| found.range()),
         }
     }
 
     fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        let use_unicode_fallback = matches!(
+            &self.matcher,
+            Matcher::AsciiCaseInsensitive {
+                unicode_fallback: Some(_),
+                ..
+            }
+        ) && !text.is_ascii();
         let mut at = 0;
         std::iter::from_fn(move || {
             while at <= text.len() {
-                let range = self.find_at(text, at)?;
+                let range = self.find_at(text, at, use_unicode_fallback)?;
                 if range.is_empty() {
                     at = next_char(text, range.end);
                 } else if self.whole_word && !is_whole_word(text, &range) {
@@ -103,6 +186,76 @@ impl Query {
             None
         })
     }
+}
+
+fn compute_ascii_ci_lps(needle: &[u8]) -> Vec<usize> {
+    let mut lps = vec![0; needle.len()];
+    let mut len = 0;
+    let mut i = 1;
+    while i < needle.len() {
+        if needle[i].eq_ignore_ascii_case(&needle[len]) {
+            len += 1;
+            lps[i] = len;
+            i += 1;
+        } else if len != 0 {
+            len = lps[len - 1];
+        } else {
+            lps[i] = 0;
+            i += 1;
+        }
+    }
+    lps
+}
+
+fn find_ascii_ci(
+    haystack: &[u8],
+    needle: &[u8],
+    lps: &[usize],
+    first_lower: u8,
+    first_upper: u8,
+) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    if haystack.len() < nlen {
+        return None;
+    }
+    if nlen == 1 {
+        return if first_lower == first_upper {
+            memchr::memchr(first_lower, haystack)
+        } else {
+            memchr::memchr2(first_lower, first_upper, haystack)
+        };
+    }
+    let last_start = haystack.len() - nlen;
+    let mut i = 0;
+    let mut j = 0;
+    while i < haystack.len() {
+        if j == 0 {
+            if i > last_start {
+                return None;
+            }
+            let found = if first_lower == first_upper {
+                memchr::memchr(first_lower, &haystack[i..=last_start])
+            } else {
+                memchr::memchr2(first_lower, first_upper, &haystack[i..=last_start])
+            }?;
+            i += found + 1;
+            j = 1;
+            continue;
+        }
+        if haystack[i].eq_ignore_ascii_case(&needle[j]) {
+            j += 1;
+            i += 1;
+            if j == nlen {
+                return Some(i - nlen);
+            }
+        } else {
+            j = lps[j - 1];
+        }
+    }
+    None
 }
 
 fn next_char(text: &str, ix: usize) -> usize {
@@ -280,8 +433,7 @@ pub(crate) fn search_files(
             let per_file = found.room().saturating_add(1);
             let matches = match unsaved.get(path) {
                 Some(text) => search_text(query, text, per_file),
-                None => read_text(path)
-                    .map_or_else(Vec::new, |text| search_text(query, &text, per_file)),
+                None => search_disk_file(path, query, per_file),
             };
             found.record(ix, matches.len());
             (!matches.is_empty()).then(|| FileMatches {
@@ -346,18 +498,44 @@ impl FoundSoFar {
     }
 }
 
-fn read_text(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    if len > MAX_FILE_BYTES {
-        return None;
+fn search_disk_file(path: &Path, query: &Query, limit: usize) -> Vec<LineMatch> {
+    thread_local! {
+        static READ_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let mut bytes = Vec::with_capacity(len as usize);
-    file.read_to_end(&mut bytes).ok()?;
-    if memchr::memchr(0, &bytes[..bytes.len().min(BINARY_PROBE_BYTES)]).is_some() {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
+    READ_BUF.with(|buf| {
+        let mut bytes = buf.borrow_mut();
+        bytes.clear();
+        let found = (|| {
+            let file = File::open(path).ok()?;
+            let len = file.metadata().ok()?.len();
+            if len > MAX_FILE_BYTES {
+                return None;
+            }
+            let target = len as usize;
+            if bytes.capacity() < target {
+                bytes.reserve(target);
+            }
+            file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 > MAX_FILE_BYTES {
+                return None;
+            }
+            let probe = bytes.len().min(BINARY_PROBE_BYTES);
+            if memchr::memchr(0, &bytes[..probe]).is_some() {
+                return None;
+            }
+            if !query.may_match_bytes(&bytes) {
+                return None;
+            }
+            let text = std::str::from_utf8(&bytes).ok()?;
+            Some(search_text(query, text, limit))
+        })()
+        .unwrap_or_default();
+        if bytes.capacity() > 512 * 1024 {
+            bytes.clear();
+            bytes.shrink_to(64 * 1024);
+        }
+        found
+    })
 }
 
 #[cfg(test)]
@@ -679,5 +857,56 @@ mod tests {
             &AtomicBool::new(true),
         );
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn matches_unicode_case_folding_for_ascii_queries() {
+        let kelvin = "\u{212A}elvin";
+        assert_eq!(found(&plain("kelvin"), kelvin), [(0, 0..kelvin.len())]);
+        let long_s = "be\u{017F}t";
+        assert_eq!(found(&plain("best"), long_s), [(0, 0..long_s.len())]);
+        assert_eq!(found(&plain("s"), "\u{017F}"), [(0, 0.."\u{017F}".len())]);
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("kelvin.md"), kelvin).unwrap();
+        fs::write(root.path().join("long_s.md"), long_s).unwrap();
+        let files = crate::folder::markdown_files(root.path()).unwrap();
+
+        let kelvin_results = search_files(
+            &plain("kelvin"),
+            &files,
+            &HashMap::new(),
+            usize::MAX,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(kelvin_results.len(), 1);
+        assert_eq!(kelvin_results[0].matches.len(), 1);
+
+        let long_s_results = search_files(
+            &plain("best"),
+            &files,
+            &HashMap::new(),
+            usize::MAX,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(long_s_results.len(), 1);
+        assert_eq!(long_s_results[0].matches.len(), 1);
+    }
+
+    #[test]
+    fn ascii_case_insensitive_search_handles_overlapping_and_repetitive_inputs() {
+        assert_eq!(found(&plain("abac"), "AbAbAc"), [(0, 2..6)]);
+        assert_eq!(found(&plain("aab"), "aaAb"), [(0, 1..4)]);
+        assert_eq!(found(&plain("a"), "bAbA"), [(0, 1..2), (0, 3..4)]);
+
+        let repetitive = "a".repeat(100_000);
+        let mismatch = format!("{}b", "a".repeat(4_095));
+        assert!(found(&plain(&mismatch), &repetitive).is_empty());
+
+        let with_tail = format!("{repetitive}B");
+        assert_eq!(
+            found(&plain(&mismatch), &with_tail),
+            [(0, (100_000 - 4_095)..100_001)]
+        );
     }
 }

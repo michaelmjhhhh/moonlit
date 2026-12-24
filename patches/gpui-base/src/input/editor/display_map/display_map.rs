@@ -260,6 +260,23 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    pub(crate) fn configure(
+        &mut self,
+        font: Font,
+        font_size: Pixels,
+        wrap_width: Option<Pixels>,
+        wrapping_indent: WrappingIndent,
+        text: &Rope,
+        cx: &mut App,
+    ) {
+        if self
+            .wrap_map
+            .configure(font, font_size, wrap_width, wrapping_indent, text, cx)
+        {
+            self.rebuild_fold_projection();
+        }
+    }
+
     /// Ensure text is prepared (initializes wrapper if needed)
     pub fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) {
         let did_initialize = self.wrap_map.ensure_text_prepared(text, cx);

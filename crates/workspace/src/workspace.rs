@@ -1162,7 +1162,7 @@ impl Workspace {
         if self.export_task.is_some() {
             return;
         }
-        let markdown = self.tab().editor.read(cx).text().to_string();
+        let markdown_rope = self.tab().editor.read(cx).text().clone();
         let title = self
             .tab()
             .document
@@ -1184,6 +1184,7 @@ impl Workspace {
         let run = cx.background_spawn({
             let path = path.clone();
             async move {
+                let markdown = markdown_rope.to_string();
                 let source = export::ExportSource {
                     markdown: &markdown,
                     title: &title,
@@ -1293,6 +1294,19 @@ impl Workspace {
                 this.save_task = None;
                 match result {
                     Ok((path, stamp)) => {
+                        let same_existing_path = this
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.id == tab_id)
+                            .and_then(|tab| tab.document.path())
+                            .is_some_and(|existing| existing == path.as_path())
+                            && this
+                                .tree
+                                .read(cx)
+                                .index_of(&SharedString::from(
+                                    path.to_string_lossy().into_owned(),
+                                ))
+                                .is_some();
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                             tab.document.record_save(path, revision, stamp);
                             tab.noticed_change = None;
@@ -1309,7 +1323,16 @@ impl Workspace {
                         this.watch_open_files(window, cx);
                         this.remember_session(cx);
                         this.update_window_title(window);
-                        this.refresh_folder(&RefreshFolder, window, cx);
+                        if same_existing_path {
+                            if let Some(folder) = this.folder.clone() {
+                                this.discover_repository(folder, cx);
+                            } else {
+                                this.refresh_changes(cx);
+                            }
+                            this.refresh_search(window, cx);
+                        } else {
+                            this.refresh_folder(&RefreshFolder, window, cx);
+                        }
                     }
                     Err(WriteError::ChangedOnDisk) => {
                         this.resolve_conflict(tab_id, path, None, window, cx);
@@ -4203,9 +4226,13 @@ fn file_name(path: &Path) -> String {
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+    })
+    .clone()
 }
 
 pub(crate) fn sentence(message: &str) -> String {

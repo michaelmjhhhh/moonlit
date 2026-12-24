@@ -421,12 +421,14 @@ impl<'a> Writer<'a> {
     }
 
     fn image(&mut self, url: &str, alt: &str) {
-        let loaded = images::load(url, self.source.base_dir)
-            .and_then(|image| image.to_png().map(|png| (image, png)));
-        if let Some((image, png)) = loaded {
-            let (width, height) =
-                image.fitted(self.style.content_width_pt() * WORD_IMAGE_DPI / POINTS_PER_INCH);
-            let pic = w::Pic::new_with_dimensions(png, image.width_px, image.height_px)
+        let loaded = images::load(url, self.source.base_dir).and_then(images::LocalImage::into_png);
+        if let Some((png, width_px, height_px)) = loaded {
+            let (width, height) = images::fitted_dimensions(
+                width_px,
+                height_px,
+                self.style.content_width_pt() * WORD_IMAGE_DPI / POINTS_PER_INCH,
+            );
+            let pic = w::Pic::new_with_dimensions(png, width_px, height_px)
                 .size(emu(width), emu(height));
             self.push_run(w::Run::new().add_image(pic));
             return;

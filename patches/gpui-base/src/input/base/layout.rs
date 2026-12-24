@@ -15,11 +15,13 @@ pub(super) struct LastLayout {
     pub(super) visible_range: Range<usize>,
     pub(super) visible_buffer_lines: Vec<usize>,
     pub(super) visible_line_byte_offsets: Vec<usize>,
+    pub(super) visible_line_tops: Vec<Pixels>,
     pub(super) visible_top: Pixels,
     pub(super) visible_range_offset: Range<usize>,
     pub(super) lines: Rc<Vec<LineLayout>>,
     pub(super) line_height: Pixels,
     pub(super) wrap_width: Option<Pixels>,
+    #[allow(dead_code)]
     pub(super) wrapping_indent: WrappingIndent,
     pub(super) line_number_width: Pixels,
     /// Width of one space in the editor font.

@@ -1,4 +1,4 @@
-use gpui_kit::component::input::{EditorState, RopeExt as _};
+use gpui_kit::component::input::EditorState;
 use gpui_kit::{App, Entity, Pixels, point, px};
 
 const RESIZE_CORRECTION_FRAMES: u8 = 4;
@@ -120,16 +120,5 @@ impl ScrollAnchor {
 pub(crate) fn laid_out_rows(
     editor: &EditorState,
 ) -> impl Iterator<Item = (usize, Pixels, Pixels)> + '_ {
-    let text = editor.text();
-    let origin = editor.text_bounds().map(|bounds| bounds.top());
-    origin
-        .zip(editor.visible_row_range())
-        .into_iter()
-        .flat_map(move |(origin, rows)| {
-            rows.filter_map(move |row| {
-                let range = text.line_start_offset(row)..text.line_end_offset(row);
-                let bounds = editor.range_to_bounds(&range)?;
-                Some((row, bounds.top() - origin, bounds.bottom() - origin))
-            })
-        })
+    editor.laid_out_row_bounds()
 }

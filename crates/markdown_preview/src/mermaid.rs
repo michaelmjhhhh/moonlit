@@ -8,7 +8,7 @@ use gpui_kit::{
     SMOOTH_SVG_SCALE_FACTOR, ScrollDelta, ScrollHandle, Size, Task, WeakEntity, px, size,
 };
 use markdown::{BlockKind, CodeBlock, MarkdownDocument};
-use mermaid::{MermaidColor, MermaidTheme};
+use mermaid::{CancelHandle, MermaidColor, MermaidTheme};
 
 use crate::MarkdownPreview;
 use crate::rows::PreviewRows;
@@ -44,7 +44,16 @@ struct CachedDiagram {
     logical_size: Option<Size<Pixels>>,
     fallback_image: Option<(Arc<RenderImage>, Size<Pixels>)>,
     rasterized_scale: f32,
+    cancel: Option<CancelHandle>,
     _task: Task<()>,
+}
+
+impl Drop for CachedDiagram {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
 }
 
 impl CachedDiagram {
@@ -139,6 +148,10 @@ impl MermaidDiagrams {
         for image in images {
             self.release_image(image, to_drop);
         }
+    }
+
+    pub(crate) fn has_any(&self) -> bool {
+        !self.cache.is_empty() || !self.order.is_empty()
     }
 
     pub(crate) fn clear(&mut self, cx: &mut App) {
@@ -304,13 +317,28 @@ impl MermaidDiagrams {
         let preview = self.preview.clone();
         let source_for_task = source.clone();
 
+        let cancel = CancelHandle::new();
+        let cancel_for_task = cancel.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let rendered = mermaid::render_to_svg(&source_for_task, &theme)?;
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
+                    let rendered = mermaid::render_to_svg_cancellable(
+                        &source_for_task,
+                        &theme,
+                        &cancel_for_task,
+                    )?;
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
                     let tree = svg_renderer
                         .parse_svg(rendered.svg.as_bytes())
                         .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
                     let tree = Arc::new(tree);
                     let image = svg_renderer
                         .render_parsed(&tree, scale)
@@ -343,6 +371,7 @@ impl MermaidDiagrams {
             logical_size: None,
             fallback_image,
             rasterized_scale: scale,
+            cancel: Some(cancel),
             _task: task,
         }
     }
@@ -614,9 +643,14 @@ impl MermaidDiagrams {
         let parsed_for_task = parsed_svg.clone();
         let source_for_task = source_owned.clone();
 
+        let cancel = CancelHandle::new();
+        let cancel_for_task = cancel.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    if cancel_for_task.is_cancelled() {
+                        anyhow::bail!("cancelled");
+                    }
                     svg_renderer
                         .render_parsed(&parsed_for_task, target_scale)
                         .map_err(|error| anyhow::anyhow!("{error}"))
@@ -645,6 +679,7 @@ impl MermaidDiagrams {
                 logical_size,
                 fallback_image: new_fallback,
                 rasterized_scale: target_scale,
+                cancel: Some(cancel),
                 _task: task,
             },
         );

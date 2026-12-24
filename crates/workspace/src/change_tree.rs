@@ -28,33 +28,31 @@ struct FileEntry {
 struct Folder {
     folders: BTreeMap<String, Folder>,
     files: Vec<FileEntry>,
-}
-
-impl Folder {
-    fn changes(&self) -> Vec<usize> {
-        let mut changes: Vec<usize> = self.files.iter().map(|entry| entry.change_index).collect();
-        for folder in self.folders.values() {
-            changes.extend(folder.changes());
-        }
-        changes
-    }
+    total_count: usize,
+    staged_count: usize,
 }
 
 pub(crate) fn change_rows(changes: &[Change], collapsed: &HashSet<String>) -> Vec<ChangeRow> {
     let mut root = Folder::default();
     for (ix, change) in changes.iter().enumerate() {
+        let staged = usize::from(change.staged() != Staged::No);
         let mut parts: Vec<&str> = change.path().split('/').collect();
         let name = parts.pop().unwrap_or_default();
+        root.total_count += 1;
+        root.staged_count += staged;
         let folder = parts.into_iter().fold(&mut root, |folder, part| {
-            folder.folders.entry(part.to_string()).or_default()
+            let child = folder.folders.entry(part.to_string()).or_default();
+            child.total_count += 1;
+            child.staged_count += staged;
+            child
         });
         folder.files.push(FileEntry {
             lowercase_name: name.to_lowercase(),
             change_index: ix,
         });
     }
-    let mut rows = Vec::new();
-    push_rows(&root, "", 0, changes, collapsed, &mut rows);
+    let mut rows = Vec::with_capacity(changes.len() * 2);
+    push_rows(&root, "", 0, collapsed, &mut rows);
     rows
 }
 
@@ -62,7 +60,6 @@ fn push_rows(
     folder: &Folder,
     prefix: &str,
     depth: usize,
-    changes: &[Change],
     collapsed: &HashSet<String>,
     rows: &mut Vec<ChangeRow>,
 ) {
@@ -77,28 +74,17 @@ fn push_rows(
             child = only;
         }
         let path = format!("{prefix}{label}");
-        let inside = child.changes();
         let expanded = !collapsed.contains(&path);
         rows.push(ChangeRow::Folder {
             path: path.clone(),
             label,
             depth,
-            count: inside.len(),
-            staged: inside
-                .iter()
-                .filter(|ix| changes[**ix].staged() != Staged::No)
-                .count(),
+            count: child.total_count,
+            staged: child.staged_count,
             expanded,
         });
         if expanded {
-            push_rows(
-                child,
-                &format!("{path}/"),
-                depth + 1,
-                changes,
-                collapsed,
-                rows,
-            );
+            push_rows(child, &format!("{path}/"), depth + 1, collapsed, rows);
         }
     }
     let mut files = folder.files.clone();

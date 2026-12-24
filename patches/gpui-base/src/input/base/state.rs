@@ -473,6 +473,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
+    pub(super) last_alt_modifier: bool,
     pub(super) submit_on_enter: bool,
     pub(super) show_whitespaces: bool,
     /// This flag tells the renderer to prefer the end of the current visual line.
@@ -840,6 +841,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             text_align: TextAlign::Left,
             masked: false,
             clean_on_escape: false,
+            last_alt_modifier: false,
             submit_on_enter: false,
             show_whitespaces: false,
             loading: false,
@@ -1014,12 +1016,35 @@ impl<M: InputModeKind> InputBaseState<M> {
             return (0, 0, None);
         };
         let line_height = last_layout.line_height;
+        let offsets = &last_layout.visible_line_byte_offsets;
+        let lines = &last_layout.lines;
+        if lines.is_empty() {
+            return (0, 0, None);
+        }
+        if offsets.len() == lines.len() && last_layout.visible_line_tops.len() == lines.len() {
+            if offset < offsets[0] {
+                return (0, 0, None);
+            }
+            let vi = offsets
+                .partition_point(|&start| start <= offset)
+                .saturating_sub(1);
+            let local_offset = offset - offsets[vi];
+            if let Some(pos) = lines[vi].position_for_index(local_offset, last_layout, false) {
+                let sub_line_index = (pos.y / line_height) as usize;
+                let y_offset = last_layout.visible_line_tops[vi];
+                let adjusted_pos =
+                    point(pos.x + last_layout.line_number_width, pos.y + y_offset);
+                return (vi, sub_line_index, Some(adjusted_pos));
+            }
+            return (0, 0, None);
+        }
 
         let mut y_offset = last_layout.visible_top;
-        for (vi, line) in last_layout.lines.iter().enumerate() {
-            let prev_lines_offset = last_layout.visible_line_byte_offsets[vi];
-            let local_offset = offset.saturating_sub(prev_lines_offset);
-            if let Some(pos) = line.position_for_index(local_offset, last_layout, false) {
+        for (vi, line) in lines.iter().enumerate() {
+            let prev_lines_offset = offsets[vi];
+            if let Some(local_offset) = offset.checked_sub(prev_lines_offset)
+                && let Some(pos) = line.position_for_index(local_offset, last_layout, false)
+            {
                 let sub_line_index = (pos.y / line_height) as usize;
                 let adjusted_pos = point(pos.x + last_layout.line_number_width, pos.y + y_offset);
                 return (vi, sub_line_index, Some(adjusted_pos));
@@ -1141,9 +1166,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         let text: SharedString = text.into();
         self.with_edits_allowed(|this| {
             this.undo_manager.set_pending_intent(EditIntent::Atomic);
-            let range = 0..this.text.chars().map(|c| c.len_utf16()).sum();
-            this.replace_text_in_range_silent(Some(range), &text, window, cx);
             this.reset_highlighter(cx);
+            let range = 0..this.text.len_utf16();
+            this.replace_text_in_range_silent(Some(range), &text, window, cx);
         });
     }
 
@@ -3799,6 +3824,33 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.text.slice(range)
     }
 
+    pub fn document_revision(&self) -> u64 {
+        self.document_revision
+    }
+
+    pub fn laid_out_row_bounds(&self) -> impl Iterator<Item = (usize, Pixels, Pixels)> + '_ {
+        self.last_layout.as_ref().into_iter().flat_map(|layout| {
+            let line_height = layout.line_height;
+            let count = layout
+                .visible_buffer_lines
+                .len()
+                .min(layout.visible_line_tops.len())
+                .min(layout.lines.len());
+            (0..count).map(move |vi| {
+                let row = layout.visible_buffer_lines[vi];
+                let top = layout.visible_line_tops[vi];
+                let bottom = top + layout.lines[vi].size(line_height).height;
+                (row, top, bottom)
+            })
+        })
+    }
+
+    pub fn offset_origin(&self, offset: usize) -> Option<Point<Pixels>> {
+        let bounds = self.last_bounds?;
+        let (_, _, pos) = self.line_and_position_for_offset(offset);
+        pos.map(|pos| bounds.origin + pos)
+    }
+
     /// Return the rendered bounds for a UTF-8 byte range in the current input contents.
     ///
     /// Returns `None` when the requested range is not currently laid out or visible.
@@ -4525,40 +4577,16 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         let line_number_width = last_layout.line_number_width;
         let range = self.range_from_utf16(&range_utf16);
 
-        let mut start_origin = None;
-        let mut end_origin = None;
         let line_number_origin = point(line_number_width, px(0.));
-        let mut y_offset = last_layout.visible_top;
-
-        for (vi, line) in last_layout.lines.iter().enumerate() {
-            if start_origin.is_some() && end_origin.is_some() {
-                break;
-            }
-
-            let index_offset = last_layout.visible_line_byte_offsets[vi];
-
-            if start_origin.is_none() {
-                if let Some(p) = line.position_for_index(
-                    range.start.saturating_sub(index_offset),
-                    last_layout,
-                    false,
-                ) {
-                    start_origin = Some(p + point(px(0.), y_offset));
-                }
-            }
-
-            if end_origin.is_none() {
-                if let Some(p) = line.position_for_index(
-                    range.end.saturating_sub(index_offset),
-                    last_layout,
-                    false,
-                ) {
-                    end_origin = Some(p + point(px(0.), y_offset));
-                }
-            }
-
-            y_offset += line.size(line_height).height;
-        }
+        let (_, _, start_origin) = self.line_and_position_for_offset(range.start);
+        let start_origin = start_origin.map(|origin| origin - line_number_origin);
+        let end_origin = if range.start == range.end {
+            start_origin
+        } else {
+            self.line_and_position_for_offset(range.end)
+                .2
+                .map(|origin| origin - line_number_origin)
+        };
 
         let start_origin = start_origin.or_else(|| {
             let offset = self.last_cursor.or(Some(self.cursor()))?;
@@ -4627,6 +4655,8 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             M::refresh_language_features(self, window, cx);
             self._pending_update = false;
         }
+
+        self.last_alt_modifier = window.modifiers().alt;
 
         let element = div()
             .id("input-state")
@@ -4729,7 +4759,12 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
             .on_scroll_wheel(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
             .when(self.is_multi_line() && !self.disabled, |this| {
-                this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+                this.on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    if this.last_alt_modifier != event.modifiers.alt {
+                        this.last_alt_modifier = event.modifiers.alt;
+                        cx.notify();
+                    }
+                }))
             })
             .when(!self.disabled, |this| {
                 if self.is_multi_line() && window.modifiers().alt {

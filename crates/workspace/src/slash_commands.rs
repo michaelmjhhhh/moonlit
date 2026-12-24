@@ -256,8 +256,120 @@ fn invocation(line_before_cursor: &str, line_start: usize) -> Option<Invocation<
 }
 
 pub(crate) fn in_code_block(text: &Rope, row: usize) -> bool {
-    let mut fence = None;
-    for_each_line_above(text, row, |_, line| step_fence(&mut fence, line.chars()));
+    if row == 0 {
+        return false;
+    }
+    enum LineState {
+        Indent,
+        Run { marker: u8, len: usize },
+        CheckClosing { marker: u8, len: usize },
+        Skip,
+    }
+    let mut fence: Option<(u8, usize)> = None;
+    let mut state = LineState::Indent;
+    let finish_line = |fence: &mut Option<(u8, usize)>, state: &mut LineState| {
+        match *state {
+            LineState::Run { marker, len } if len >= CODE_FENCE_LEN => match *fence {
+                None => *fence = Some((marker, len)),
+                Some((open, open_len)) if open == marker && len >= open_len => *fence = None,
+                Some(_) => {}
+            },
+            LineState::CheckClosing { marker, len } => {
+                if let Some((open, open_len)) = *fence
+                    && open == marker
+                    && len >= open_len
+                {
+                    *fence = None;
+                }
+            }
+            _ => {}
+        }
+        *state = LineState::Indent;
+    };
+
+    for chunk in text.slice(..text.line_start_offset(row)).chunks() {
+        let bytes = chunk.as_bytes();
+        let mut ix = 0;
+        while ix < bytes.len() {
+            match state {
+                LineState::Skip => {
+                    if let Some(nl) = bytes[ix..].iter().position(|&b| b == b'\n') {
+                        ix += nl + 1;
+                        state = LineState::Indent;
+                    } else {
+                        break;
+                    }
+                }
+                LineState::Indent => {
+                    while ix < bytes.len() && matches!(bytes[ix], b' ' | b'\t') {
+                        ix += 1;
+                    }
+                    if ix >= bytes.len() {
+                        break;
+                    }
+                    match bytes[ix] {
+                        b'\n' => {
+                            ix += 1;
+                        }
+                        marker @ (b'`' | b'~') => {
+                            ix += 1;
+                            state = LineState::Run { marker, len: 1 };
+                        }
+                        _ => {
+                            state = LineState::Skip;
+                        }
+                    }
+                }
+                LineState::Run { marker, mut len } => {
+                    while ix < bytes.len() && bytes[ix] == marker {
+                        len += 1;
+                        ix += 1;
+                    }
+                    if ix >= bytes.len() {
+                        state = LineState::Run { marker, len };
+                        break;
+                    }
+                    if bytes[ix] == b'\n' {
+                        state = LineState::Run { marker, len };
+                        finish_line(&mut fence, &mut state);
+                        ix += 1;
+                    } else if len < CODE_FENCE_LEN {
+                        state = LineState::Skip;
+                    } else {
+                        match fence {
+                            None => {
+                                fence = Some((marker, len));
+                                state = LineState::Skip;
+                            }
+                            Some((open, open_len)) if open == marker && len >= open_len => {
+                                state = LineState::CheckClosing { marker, len };
+                            }
+                            Some(_) => {
+                                state = LineState::Skip;
+                            }
+                        }
+                    }
+                }
+                LineState::CheckClosing { marker, len } => {
+                    let tail = &chunk[ix..];
+                    if let Some(nl) = tail.find('\n') {
+                        if tail[..nl].chars().all(char::is_whitespace) {
+                            state = LineState::CheckClosing { marker, len };
+                            finish_line(&mut fence, &mut state);
+                        } else {
+                            state = LineState::Indent;
+                        }
+                        ix += nl + 1;
+                    } else if tail.chars().all(char::is_whitespace) {
+                        break;
+                    } else {
+                        state = LineState::Skip;
+                    }
+                }
+            }
+        }
+    }
+    finish_line(&mut fence, &mut state);
     fence.is_some()
 }
 

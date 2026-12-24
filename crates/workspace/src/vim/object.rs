@@ -326,10 +326,12 @@ fn brackets(
     times: usize,
     operator: Option<Operator>,
 ) -> Option<Range<usize>> {
-    let mut open_at = enclosing_open(text, caret, open, close)
-        .filter(|&open_at| matching_close(text, open_at, open, close).is_some())
-        .or_else(|| next_open_on_line(text, caret, open, close))?;
-    let mut close_at = matching_close(text, open_at, open, close)?;
+    let (mut open_at, mut close_at) = enclosing_open(text, caret, open, close)
+        .and_then(|open_at| Some((open_at, matching_close(text, open_at, open, close)?)))
+        .or_else(|| {
+            let open_at = next_open_on_line(text, caret, open, close)?;
+            Some((open_at, matching_close(text, open_at, open, close)?))
+        })?;
     for _ in 1..times {
         if open_at == 0 {
             break;

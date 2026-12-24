@@ -12,6 +12,7 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct SearchMatcher {
     text: Rope,
+    text_revision: Option<u64>,
     pub query: Option<AhoCorasick>,
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
@@ -126,7 +127,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
         let case_insensitive = self.search_session.case_insensitive;
         self.search_session.update_query(query, case_insensitive);
-        self.search_session.matcher.update(&self.text);
+        self.sync_search_matcher();
         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
         }
@@ -177,7 +178,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.search_session.activate();
         self.search_session.update_query(query, case_insensitive);
-        self.search_session.matcher.update(&self.text);
+        self.sync_search_matcher();
         cx.notify();
     }
 
@@ -278,7 +279,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Recompute the matches if the text changed since the last scan.
     fn sync_search_matcher(&mut self) {
-        self.search_session.matcher.update(&self.text);
+        self.search_session
+            .matcher
+            .update_with_revision(&self.text, self.document_revision);
     }
 
     /// An input that is not `searchable` leaves the shortcut to its
@@ -315,6 +318,7 @@ impl SearchMatcher {
     pub fn new() -> Self {
         Self {
             text: "".into(),
+            text_revision: None,
             query: None,
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
@@ -325,6 +329,22 @@ impl SearchMatcher {
     /// Update the source text and recompute matches.
     pub fn update(&mut self, text: &Rope) {
         if self.text.eq(text) {
+            self.replacing = false;
+            return;
+        }
+        self.text = text.clone();
+        self.text_revision = None;
+        self.update_matches();
+    }
+
+    pub(super) fn update_with_revision(&mut self, text: &Rope, revision: u64) {
+        if self.text_revision == Some(revision) {
+            self.replacing = false;
+            return;
+        }
+        let unchanged = self.text_revision.is_none() && self.text.eq(text);
+        self.text_revision = Some(revision);
+        if unchanged {
             self.replacing = false;
             return;
         }
@@ -382,12 +402,13 @@ impl SearchMatcher {
     }
 
     pub fn update_cursor_by_offset(&mut self, offset: usize) {
-        for (ix, range) in self.matched_ranges.iter().enumerate() {
-            self.current_match_ix = ix;
-            if range.contains(&offset) || range.end >= offset {
-                return;
-            }
+        if self.matched_ranges.is_empty() {
+            return;
         }
+        let ix = self
+            .matched_ranges
+            .partition_point(|range| range.end < offset);
+        self.current_match_ix = ix.min(self.matched_ranges.len() - 1);
     }
 
     /// Preserve the current logical match while a replacement mutates text.
@@ -410,12 +431,35 @@ impl SearchMatcher {
     }
 
     fn update_matches(&mut self) {
+        struct RopeReader<'a> {
+            chunks: ropey::iter::Chunks<'a>,
+            current: &'a [u8],
+        }
+
+        impl<'a> std::io::Read for RopeReader<'a> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                while self.current.is_empty() {
+                    let Some(next) = self.chunks.next() else {
+                        return Ok(0);
+                    };
+                    self.current = next.as_bytes();
+                }
+                let n = self.current.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.current[..n]);
+                self.current = &self.current[n..];
+                Ok(n)
+            }
+        }
+
         let mut ranges = Vec::new();
         if let Some(query) = &self.query {
-            let text = self.text.to_string();
+            let reader = RopeReader {
+                chunks: self.text.chunks(),
+                current: &[],
+            };
             ranges.extend(
                 query
-                    .stream_find_iter(text.as_bytes())
+                    .stream_find_iter(reader)
                     .map(|result| result.expect("input search match").range()),
             );
         }
@@ -553,5 +597,40 @@ mod tests {
         assert_eq!(matcher.len(), 2);
         assert_eq!(matcher.current_match_index(), 1);
         assert_eq!(matcher.label(), "2/2");
+    }
+
+    #[test]
+    fn streaming_rope_search_finds_matches_across_chunk_boundaries() {
+        let mut text = String::new();
+        for ix in 0..400 {
+            text.push_str(&format!("line {ix:04} alpha beta gamma delta\n"));
+        }
+        let rope = Rope::from(text.as_str());
+        assert!(rope.chunks().count() > 1, "expected multi-chunk rope");
+
+        let mut chunk_boundary = 0;
+        let first_chunk_len = rope.chunks().next().unwrap().len();
+        chunk_boundary += first_chunk_len;
+        let span_start = chunk_boundary.saturating_sub(6);
+        let span_end = (chunk_boundary + 6).min(text.len());
+        let mut cross_chunk_needle = String::new();
+        for ch in text[span_start..span_end].chars() {
+            cross_chunk_needle.push(ch);
+        }
+        assert!(!cross_chunk_needle.is_empty());
+
+        let expected: Vec<Range<usize>> = text
+            .match_indices(&cross_chunk_needle)
+            .map(|(ix, s)| ix..ix + s.len())
+            .collect();
+        assert!(!expected.is_empty());
+
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&rope);
+        matcher.update_query(&cross_chunk_needle, false);
+        assert_eq!(&*matcher.matched_ranges(), expected.as_slice());
+
+        matcher.update_query(&cross_chunk_needle.to_uppercase(), true);
+        assert_eq!(&*matcher.matched_ranges(), expected.as_slice());
     }
 }

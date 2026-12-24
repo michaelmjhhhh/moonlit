@@ -59,6 +59,10 @@ impl OutlineView {
         }
     }
 
+    pub(super) fn current_ready(&self) -> Option<&Outline> {
+        (self.read && self.pending.is_none() && self.task.is_none()).then_some(self.outline.as_ref())
+    }
+
     pub(super) fn set_source(
         &mut self,
         source: Rope,
@@ -461,6 +465,10 @@ impl Workspace {
             let preview = self.tab().preview.read(cx);
             if preview.is_active() && !preview.is_parsing() {
                 let outline = preview.document().outline();
+                outline
+                    .find(fragment)
+                    .map(|ix| outline.headings()[ix].source_range().start)
+            } else if let Some(outline) = self.outline.read(cx).current_ready() {
                 outline
                     .find(fragment)
                     .map(|ix| outline.headings()[ix].source_range().start)
