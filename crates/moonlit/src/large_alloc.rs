@@ -183,8 +183,8 @@ mod tests {
         assert_eq!(same, ptr);
 
         let bigger_size = MMAP_THRESHOLD * 2;
-        // SAFETY: `ptr` was allocated with `large`.
-        let ptr = unsafe { LargeAlloc.realloc(ptr, large, bigger_size) };
+        // SAFETY: `same` was returned by `realloc` with `large`.
+        let ptr = unsafe { LargeAlloc.realloc(same, large, bigger_size) };
         assert!(!ptr.is_null());
         // SAFETY: First `small.size()` bytes and offset `large_size - 1` were initialized and preserved.
         unsafe {
