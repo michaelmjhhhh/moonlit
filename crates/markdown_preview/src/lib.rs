@@ -1,6 +1,7 @@
 mod blocks;
 mod code_highlight;
 mod image_cache;
+mod image_decode;
 mod mermaid;
 mod preview;
 mod rows;

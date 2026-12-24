@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use foldhash::HashMap;
@@ -7,6 +8,8 @@ use gpui_kit::{
     RenderImage, Resource, Task, WeakEntity, Window,
 };
 
+use crate::image_decode;
+
 const DECODED_BYTE_BUDGET: usize = 64 * 1024 * 1024;
 const ENTRY_BUDGET: usize = 128;
 const MAX_DECODED_WIDTH: u32 = 2048;
@@ -14,6 +17,7 @@ const MAX_DECODED_WIDTH: u32 = 2048;
 type LoadResult = Result<Arc<RenderImage>, ImageCacheError>;
 
 enum State {
+    Decoding(HashSet<EntityId>),
     Loading(ImageCacheItem),
     Fitting(HashSet<EntityId>),
     Loaded(LoadResult),
@@ -21,7 +25,7 @@ enum State {
 
 struct Entry {
     state: State,
-    fit_task: Option<Task<()>>,
+    task: Option<Task<()>>,
     last_used: u64,
     bytes: usize,
 }
@@ -29,8 +33,8 @@ struct Entry {
 impl Entry {
     fn image(&self) -> Option<Arc<RenderImage>> {
         match &self.state {
+            State::Decoding(_) | State::Fitting(_) => None,
             State::Loading(item) => item.get().and_then(Result::ok),
-            State::Fitting(_) => None,
             State::Loaded(result) => result.clone().ok(),
         }
     }
@@ -122,6 +126,53 @@ impl PreviewImageCache {
         }
     }
 
+    fn decode_local(&self, resource: Resource, path: PathBuf, cx: &mut App) -> Task<()> {
+        let this = self.this.clone();
+        cx.spawn(async move |cx| {
+            let decoded = cx
+                .background_spawn(async move {
+                    image_decode::decode_fitted(&path, MAX_DECODED_WIDTH)
+                })
+                .await;
+            this.update(cx, |cache, cx| {
+                if !cache.entries.contains_key(&resource) {
+                    return;
+                }
+                let (next_state, new_bytes, became_loading) = match decoded {
+                    Some(image) => {
+                        let bytes = decoded_bytes(&image);
+                        (State::Loaded(Ok(image)), bytes, false)
+                    }
+                    None => (
+                        State::Loading(ImageCacheItem::new(&resource, cx)),
+                        0,
+                        true,
+                    ),
+                };
+                let Some(entry) = cache.entries.get_mut(&resource) else {
+                    return;
+                };
+                if became_loading {
+                    cache.loading_count += 1;
+                }
+                cache.total_bytes = cache
+                    .total_bytes
+                    .saturating_sub(entry.bytes)
+                    .saturating_add(new_bytes);
+                entry.bytes = new_bytes;
+                entry.task = None;
+                let previous = std::mem::replace(&mut entry.state, next_state);
+                if let State::Decoding(views) = previous {
+                    let cx: &mut App = cx;
+                    for view in views {
+                        cx.notify(view);
+                    }
+                }
+            })
+            .ok();
+        })
+    }
+
     fn fit(&self, resource: Resource, image: Arc<RenderImage>, cx: &mut App) -> Task<()> {
         let this = self.this.clone();
         cx.spawn(async move |cx| {
@@ -138,6 +189,7 @@ impl PreviewImageCache {
                     .saturating_sub(entry.bytes)
                     .saturating_add(new_bytes);
                 entry.bytes = new_bytes;
+                entry.task = None;
                 let previous = std::mem::replace(&mut entry.state, State::Loaded(Ok(fitted)));
                 if let State::Fitting(views) = previous {
                     let cx: &mut App = cx;
@@ -159,23 +211,36 @@ impl ImageCache for PreviewImageCache {
         cx: &mut App,
     ) -> Option<LoadResult> {
         let frame = self.frame;
-        let mut inserted_loading = false;
-        let entry = self.entries.entry(resource.clone()).or_insert_with(|| {
-            inserted_loading = true;
-            Entry {
-                state: State::Loading(ImageCacheItem::new(resource, cx)),
-                fit_task: None,
-                last_used: frame,
-                bytes: 0,
+        if !self.entries.contains_key(resource) {
+            if let Resource::Path(path) = resource {
+                let task = self.decode_local(resource.clone(), path.to_path_buf(), cx);
+                self.entries.insert(
+                    resource.clone(),
+                    Entry {
+                        state: State::Decoding(HashSet::from([window.current_view()])),
+                        task: Some(task),
+                        last_used: frame,
+                        bytes: 0,
+                    },
+                );
+                return None;
             }
-        });
-        if inserted_loading {
             self.loading_count += 1;
+            self.entries.insert(
+                resource.clone(),
+                Entry {
+                    state: State::Loading(ImageCacheItem::new(resource, cx)),
+                    task: None,
+                    last_used: frame,
+                    bytes: 0,
+                },
+            );
         }
+        let entry = self.entries.get_mut(resource)?;
         entry.last_used = frame;
         let image = match &mut entry.state {
             State::Loaded(result) => return Some(result.clone()),
-            State::Fitting(views) => {
+            State::Decoding(views) | State::Fitting(views) => {
                 views.insert(window.current_view());
                 return None;
             }
@@ -200,7 +265,7 @@ impl ImageCache for PreviewImageCache {
         entry.state = State::Fitting(HashSet::from([window.current_view()]));
         let task = self.fit(resource.clone(), image, cx);
         if let Some(entry) = self.entries.get_mut(resource) {
-            entry.fit_task = Some(task);
+            entry.task = Some(task);
         }
         None
     }

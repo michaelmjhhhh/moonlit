@@ -34,6 +34,7 @@ Groups, in this order:
 ### Performance
 
 - Reduce memory usage after closing or replacing large notes and images.
+- Reduce peak memory when opening notes with large images.
 
 ## [0.34.1] - 2026-12-24
 
