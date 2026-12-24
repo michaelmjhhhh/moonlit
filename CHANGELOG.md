@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.34.2] - 2026-12-24
+
 ### Fixed
 
 - Render italic text slanted for Chinese and other fonts without a native italic face.
