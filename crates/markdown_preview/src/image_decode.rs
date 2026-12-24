@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, Read as _, Seek as _, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,9 +9,10 @@ use image::{DynamicImage, Frame, GrayImage, RgbImage, RgbaImage};
 
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 const JPEG_MAGIC: [u8; 2] = [0xFF, 0xD8];
-const JPEG_EXIF_SCAN_LIMIT: u64 = 256 * 1024;
+const MAX_JPEG_MARKERS: usize = 256;
 const JPEG_IDCT_TOLERANCE_PERCENT: u64 = 85;
 const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PROGRESSIVE_JPEG_PIXELS: u64 = 16_000_000;
 
 pub(crate) fn decode_fitted(path: &Path, max_width: u32) -> Option<Arc<RenderImage>> {
     if max_width == 0 {
@@ -96,6 +97,10 @@ fn decode_png_fitted(file: File, max_width: u32) -> Option<Arc<RenderImage>> {
             slot[4] += 1;
         }
     }
+    if reader.next_row().ok()?.is_some() {
+        return None;
+    }
+    reader.finish().ok()?;
     let last_start = out_y * row_stride;
     flush_bgra_row(&mut accum, &mut out[last_start..last_start + row_stride]);
 
@@ -126,29 +131,46 @@ fn flush_bgra_row(accum: &mut [[u64; 5]], out_row: &mut [u8]) {
 }
 
 fn decode_jpeg_fitted(mut file: File, max_width: u32) -> Option<Arc<RenderImage>> {
-    let orientation = jpeg_orientation(&mut file);
+    let orientation = jpeg_orientation(&mut BufReader::new(&mut file))?;
     file.seek(SeekFrom::Start(0)).ok()?;
 
     let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(file));
     decoder.read_info().ok()?;
     let info = decoder.info()?;
+    if !matches!(
+        info.coding_process,
+        jpeg_decoder::CodingProcess::DctSequential | jpeg_decoder::CodingProcess::DctProgressive
+    ) || !matches!(
+        info.pixel_format,
+        jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8
+    ) {
+        return None;
+    }
     let (width, height) = (u32::from(info.width), u32::from(info.height));
     if width == 0 || height == 0 {
         return None;
     }
-    let (displayed_w, displayed_h) = oriented_dimensions(width, height, orientation);
+    if info.coding_process == jpeg_decoder::CodingProcess::DctProgressive
+        && u64::from(width) * u64::from(height) > MAX_PROGRESSIVE_JPEG_PIXELS
+    {
+        return None;
+    }
+    let (displayed_w, _) = oriented_dimensions(width, height, orientation);
     if displayed_w <= max_width {
         return None;
     }
-    let (target_w, target_h) = fitted_dimensions(displayed_w, displayed_h, max_width)?;
-    let (pre_w, pre_h) = oriented_dimensions(target_w, target_h, orientation);
-    // EXTERNAL(image): IDCT scales by powers of two (1/2, 1/4, 1/8); allow 15% slack so 4032px decodes at 2016px.
-    let req_w = idct_request(pre_w);
-    let req_h = idct_request(pre_h);
+    // EXTERNAL(image): IDCT scales by powers of two (1/2, 1/4, 1/8) when either axis meets the target; pass u16::MAX on the secondary axis so wide images scale from displayed width alone.
+    let req_width = idct_request(max_width);
+    let (req_w, req_h) = if swaps_axes(orientation) {
+        (u16::MAX, req_width)
+    } else {
+        (req_width, u16::MAX)
+    };
     let (scaled_w, scaled_h) = decoder.scale(req_w, req_h).ok()?;
     if u32::from(scaled_w) >= width && u32::from(scaled_h) >= height {
         return None;
     }
+    checked_bgra_len(u32::from(scaled_w), u32::from(scaled_h))?;
 
     let pixels = decoder.decode().ok()?;
     let out = decoder.info()?;
@@ -175,53 +197,50 @@ fn decode_jpeg_fitted(mut file: File, max_width: u32) -> Option<Arc<RenderImage>
     Some(Arc::new(RenderImage::new([Frame::new(bgra)])))
 }
 
-fn jpeg_orientation(file: &mut File) -> Orientation {
-    let mut prefix = Vec::new();
-    if file
-        .by_ref()
-        .take(JPEG_EXIF_SCAN_LIMIT)
-        .read_to_end(&mut prefix)
-        .is_err()
-    {
-        return Orientation::NoTransforms;
-    }
-    jpeg_exif_chunk(&prefix)
-        .and_then(Orientation::from_exif_chunk)
-        .unwrap_or(Orientation::NoTransforms)
-}
-
-fn jpeg_exif_chunk(bytes: &[u8]) -> Option<&[u8]> {
-    if bytes.get(..2) != Some(&JPEG_MAGIC) {
+fn jpeg_orientation<R: Read + Seek>(reader: &mut R) -> Option<Orientation> {
+    let mut soi = [0u8; 2];
+    reader.read_exact(&mut soi).ok()?;
+    if soi != JPEG_MAGIC {
         return None;
     }
-    let mut ix = 2;
-    while ix < bytes.len() {
-        if bytes[ix] != 0xFF {
+    for _ in 0..MAX_JPEG_MARKERS {
+        let mut byte = [0u8; 1];
+        reader.read_exact(&mut byte).ok()?;
+        if byte[0] != 0xFF {
             return None;
         }
-        while ix < bytes.len() && bytes[ix] == 0xFF {
-            ix += 1;
+        while byte[0] == 0xFF {
+            reader.read_exact(&mut byte).ok()?;
         }
-        let marker = *bytes.get(ix)?;
-        ix += 1;
+        let marker = byte[0];
         if marker == 0xDA || marker == 0xD9 {
-            return None;
+            return Some(Orientation::NoTransforms);
         }
         if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
             continue;
         }
-        let len_bytes = bytes.get(ix..ix + 2)?;
-        let len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+        let mut len_bytes = [0u8; 2];
+        reader.read_exact(&mut len_bytes).ok()?;
+        let len = u16::from_be_bytes(len_bytes);
         if len < 2 {
             return None;
         }
-        let payload = bytes.get(ix + 2..ix + len)?;
-        if marker == 0xE1
-            && let Some(tiff) = payload.strip_prefix(b"Exif\0\0")
-        {
-            return Some(tiff);
+        let payload_len = usize::from(len - 2);
+        if marker == 0xE1 && payload_len >= 6 {
+            let mut prefix = [0u8; 6];
+            reader.read_exact(&mut prefix).ok()?;
+            let rest = payload_len - 6;
+            if &prefix == b"Exif\0\0" {
+                let mut tiff = vec![0u8; rest];
+                reader.read_exact(&mut tiff).ok()?;
+                return Some(
+                    Orientation::from_exif_chunk(&tiff).unwrap_or(Orientation::NoTransforms),
+                );
+            }
+            reader.seek(SeekFrom::Current(rest as i64)).ok()?;
+        } else {
+            reader.seek(SeekFrom::Current(payload_len as i64)).ok()?;
         }
-        ix += len;
     }
     None
 }
@@ -271,7 +290,7 @@ fn checked_bgra_len(width: u32, height: u32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::io::BufWriter;
+    use std::io::{BufWriter, Cursor};
 
     use image::codecs::jpeg::JpegEncoder;
     use image::{ImageBuffer, Rgb, Rgba};
@@ -303,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_small_and_interlaced_pngs() {
+    fn skips_small_interlaced_and_truncated_pngs() {
         let dir = tempdir().unwrap();
         let small = dir.path().join("small.png");
         ImageBuffer::from_pixel(800, 600, Rgb([10u8, 20, 30]))
@@ -322,10 +341,19 @@ mod tests {
         writer.write_image_data(&vec![128u8; 64 * 32 * 3]).unwrap();
         drop(writer);
         assert!(decode_fitted(&interlaced, 32).is_none());
+
+        let truncated = dir.path().join("truncated.png");
+        ImageBuffer::from_pixel(64, 32, Rgb([10u8, 20, 30]))
+            .save(&truncated)
+            .unwrap();
+        let mut bytes = std::fs::read(&truncated).unwrap();
+        bytes.truncate(bytes.len() - 12);
+        std::fs::write(&truncated, &bytes).unwrap();
+        assert!(decode_fitted(&truncated, 32).is_none());
     }
 
     #[test]
-    fn downscales_large_jpeg_via_idct() {
+    fn downscales_large_and_extreme_aspect_jpegs_via_idct() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("photo.jpg");
         let image = ImageBuffer::from_pixel(4032, 3024, Rgb([210u8, 60, 30]));
@@ -342,6 +370,19 @@ mod tests {
         let bytes = rendered.as_bytes(0).unwrap();
         let center = (756 * 2016 + 1008) * 4;
         assert!(bytes[center + 2] > 180 && bytes[center] < 60 && bytes[center + 3] == 255);
+
+        let strip = dir.path().join("strip.jpg");
+        let wide = ImageBuffer::from_pixel(4096, 1, Rgb([100u8, 120, 140]));
+        let mut strip_out = BufWriter::new(File::create(&strip).unwrap());
+        JpegEncoder::new_with_quality(&mut strip_out, 85)
+            .encode_image(&wide)
+            .unwrap();
+        drop(strip_out);
+
+        let strip_rendered = decode_fitted(&strip, 2048).expect("wide strip should scale by width");
+        let strip_size = strip_rendered.size(0);
+        assert_eq!(u32::from(strip_size.width), 2048);
+        assert_eq!(u32::from(strip_size.height), 1);
     }
 
     #[test]
@@ -362,8 +403,14 @@ mod tests {
     }
 
     #[test]
-    fn parses_exif_orientation_from_jpeg_app1() {
-        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22];
+    fn scans_exif_orientation_past_large_metadata_segments() {
+        let mut bytes = vec![0xFF, 0xD8];
+        for _ in 0..6 {
+            bytes.extend_from_slice(&[0xFF, 0xE2]);
+            bytes.extend_from_slice(&60_002u16.to_be_bytes());
+            bytes.extend(std::iter::repeat_n(0u8, 60_000));
+        }
+        bytes.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
         bytes.extend_from_slice(b"Exif\0\0");
         bytes.extend_from_slice(b"II*\0");
         bytes.extend_from_slice(&8u32.to_le_bytes());
@@ -376,7 +423,9 @@ mod tests {
         bytes.extend_from_slice(&0u32.to_le_bytes());
         bytes.extend_from_slice(&[0xFF, 0xDA]);
 
-        let chunk = jpeg_exif_chunk(&bytes).expect("APP1 EXIF chunk");
-        assert_eq!(Orientation::from_exif_chunk(chunk), Some(Orientation::Rotate90));
+        assert_eq!(
+            jpeg_orientation(&mut Cursor::new(&bytes)),
+            Some(Orientation::Rotate90)
+        );
     }
 }
