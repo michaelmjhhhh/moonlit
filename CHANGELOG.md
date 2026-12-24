@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-24
+
 ### Changed
 
 - Stop highlighting the site demo window when it is clicked.
