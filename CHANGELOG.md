@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the macOS window control buttons aligned with the title bar and steady when entering or exiting full screen.
+
 ## [0.36.0] - 2026-12-25
 
 ### Added
