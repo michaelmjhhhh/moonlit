@@ -132,7 +132,7 @@ opt-level = 3
 
 # EXTERNAL(block): 0.1.6 declares a static of an empty enum (rust#74840); patches/block fixes the type.
 # EXTERNAL(taffy): 0.13.0 and 0.14.0 TaffyTree::clear leaks node contexts; patches/taffy drops them on clear.
-# EXTERNAL(gpui-pre): 0.3.9 discards offscreen row height estimates on first layout and resize, preventing long diffs from scrolling.
+# EXTERNAL(gpui): gpui-pre 0.3.9 discards offscreen row height estimates on first layout and resize, preventing long diffs from scrolling.
 # EXTERNAL(gpui-base): 0.7.3 lacks relative line numbers and caret hiding; patches/gpui-base adds both.
 # EXTERNAL(coretext): gpui-pre-apple 0.3.9 recreates CTFont per run and lacks synthetic italics for CJK faces; patches/gpui-pre-apple caches sized CTFonts and shears italic twins.
 # EXTERNAL(gpui-pre-macos): gpui-kit enables runtime_shaders and slow font enumeration; patches/gpui-pre-macos precompiles Metal shaders, queries family names via CoreText, and anchors custom traffic-light positions through AppKit titlebar relayouts.
