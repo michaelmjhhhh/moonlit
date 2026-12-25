@@ -74,6 +74,7 @@ struct PreviewGeometry {
     top_item_ix: usize,
     top_offset: Pixels,
     first_bounds: Option<Bounds<Pixels>>,
+    bottom_item: Option<(usize, Bounds<Pixels>)>,
     document: usize,
     row_count: usize,
 }
@@ -148,10 +149,8 @@ impl MarkdownPreview {
             let preview = preview.clone();
             move |_, _, cx| {
                 preview
-                    .update(cx, |preview, cx| {
+                    .update(cx, |preview, _| {
                         preview.source_anchor = None;
-                        preview.last_geometry.set(Some(preview.geometry()));
-                        cx.emit(MarkdownPreviewEvent::Scrolled);
                     })
                     .ok();
             }
@@ -252,8 +251,7 @@ impl MarkdownPreview {
         if self.active {
             self.sync_mermaid(cx);
         }
-        self.list_state
-            .remeasure_items(0..self.rows.len(&self.document));
+        self.remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
     }
 
@@ -263,8 +261,7 @@ impl MarkdownPreview {
         }
         self.compact = compact;
         if self.active {
-            self.list_state
-                .remeasure_items(0..self.rows.len(&self.document));
+            self.remeasure_items(0..self.rows.len(&self.document));
             cx.notify();
         }
     }
@@ -274,8 +271,7 @@ impl MarkdownPreview {
             return;
         }
         self.readable_line_length = readable;
-        self.list_state
-            .remeasure_items(0..self.rows.len(&self.document));
+        self.remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
     }
 
@@ -284,8 +280,7 @@ impl MarkdownPreview {
             self.reset_image_cache(cx);
         }
         self.base_dir = base_dir;
-        self.list_state
-            .remeasure_items(0..self.rows.len(&self.document));
+        self.remeasure_items(0..self.rows.len(&self.document));
         cx.notify();
     }
 
@@ -311,17 +306,39 @@ impl MarkdownPreview {
         self.rows.len(&self.document)
     }
 
+    fn remeasure_items(&mut self, range: std::ops::Range<usize>) {
+        self.last_geometry.set(None);
+        self.list_state.remeasure_items(range);
+    }
+
     fn geometry(&self) -> PreviewGeometry {
+        let viewport = self.list_state.viewport_bounds();
+        let viewport_bottom = viewport.bottom();
         let logical_top = self.list_state.logical_scroll_top();
+        let count = self.row_count();
+        let mut bottom_item = None;
+        for ix in logical_top.item_ix..count {
+            let Some(bounds) = self.list_state.bounds_for_item(ix) else {
+                break;
+            };
+            if bounds.top() >= viewport_bottom {
+                break;
+            }
+            bottom_item = Some((ix, bounds));
+            if bounds.bottom() >= viewport_bottom {
+                break;
+            }
+        }
         PreviewGeometry {
-            viewport: self.list_state.viewport_bounds(),
+            viewport,
             scroll: self.list_state.scroll_px_offset_for_scrollbar(),
             max_scroll: self.list_state.max_offset_for_scrollbar(),
             top_item_ix: logical_top.item_ix,
             top_offset: logical_top.offset_in_item,
             first_bounds: self.list_state.bounds_for_item(logical_top.item_ix),
+            bottom_item,
             document: Arc::as_ptr(&self.document) as usize,
-            row_count: self.row_count(),
+            row_count: count,
         }
     }
 
@@ -707,7 +724,7 @@ impl MarkdownPreview {
             self.rows.changed_range(&self.document, &rows, &document)
         {
             if old_range.len() == new_range.len() {
-                self.list_state.remeasure_items(old_range);
+                self.remeasure_items(old_range);
             } else {
                 let top = self.list_state.logical_scroll_top();
                 if old_range.contains(&top.item_ix) {
@@ -784,13 +801,13 @@ impl MarkdownPreview {
             diagrams.sync(&document, &rows, theme, cx)
         });
         for ix in affected_rows {
-            self.list_state.remeasure_items(ix..ix + 1);
+            self.remeasure_items(ix..ix + 1);
         }
     }
 
     pub(crate) fn on_mermaid_rows_updated(&mut self, rows: &[usize], cx: &mut Context<Self>) {
         for &ix in rows {
-            self.list_state.remeasure_items(ix..ix + 1);
+            self.remeasure_items(ix..ix + 1);
         }
         cx.notify();
     }
@@ -808,7 +825,7 @@ impl MarkdownPreview {
         });
         if changed {
             if let Some(ix) = self.mermaid.read(cx).row_for_key(key) {
-                self.list_state.remeasure_items(ix..ix + 1);
+                self.remeasure_items(ix..ix + 1);
             }
             cx.notify();
         }
@@ -825,7 +842,7 @@ impl MarkdownPreview {
         });
         if changed {
             if let Some(ix) = self.mermaid.read(cx).row_for_key(key) {
-                self.list_state.remeasure_items(ix..ix + 1);
+                self.remeasure_items(ix..ix + 1);
             }
             cx.notify();
         }

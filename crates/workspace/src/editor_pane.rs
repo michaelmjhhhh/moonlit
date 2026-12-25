@@ -72,17 +72,26 @@ struct EditorMetricsKey {
     layout: LayoutKey,
     line_height: Option<Pixels>,
     visible_rows: Option<(usize, usize)>,
+    bottom_row: Option<(usize, Pixels, Pixels)>,
     font_size_bits: u32,
 }
 
 impl EditorMetricsKey {
     fn of(editor: &EditorState, font_size: f32) -> Self {
+        let bottom_row = editor.text_bounds().and_then(|text_bounds| {
+            let viewport_bottom = editor.input_bounds().bottom() - text_bounds.top();
+            editor
+                .laid_out_row_bounds()
+                .filter(|&(_, top, bottom)| top < viewport_bottom && bottom > top)
+                .last()
+        });
         Self {
             layout: LayoutKey::of(editor),
             line_height: editor.line_height(),
             visible_rows: editor
                 .visible_row_range()
                 .map(|rows| (rows.start, rows.end)),
+            bottom_row,
             font_size_bits: font_size.to_bits(),
         }
     }
