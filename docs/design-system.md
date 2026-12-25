@@ -126,6 +126,7 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
 
 - `chrome::divider_color`: `muted_foreground` at `0.22` opacity (tab dividers, sidebar switch dividers).
 - `chrome::sidebar_icon_color`: `foreground` when selected, `sidebar_foreground` at `0.68` opacity otherwise.
+- The Git commit box on a translucent sidebar uses `background` at 28% opacity in Light and `sidebar_accent` in Dark. Its resting border uses `chrome::divider_color` and the disabled Commit button uses the ghost style. Opaque sidebars keep the standard input surface. Focus uses `ring` in both cases.
 - `chrome::sunken_sidebar_bg`: `sidebar` at `0.78` (light) / `0.80` (dark) opacity on non-fullscreen macOS; opaque `sidebar` elsewhere.
 - Markdown preview (`blocks.rs`, `Palette::from_theme`):
   - `code_chip`: `foreground` at `4.5%` (light) / `9%` (dark), `code_chip_border`: `foreground` at `10%` / `14%`.

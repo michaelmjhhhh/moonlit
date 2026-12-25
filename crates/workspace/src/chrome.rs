@@ -33,9 +33,13 @@ pub(crate) fn sidebar_icon_color(selected: bool, cx: &App) -> Hsla {
     }
 }
 
+pub(crate) fn sidebar_is_translucent(window: &Window) -> bool {
+    cfg!(target_os = "macos") && !window.is_fullscreen()
+}
+
 pub(crate) fn sunken_sidebar_bg(window: &Window, cx: &App) -> Hsla {
     let theme = cx.theme();
-    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+    if sidebar_is_translucent(window) {
         let opacity = if theme.is_dark() { 0.80 } else { 0.78 };
         theme.sidebar.opacity(opacity)
     } else {
