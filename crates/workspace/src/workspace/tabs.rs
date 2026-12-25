@@ -249,7 +249,7 @@ impl Workspace {
             }
             return;
         }
-        self.home_open = false;
+        self.close_home_quietly(cx);
         self.active_tab = ix;
         self.show_active_tab(window, cx);
     }

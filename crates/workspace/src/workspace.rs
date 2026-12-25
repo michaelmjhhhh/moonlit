@@ -621,6 +621,13 @@ impl Workspace {
         self.set_home_open(!self.home_open, window, cx);
     }
 
+    pub(super) fn close_home_quietly(&mut self, cx: &mut Context<Self>) {
+        if self.home_open {
+            self.home_open = false;
+            self.home.update(cx, |home, cx| home.set_active(false, cx));
+        }
+    }
+
     pub(super) fn set_home_open(
         &mut self,
         open: bool,
@@ -637,8 +644,8 @@ impl Workspace {
         self.home_open = open;
         if open {
             self.set_settings_open(false, window, cx);
-            self.home.update(cx, |home, cx| home.refresh(cx));
         }
+        self.home.update(cx, |home, cx| home.set_active(open, cx));
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -665,6 +672,7 @@ impl Workspace {
         let Session { folder, file } = crate::session_file::saved(cx);
         if folder.is_none() && file.is_none() {
             self.home_open = true;
+            self.home.update(cx, |home, cx| home.set_active(true, cx));
             return;
         }
         if let Some(path) = folder {
@@ -778,8 +786,10 @@ impl Workspace {
                         this.select_note(path, target, window, cx);
                     }
                     Ok((path, text, stamp)) => {
+                        let leaving_home = this.home_open;
                         let previous_focus = match target {
-                            NoteTarget::Current => window.focused(cx),
+                            NoteTarget::Current if !leaving_home => window.focused(cx),
+                            NoteTarget::Current => None,
                             NoteTarget::Tab | NoteTarget::Beside => {
                                 if this.is_busy() {
                                     return;
@@ -861,7 +871,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.home_open = false;
+        self.close_home_quietly(cx);
         self.tab()
             .editor
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
@@ -1097,7 +1107,7 @@ impl Workspace {
 
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_some() {
-            self.home_open = false;
+            self.close_home_quietly(cx);
             self.prompt_create_file(window, cx);
         } else if self.home_open && self.has_blank_only_tab(cx) {
             self.set_home_open(false, window, cx);
@@ -1622,7 +1632,7 @@ impl Workspace {
                         this.discover_repository(path.clone(), cx);
                         this.folder = Some(path);
                         if reveal {
-                            this.home_open = false;
+                            this.close_home_quietly(cx);
                         }
                         this.refresh_search(window, cx);
                         this.sidebar_visible |= reveal;
@@ -3122,7 +3132,7 @@ impl Workspace {
             self.close_diff(window, cx);
         }
         let leaving_home = self.home_open;
-        self.home_open = false;
+        self.close_home_quietly(cx);
         if self.layout == layout && !leaving_home {
             return;
         }
@@ -4036,10 +4046,17 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_preview))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.showing_diff() {
+                if this.home_open {
+                    if this.folder.is_some()
+                        || !this.has_blank_only_tab(cx)
+                        || this.showing_diff()
+                    {
+                        this.set_home_open(false, window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                } else if this.showing_diff() {
                     this.close_diff(window, cx);
-                } else if this.home_open && (this.folder.is_some() || !this.is_pristine(cx)) {
-                    this.set_home_open(false, window, cx);
                 } else {
                     cx.propagate();
                 }

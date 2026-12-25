@@ -1,12 +1,16 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime};
 
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{
@@ -19,20 +23,21 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Corners, FocusHandle, Focusable,
-    FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Path as GpuiPath,
-    PathBuilder, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, canvas, div, linear_color_stop, linear_gradient,
-    point, prelude::FluentBuilder as _, px, size,
+    Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Corners, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Path as GpuiPath, PathBuilder, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _,
+    px, size,
 };
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::{
     NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
 };
 use crate::KEY_CONTEXT as WORKSPACE_KEY_CONTEXT;
 use crate::folder::is_markdown;
-use crate::recent_folders::{self, Label, RecentFolder};
+use crate::recent_folders::{self, Label};
 
 pub(crate) const KEY_CONTEXT: &str = "Home";
 pub(crate) const BINDING_CONTEXT: &str = "Workspace > Home";
@@ -53,6 +58,7 @@ const TAB_RATIO: f32 = 0.06;
 const PAPERS: usize = 3;
 const CARD_ASPECT: f32 = 264. / 236.;
 const MAX_SCAN_DEPTH: usize = 12;
+const MAX_SCAN_ENTRIES: usize = 10_000;
 const MAX_PREVIEW_BYTES: usize = 4096;
 const MAX_EXCERPT_CHARS: usize = 180;
 const MAX_TITLE_CHARS: usize = 96;
@@ -231,17 +237,6 @@ impl CardPalette {
 }
 
 #[derive(Clone, Copy)]
-struct CardFrame {
-    w: f32,
-    h: f32,
-    rem: Pixels,
-    palette: CardPalette,
-    animate: bool,
-    focused: bool,
-    now: Instant,
-}
-
-#[derive(Clone, Copy)]
 struct PaperMotion {
     rest: (f32, f32, f32),
     rise: (f32, f32, f32),
@@ -262,196 +257,127 @@ const PAPER_MOTIONS: [PaperMotion; PAPERS] = [
     },
 ];
 
-pub(super) struct HomeView {
-    focus_handle: FocusHandle,
-    scroll_handle: ScrollHandle,
-    previews: HashMap<PathBuf, FolderSnapshot>,
-    scan_task: Option<Task<()>>,
-    scanning: bool,
-    fx: HashMap<PathBuf, FolderFx>,
-    hovered: Option<PathBuf>,
-    selected: Option<PathBuf>,
-    shelf_width: Rc<Cell<Pixels>>,
-    last_cols: Cell<usize>,
-    _subscriptions: Vec<Subscription>,
+struct FolderCard {
+    parent: WeakEntity<HomeView>,
+    home_focus: FocusHandle,
+    path: PathBuf,
+    label: Label,
+    pinned: bool,
+    card_id: SharedString,
+    pin_id: SharedString,
+    more_id: SharedString,
+    a11y_label: SharedString,
+    count_text: SharedString,
+    snapshot: FolderSnapshot,
+    scanned: bool,
+    fx: FolderFx,
+    hovered: bool,
+    selected: bool,
+    card_size: Rc<Cell<(f32, f32)>>,
 }
 
-impl HomeView {
-    pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![recent_folders::observe_in(cx, |this, cx| {
-            this.prune_removed(cx);
-            this.start_scan(cx);
-            cx.notify();
-        })];
-        let mut view = Self {
-            focus_handle: cx.focus_handle(),
-            scroll_handle: ScrollHandle::new(),
-            previews: HashMap::new(),
-            scan_task: None,
-            scanning: false,
-            fx: HashMap::new(),
-            hovered: None,
-            selected: None,
-            shelf_width: Rc::new(Cell::new(Pixels::ZERO)),
-            last_cols: Cell::new(3),
-            _subscriptions: subscriptions,
-        };
-        view.start_scan(cx);
-        view
-    }
-
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_handle.focus(window, cx);
-    }
-
-    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
-        self.prune_removed(cx);
-        self.start_scan(cx);
-        cx.notify();
-    }
-
-    fn prune_removed(&mut self, cx: &App) {
-        let live: HashSet<PathBuf> = recent_folders::recent(cx)
-            .into_iter()
-            .map(|folder| folder.path().to_path_buf())
-            .collect();
-        self.previews.retain(|path, _| live.contains(path));
-        self.fx.retain(|path, _| live.contains(path));
-        if self
-            .hovered
-            .as_ref()
-            .is_some_and(|path| !live.contains(path))
-        {
-            self.hovered = None;
-        }
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|path| !live.contains(path))
-        {
-            self.selected = None;
-        }
-    }
-
-    fn start_scan(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = recent_folders::recent(cx)
-            .into_iter()
-            .map(|folder| folder.path().to_path_buf())
-            .collect();
-        if paths.is_empty() {
-            self.scan_task = None;
-            self.scanning = false;
-            return;
-        }
-        self.scanning = true;
-        let work = cx.background_spawn(async move {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let snapshot = scan_folder_preview(&path);
-                    (path, snapshot)
-                })
-                .collect::<Vec<_>>()
-        });
-        self.scan_task = Some(cx.spawn(async move |this, cx| {
-            let results = work.await;
-            this.update(cx, |this, cx| {
-                this.scan_task = None;
-                this.scanning = false;
-                for (path, snapshot) in results {
-                    this.previews.insert(path, snapshot);
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
-    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let folders = recent_folders::recent(cx);
-        if folders.is_empty() {
-            self.selected = None;
-            return;
-        }
-        let current = self
-            .selected
-            .as_deref()
-            .and_then(|path| folders.iter().position(|folder| folder.path() == path));
-        let next = match current {
-            Some(ix) => {
-                let target = ix as isize + delta;
-                target.clamp(0, folders.len() as isize - 1) as usize
-            }
-            None => {
-                if delta >= 0 {
-                    0
-                } else {
-                    folders.len() - 1
-                }
-            }
-        };
-        self.selected = Some(folders[next].path().to_path_buf());
-        cx.notify();
-    }
-
-    fn open_selected(&mut self, new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let folders = recent_folders::recent(cx);
-        let path = self
-            .selected
-            .take()
-            .or_else(|| folders.first().map(|folder| folder.path().to_path_buf()));
-        let Some(path) = path else {
-            return;
-        };
-        window.dispatch_action(Box::new(OpenRecentFolder { path, new_window }), cx);
-    }
-
-    fn render_card(
-        &mut self,
-        folder: &RecentFolder,
+impl FolderCard {
+    fn new(
+        parent: WeakEntity<HomeView>,
+        home_focus: FocusHandle,
+        path: PathBuf,
         label: Label,
-        frame: CardFrame,
-        moving: &mut bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let CardFrame {
-            w: card_w,
-            h: card_h,
-            rem,
-            palette,
-            animate,
-            focused: _,
-            now,
-        } = frame;
-        let path = folder.path().to_path_buf();
-        let pinned = folder.is_pinned();
-        let is_hovered = self.hovered.as_deref() == Some(path.as_path());
-        let is_selected = frame.focused && self.selected.as_deref() == Some(path.as_path());
+        pinned: bool,
+        card_size: Rc<Cell<(f32, f32)>>,
+    ) -> Self {
+        let display = path.display().to_string();
+        let snapshot = FolderSnapshot {
+            paper_seeds: default_seeds(&path),
+            ..Default::default()
+        };
+        let a11y_label = SharedString::from(folder_display_name(&path));
+        Self {
+            parent,
+            home_focus,
+            path,
+            label,
+            pinned,
+            card_id: SharedString::from(format!("home-folder-{display}")),
+            pin_id: SharedString::from(format!("home-pin-{display}")),
+            more_id: SharedString::from(format!("home-more-{display}")),
+            a11y_label,
+            count_text: "Scanning…".into(),
+            snapshot,
+            scanned: false,
+            fx: FolderFx::new(),
+            hovered: false,
+            selected: false,
+            card_size,
+        }
+    }
 
-        let snapshot = self
-            .previews
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| FolderSnapshot {
-                paper_seeds: default_seeds(&path),
-                ..Default::default()
-            });
+    fn update_metadata(&mut self, label: Label, pinned: bool, cx: &mut Context<Self>) {
+        if self.label != label || self.pinned != pinned {
+            self.label = label;
+            self.pinned = pinned;
+            cx.notify();
+        }
+    }
 
-        let fx = self.fx.entry(path.clone()).or_insert_with(FolderFx::new);
-        let dt = fx
+    fn set_selected(&mut self, selected: bool, cx: &mut Context<Self>) {
+        if self.selected != selected {
+            self.selected = selected;
+            cx.notify();
+        }
+    }
+
+    fn set_snapshot(&mut self, snapshot: FolderSnapshot, cx: &mut Context<Self>) {
+        let changed = !self.scanned || self.snapshot != snapshot;
+        self.scanned = true;
+        if !changed {
+            return;
+        }
+        self.count_text = if snapshot.missing {
+            "Unavailable".into()
+        } else {
+            let count = format_count(snapshot.note_count);
+            if snapshot.note_count == 1 {
+                format!("{count} note").into()
+            } else {
+                format!("{count} notes").into()
+            }
+        };
+        self.a11y_label = SharedString::from(format!(
+            "{}, {}",
+            folder_display_name(&self.path),
+            self.count_text
+        ));
+        self.snapshot = snapshot;
+        cx.notify();
+    }
+}
+
+impl Render for FolderCard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (card_w, card_h) = self.card_size.get();
+        let rem = window.rem_size();
+        let theme = cx.theme();
+        let palette = CardPalette::from_theme(theme);
+        let animate = !cx.reduce_motion();
+        let now = Instant::now();
+        let is_selected = self.selected && self.home_focus.is_focused(window);
+
+        let dt = self
+            .fx
             .last
             .replace(now)
             .map_or(1. / 120., |prev| now.duration_since(prev).as_secs_f32().min(0.032));
-        let target = if is_hovered || is_selected { 1. } else { 0. };
-        fx.open.to = target;
-        for paper in &mut fx.papers {
+        let target = if self.hovered || is_selected { 1. } else { 0. };
+        self.fx.open.to = target;
+        for paper in &mut self.fx.papers {
             paper.to = target;
         }
-        *moving |= fx.settle(dt, animate);
+        if self.fx.settle(dt, animate) {
+            window.request_animation_frame();
+        }
 
-        let open = fx.open.p;
-        let dip = fx.dip.p;
+        let open = self.fx.open.p;
+        let dip = self.fx.dip.p;
         let lift = -5. * open + 3. * dip;
         let lean = 0.03 * card_h * open + 0.05 * card_h * dip;
 
@@ -459,7 +385,7 @@ impl HomeView {
         let ph = 0.64 * card_h;
         let papers = std::array::from_fn(|ix| {
             let PaperMotion { rest, rise } = PAPER_MOTIONS[ix];
-            let progress = fx.papers[ix].p;
+            let progress = self.fx.papers[ix].p;
             let dx = (rest.0 + rise.0 * progress) * card_w;
             let top = (rest.1 + rise.1 * progress) * card_h + lift;
             PaperPose {
@@ -468,7 +394,7 @@ impl HomeView {
                 w: pw,
                 h: ph,
                 rot: (rest.2 + rise.2 * progress).to_radians(),
-                seed: snapshot.paper_seeds[ix],
+                seed: self.snapshot.paper_seeds[ix],
             }
         });
 
@@ -484,10 +410,10 @@ impl HomeView {
         };
 
         let back_pose = pose.clone();
-        let visible_papers = if snapshot.missing {
+        let visible_papers = if self.snapshot.missing {
             0
         } else {
-            snapshot.note_count.min(PAPERS)
+            self.snapshot.note_count.min(PAPERS)
         };
         let back_canvas = canvas(
             |_, _, _| {},
@@ -502,11 +428,10 @@ impl HomeView {
         .inset_0();
 
         let front_paper = pose.papers[0];
-        let theme = cx.theme();
         let paper_text_pad = rem * 0.75;
         let paper_title_size = rem * 0.78;
         let paper_body_size = rem * 0.64;
-        let paper_content = snapshot.latest_note.as_ref().map(|note| {
+        let paper_content = self.snapshot.latest_note.as_ref().map(|note| {
             div()
                 .absolute()
                 .left(px(front_paper.cx - front_paper.w / 2.))
@@ -556,19 +481,6 @@ impl HomeView {
         .absolute()
         .inset_0();
 
-        let count_text: SharedString = if snapshot.missing {
-            "Unavailable".into()
-        } else if self.scanning && !self.previews.contains_key(&path) {
-            "Scanning…".into()
-        } else {
-            let count = format_count(snapshot.note_count);
-            if snapshot.note_count == 1 {
-                format!("{count} note").into()
-            } else {
-                format!("{count} notes").into()
-            }
-        };
-
         let reveal = open.clamp(0., 1.);
         let muted = theme.muted_foreground;
         let fg = theme.foreground;
@@ -578,16 +490,11 @@ impl HomeView {
             theme.background
         };
         let border_color = theme.input;
-
-        let pin_path = path.clone();
-        let menu_path = path.clone();
-        let ctx_path = path.clone();
-        let hover_path = path.clone();
-        let press_path = path.clone();
-        let click_path = path.clone();
-        let card_id = SharedString::from(format!("home-folder-{}", path.display()));
-        let pin_id = SharedString::from(format!("home-pin-{}", path.display()));
-        let more_id = SharedString::from(format!("home-more-{}", path.display()));
+        let pinned = self.pinned;
+        let pin_path = self.path.clone();
+        let menu_path = self.path.clone();
+        let ctx_path = self.path.clone();
+        let click_path = self.path.clone();
 
         let action_buttons = div()
             .absolute()
@@ -599,7 +506,7 @@ impl HomeView {
             .gap_1()
             .opacity(reveal)
             .child(
-                Button::new(pin_id)
+                Button::new(self.pin_id.clone())
                     .xsmall()
                     .outline()
                     .rounded_full()
@@ -624,7 +531,7 @@ impl HomeView {
                     }),
             )
             .child(
-                Button::new(more_id)
+                Button::new(self.more_id.clone())
                     .xsmall()
                     .outline()
                     .rounded_full()
@@ -670,7 +577,7 @@ impl HomeView {
                                     .line_height(rem * 1.15)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(label.name),
+                                    .child(self.label.name.clone()),
                             )
                             .when(pinned, |el| {
                                 el.child(
@@ -691,8 +598,8 @@ impl HomeView {
                             .line_height(rem * 0.95)
                             .text_color(muted)
                             .font_features(tabular_nums())
-                            .child(div().flex_none().child(count_text))
-                            .when_some(label.parents, |el, parents| {
+                            .child(div().flex_none().child(self.count_text.clone()))
+                            .when_some(self.label.parents.clone(), |el, parents| {
                                 el.child(div().flex_none().child("·"))
                                     .child(div().min_w_0().truncate().child(parents))
                             }),
@@ -700,32 +607,26 @@ impl HomeView {
             )
             .child(action_buttons);
 
-        let a11y_label = format!("{}, {}", folder_display_name(&path), snapshot.note_count);
-
         div()
-            .id(card_id)
+            .id(self.card_id.clone())
             .relative()
             .flex_none()
             .w(px(card_w))
             .h(px(card_h))
             .role(gpui_kit::Role::Button)
-            .aria_label(a11y_label)
-            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+            .aria_label(self.a11y_label.clone())
+            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
+                this.hovered = *hovering;
                 if *hovering {
-                    this.hovered = Some(hover_path.clone());
-                    this.selected = None;
-                } else if this.hovered.as_deref() == Some(hover_path.as_path()) {
-                    this.hovered = None;
+                    let _ = this.parent.update(cx, |home, cx| home.clear_selection(cx));
                 }
                 cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(fx) = this.fx.get_mut(&press_path) {
-                        fx.dip.v = 18.;
-                    }
-                    this.selected = None;
+                cx.listener(|this, _, _, cx| {
+                    this.fx.dip.v = 18.;
+                    let _ = this.parent.update(cx, |home, cx| home.clear_selection(cx));
                     cx.notify();
                 }),
             )
@@ -744,7 +645,238 @@ impl HomeView {
             .child(front_canvas)
             .child(label_layer)
             .context_menu(move |menu, _, _| folder_card_menu(menu, &ctx_path, pinned))
-            .into_any_element()
+    }
+}
+
+pub(super) struct HomeView {
+    focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    active: bool,
+    order: Vec<PathBuf>,
+    cards: HashMap<PathBuf, Entity<FolderCard>>,
+    card_size: Rc<Cell<(f32, f32)>>,
+    scan_cancel: Option<Arc<AtomicBool>>,
+    scan_task: Option<Task<()>>,
+    selected: Option<PathBuf>,
+    shelf_width: Rc<Cell<Pixels>>,
+    last_cols: Cell<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HomeView {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![recent_folders::observe_in(cx, |this, cx| {
+            let new_paths = this.sync_cards(cx);
+            if this.active && !new_paths.is_empty() {
+                this.scan_paths(new_paths, false, cx);
+            }
+            cx.notify();
+        })];
+        let mut view = Self {
+            focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            active: false,
+            order: Vec::new(),
+            cards: HashMap::new(),
+            card_size: Rc::new(Cell::new((210., 210. * CARD_ASPECT))),
+            scan_cancel: None,
+            scan_task: None,
+            selected: None,
+            shelf_width: Rc::new(Cell::new(Pixels::ZERO)),
+            last_cols: Cell::new(3),
+            _subscriptions: subscriptions,
+        };
+        view.sync_cards(cx);
+        view
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
+    pub(super) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if active {
+            self.refresh(cx);
+        } else {
+            self.cancel_scan();
+            self.clear_selection(cx);
+        }
+    }
+
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.active {
+            return;
+        }
+        self.clear_selection(cx);
+        self.sync_cards(cx);
+        let paths = self.order.clone();
+        self.scan_paths(paths, true, cx);
+        cx.notify();
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Some(cancel) = self.scan_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.scan_task = None;
+    }
+
+    fn sync_cards(&mut self, cx: &mut Context<Self>) -> Vec<PathBuf> {
+        let folders = recent_folders::recent(cx);
+        let labels = recent_folders::label_parts(&folders);
+        let live: HashSet<PathBuf> = folders
+            .iter()
+            .map(|folder| folder.path().to_path_buf())
+            .collect();
+        self.cards.retain(|path, _| live.contains(path));
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|path| !live.contains(path))
+        {
+            self.selected = None;
+        }
+
+        let parent = cx.weak_entity();
+        let home_focus = self.focus_handle.clone();
+        let mut order = Vec::with_capacity(folders.len());
+        let mut unscanned = Vec::new();
+        for (folder, label) in folders.into_iter().zip(labels) {
+            let path = folder.path().to_path_buf();
+            let pinned = folder.is_pinned();
+            if let Some(card) = self.cards.get(&path) {
+                card.update(cx, |card, cx| card.update_metadata(label, pinned, cx));
+                if !card.read(cx).scanned {
+                    unscanned.push(path.clone());
+                }
+            } else {
+                let card = cx.new(|_| {
+                    FolderCard::new(
+                        parent.clone(),
+                        home_focus.clone(),
+                        path.clone(),
+                        label,
+                        pinned,
+                        self.card_size.clone(),
+                    )
+                });
+                self.cards.insert(path.clone(), card);
+                unscanned.push(path.clone());
+            }
+            order.push(path);
+        }
+        self.order = order;
+        unscanned
+    }
+
+    fn scan_paths(&mut self, paths: Vec<PathBuf>, replace_running: bool, cx: &mut Context<Self>) {
+        if replace_running {
+            self.cancel_scan();
+        } else if self.scan_task.is_some() {
+            // Coalesce into a single scan covering all current folders.
+            self.cancel_scan();
+            let all = self.order.clone();
+            if all.is_empty() {
+                return;
+            }
+            return self.scan_paths(all, true, cx);
+        }
+        if paths.is_empty() {
+            return;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.scan_cancel = Some(cancel.clone());
+        let (tx, mut rx) = mpsc::unbounded();
+        cx.background_spawn({
+            let cancel = cancel.clone();
+            async move {
+                for path in paths {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let snapshot = scan_folder_preview_cancellable(&path, &cancel);
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if tx.unbounded_send((path, snapshot)).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            while let Some((path, snapshot)) = rx.next().await {
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if let Some(card) = this.cards.get(&path) {
+                            card.update(cx, |card, cx| card.set_snapshot(snapshot, cx));
+                        }
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| {
+                this.scan_task = None;
+                this.scan_cancel = None;
+            });
+        }));
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.selected.take()
+            && let Some(card) = self.cards.get(&prev)
+        {
+            card.update(cx, |card, cx| card.set_selected(false, cx));
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.order.is_empty() {
+            self.clear_selection(cx);
+            return;
+        }
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|path| self.order.iter().position(|candidate| candidate == path));
+        let next = match current {
+            Some(ix) => (ix as isize + delta).clamp(0, self.order.len() as isize - 1) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    self.order.len() - 1
+                }
+            }
+        };
+        let next_path = self.order[next].clone();
+        if self.selected.as_ref() != Some(&next_path) {
+            self.clear_selection(cx);
+            if let Some(card) = self.cards.get(&next_path) {
+                card.update(cx, |card, cx| card.set_selected(true, cx));
+            }
+            self.selected = Some(next_path);
+        }
+        let cols = self.last_cols.get().max(1);
+        self.scroll_handle.scroll_to_item(next / cols);
+    }
+
+    fn open_selected(&mut self, new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.selected.clone().or_else(|| self.order.first().cloned());
+        let Some(path) = path else {
+            return;
+        };
+        self.clear_selection(cx);
+        window.dispatch_action(Box::new(OpenRecentFolder { path, new_window }), cx);
     }
 }
 
@@ -805,16 +937,9 @@ impl Focusable for HomeView {
 
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (fg, palette) = {
-            let theme = cx.theme();
-            (theme.foreground, CardPalette::from_theme(theme))
-        };
+        let fg = cx.theme().foreground;
         let rem = window.rem_size();
         let rem_f = f32::from(rem);
-        let folders = recent_folders::recent(cx);
-        let labels = recent_folders::label_parts(&folders);
-        let animate = !cx.reduce_motion();
-        let now = Instant::now();
 
         let header = div()
             .flex()
@@ -871,7 +996,7 @@ impl Render for HomeView {
                     ),
             );
 
-        let body = if folders.is_empty() {
+        let body = if self.order.is_empty() {
             Empty::new()
                 .flex_1()
                 .justify_center()
@@ -933,38 +1058,25 @@ impl Render for HomeView {
             let card_w = ((inner_w - gap_x * (cols.saturating_sub(1)) as f32) / cols as f32)
                 .max(rem_f * 9.5);
             let card_h = card_w * CARD_ASPECT;
+            self.card_size.set((card_w, card_h));
 
-            let frame = CardFrame {
-                w: card_w,
-                h: card_h,
-                rem,
-                palette,
-                animate,
-                focused: self.focus_handle.is_focused(window),
-                now,
-            };
-            let mut moving = false;
-            let mut cards: Vec<AnyElement> = folders
-                .iter()
-                .zip(labels)
-                .map(|(folder, label)| self.render_card(folder, label, frame, &mut moving, cx))
-                .collect();
-            if moving {
-                window.request_animation_frame();
-            }
-
-            let mut rows = Vec::new();
-            while !cards.is_empty() {
-                let take = cards.len().min(cols);
-                let row_cards: Vec<_> = cards.drain(..take).collect();
-                rows.push(
+            let rows: Vec<AnyElement> = self
+                .order
+                .chunks(cols)
+                .map(|chunk| {
                     div()
                         .flex()
+                        .flex_none()
                         .items_start()
                         .gap(px(gap_x))
-                        .children(row_cards),
-                );
-            }
+                        .children(
+                            chunk
+                                .iter()
+                                .filter_map(|path| self.cards.get(path).cloned()),
+                        )
+                        .into_any_element()
+                })
+                .collect();
 
             let width_cell = self.shelf_width.clone();
             let weak = cx.weak_entity();
@@ -986,21 +1098,22 @@ impl Render for HomeView {
             .inset_0();
 
             div()
-                .id("home-shelf")
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .track_scroll(&self.scroll_handle)
-                .overflow_y_scrollbar()
                 .child(measure)
                 .child(
                     div()
+                        .id("home-shelf")
+                        .size_full()
                         .flex()
                         .flex_col()
                         .gap(px(gap_y))
                         .px(px(pad_x))
                         .pt(rem * 0.5)
                         .pb(rem * 1.75)
+                        .track_scroll(&self.scroll_handle)
+                        .overflow_y_scrollbar()
                         .children(rows),
                 )
                 .into_any_element()
@@ -1013,9 +1126,7 @@ impl Render for HomeView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if this.selected.take().is_some() {
-                        cx.notify();
-                    }
+                    this.clear_selection(cx);
                     this.focus(window, cx);
                 }),
             )
@@ -1106,13 +1217,15 @@ impl Workspace {
                 let is_current = !home_open && active_folder == Some(path.as_path());
                 let a11y = label.to_string();
                 let tooltip_path = label.parents.is_some().then(|| {
-                    SharedString::from(match home_prefix
-                        .as_deref()
-                        .and_then(|home| path.strip_prefix(home).ok())
-                    {
-                        Some(rel) => format!("~/{}", rel.display()),
-                        None => path.display().to_string(),
-                    })
+                    SharedString::from(
+                        match home_prefix
+                            .as_deref()
+                            .and_then(|home| path.strip_prefix(home).ok())
+                        {
+                            Some(rel) => format!("~/{}", rel.display()),
+                            None => path.display().to_string(),
+                        },
+                    )
                 });
                 let click_path = path.clone();
                 let ctx_path = path.clone();
@@ -1409,7 +1522,15 @@ fn paint_paper(
         } else {
             full * (0.70 + 0.28 * next())
         };
-        append_rounded_rect(&mut pb, origin, paper.at(pad + len / 2., y), len, 3., 1.5, paper.rot);
+        append_rounded_rect(
+            &mut pb,
+            origin,
+            paper.at(pad + len / 2., y),
+            len,
+            3.,
+            1.5,
+            paper.rot,
+        );
         has_lines = true;
         y += 8.5;
     }
@@ -1532,8 +1653,62 @@ fn folder_display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
-    if !path.is_dir() {
+fn open_regular_nofollow(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NOFOLLOW: i32 = 0x0100;
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "aarch64", target_arch = "arm")
+        ))]
+        const O_NOFOLLOW: i32 = 0o100000;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "aarch64", target_arch = "arm"))
+        ))]
+        const O_NOFOLLOW: i32 = 0o400000;
+        opts.custom_flags(O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    {
+        if fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "symlink preview refused",
+            ));
+        }
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSnapshot {
+    let Ok(root_meta) = fs::symlink_metadata(path) else {
+        return FolderSnapshot {
+            missing: true,
+            note_count: 0,
+            latest_note: None,
+            paper_seeds: default_seeds(path),
+        };
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
         return FolderSnapshot {
             missing: true,
             note_count: 0,
@@ -1542,19 +1717,28 @@ pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
         };
     }
 
-    struct WalkState {
+    struct WalkState<'a> {
+        cancel: &'a AtomicBool,
+        visited: usize,
         note_count: usize,
         recent: Vec<(SystemTime, PathBuf)>,
     }
 
-    fn walk(dir: &Path, depth: usize, state: &mut WalkState) {
-        if depth > MAX_SCAN_DEPTH {
+    fn walk(dir: &Path, depth: usize, state: &mut WalkState<'_>) {
+        if depth > MAX_SCAN_DEPTH
+            || state.visited >= MAX_SCAN_ENTRIES
+            || state.cancel.load(Ordering::Relaxed)
+        {
             return;
         }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            state.visited += 1;
+            if state.visited > MAX_SCAN_ENTRIES || state.cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let name = entry.file_name();
             if name.as_encoded_bytes().starts_with(b".") {
                 continue;
@@ -1562,6 +1746,9 @@ pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
+            if kind.is_symlink() {
+                continue;
+            }
             if kind.is_dir() {
                 walk(&entry.path(), depth + 1, state);
             } else if kind.is_file() && is_markdown(Path::new(&name)) {
@@ -1573,7 +1760,9 @@ pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
                     .unwrap_or(SystemTime::UNIX_EPOCH);
                 state.recent.push((modified, file_path));
                 if state.recent.len() > PAPERS * 4 {
-                    state.recent.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                    state
+                        .recent
+                        .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
                     state.recent.truncate(PAPERS);
                 }
             }
@@ -1581,10 +1770,20 @@ pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
     }
 
     let mut state = WalkState {
+        cancel,
+        visited: 0,
         note_count: 0,
         recent: Vec::new(),
     };
     walk(path, 0, &mut state);
+    if cancel.load(Ordering::Relaxed) {
+        return FolderSnapshot {
+            missing: false,
+            note_count: state.note_count,
+            latest_note: None,
+            paper_seeds: default_seeds(path),
+        };
+    }
     state
         .recent
         .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -1597,8 +1796,8 @@ pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
 
     let latest_note = state
         .recent
-        .first()
-        .map(|(_, note_path)| read_note_preview(note_path));
+        .iter()
+        .find_map(|(_, note_path)| read_note_preview(note_path));
 
     FolderSnapshot {
         missing: false,
@@ -1608,68 +1807,115 @@ pub(super) fn scan_folder_preview(path: &Path) -> FolderSnapshot {
     }
 }
 
-fn read_note_preview(path: &Path) -> NotePreview {
+fn read_note_preview(path: &Path) -> Option<NotePreview> {
+    let file = open_regular_nofollow(path).ok()?;
     let mut buf = Vec::new();
-    if let Ok(file) = File::open(path) {
-        let _ = file.take(MAX_PREVIEW_BYTES as u64).read_to_end(&mut buf);
-    }
-    let text = String::from_utf8_lossy(&buf);
-    extract_note_preview(path, &text)
+    let _ = file.take(MAX_PREVIEW_BYTES as u64).read_to_end(&mut buf);
+    // Drop a trailing incomplete UTF-8 sequence if the byte cap split a multi-byte character.
+    let slice = match std::str::from_utf8(&buf) {
+        Ok(valid) => valid.to_string(),
+        Err(err) if err.error_len().is_none() => {
+            String::from_utf8_lossy(&buf[..err.valid_up_to()]).into_owned()
+        }
+        Err(_) => String::from_utf8_lossy(&buf).into_owned(),
+    };
+    Some(extract_note_preview(path, &slice))
 }
 
 fn extract_note_preview(path: &Path, raw: &str) -> NotePreview {
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let (frontmatter_title, body) = split_frontmatter(content);
 
-    let mut title: Option<String> = None;
+    let mut title = String::new();
+    let mut has_heading_title = false;
+    let mut in_title_heading = false;
     let mut excerpt = String::new();
-    let mut in_code_fence = false;
+    let mut excerpt_chars = 0usize;
+    let mut skip_depth = 0usize;
 
-    for raw_line in body.lines() {
-        let line = raw_line.trim();
-        if line.starts_with("```") || line.starts_with("~~~") {
-            in_code_fence = !in_code_fence;
-            continue;
-        }
-        if in_code_fence || line.is_empty() {
-            continue;
-        }
-        if is_thematic_break(line) {
-            continue;
-        }
-        if title.is_none()
-            && let Some(heading) = strip_atx_heading(line)
-        {
-            let clean = strip_inline_markdown(heading);
-            if !clean.is_empty() {
-                title = Some(truncate_chars(&clean, MAX_TITLE_CHARS));
-                continue;
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    for event in Parser::new_ext(body, options) {
+        match event {
+            Event::Start(Tag::Heading { .. })
+                if !has_heading_title && excerpt.is_empty() && skip_depth == 0 =>
+            {
+                in_title_heading = true;
             }
-        }
-        if excerpt.chars().count() >= MAX_EXCERPT_CHARS {
-            if title.is_some() {
-                break;
+            Event::End(TagEnd::Heading(_)) if in_title_heading => {
+                in_title_heading = false;
+                let trimmed = collapse_whitespace(&title);
+                if !trimmed.is_empty() {
+                    title = trimmed;
+                    has_heading_title = true;
+                } else {
+                    title.clear();
+                }
             }
-            continue;
+            Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::Image { .. }
+                | Tag::HtmlBlock
+                | Tag::MetadataBlock(_)
+                | Tag::FootnoteDefinition(_),
+            ) => {
+                skip_depth += 1;
+            }
+            Event::End(
+                TagEnd::CodeBlock
+                | TagEnd::Image
+                | TagEnd::HtmlBlock
+                | TagEnd::MetadataBlock(_)
+                | TagEnd::FootnoteDefinition,
+            ) => {
+                skip_depth = skip_depth.saturating_sub(1);
+            }
+            Event::Text(text) | Event::Code(text) if skip_depth == 0 => {
+                if in_title_heading {
+                    title.push_str(&text);
+                } else if excerpt_chars <= MAX_EXCERPT_CHARS {
+                    push_normalized(&mut excerpt, &mut excerpt_chars, &text, MAX_EXCERPT_CHARS + 1);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if skip_depth == 0 => {
+                if in_title_heading {
+                    title.push(' ');
+                } else if !excerpt.is_empty() && !excerpt.ends_with(' ') {
+                    excerpt.push(' ');
+                    excerpt_chars += 1;
+                }
+            }
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::BlockQuote(_)
+                | TagEnd::TableCell
+                | TagEnd::TableRow,
+            ) if skip_depth == 0 && !in_title_heading => {
+                if !excerpt.is_empty() && !excerpt.ends_with(' ') {
+                    excerpt.push(' ');
+                    excerpt_chars += 1;
+                }
+                if excerpt_chars > MAX_EXCERPT_CHARS {
+                    break;
+                }
+            }
+            _ => {}
         }
-        let cleaned = clean_body_line(line);
-        if cleaned.is_empty() {
-            continue;
-        }
-        if !excerpt.is_empty() {
-            excerpt.push(' ');
-        }
-        excerpt.push_str(&cleaned);
     }
 
-    let fallback_title = frontmatter_title.unwrap_or_else(|| {
-        path.file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".to_string())
-    });
+    let resolved_title = if has_heading_title {
+        title
+    } else {
+        frontmatter_title.unwrap_or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".to_string())
+        })
+    };
 
     NotePreview {
-        title: truncate_chars(&title.unwrap_or(fallback_title), MAX_TITLE_CHARS).into(),
+        title: truncate_chars(&resolved_title, MAX_TITLE_CHARS).into(),
         excerpt: truncate_chars(excerpt.trim(), MAX_EXCERPT_CHARS).into(),
     }
 }
@@ -1700,118 +1946,32 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
             }
         }
     }
-    (None, text)
+    // Truncated or unclosed frontmatter: never leak YAML metadata into the body excerpt.
+    (fm_title, "")
 }
 
-fn strip_atx_heading(line: &str) -> Option<&str> {
-    let hashes = line.bytes().take_while(|&b| b == b'#').count();
-    if hashes == 0 || hashes > 6 {
-        return None;
-    }
-    let after = &line[hashes..];
-    if !after.starts_with(' ') && !after.starts_with('\t') {
-        return None;
-    }
-    Some(after.trim().trim_end_matches('#').trim())
-}
-
-fn is_thematic_break(line: &str) -> bool {
-    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 3
-        && (compact.chars().all(|c| c == '-')
-            || compact.chars().all(|c| c == '*')
-            || compact.chars().all(|c| c == '_'))
-}
-
-fn clean_body_line(line: &str) -> String {
-    let mut s = line.trim();
-    if s.starts_with("<!--") || s.starts_with("|--") || s.starts_with("|-") {
-        return String::new();
-    }
-    while let Some(rest) = s.strip_prefix('>') {
-        s = rest.trim_start();
-    }
-    if let Some(heading) = strip_atx_heading(s) {
-        s = heading;
-    } else if let Some(rest) = s
-        .strip_prefix("- [ ] ")
-        .or_else(|| s.strip_prefix("- [x] "))
-        .or_else(|| s.strip_prefix("- [X] "))
-        .or_else(|| s.strip_prefix("- "))
-        .or_else(|| s.strip_prefix("* "))
-        .or_else(|| s.strip_prefix("+ "))
-    {
-        s = rest.trim_start();
-    } else {
-        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if digits > 0
-            && let Some(after) = s[digits..]
-                .strip_prefix(". ")
-                .or_else(|| s[digits..].strip_prefix(") "))
-        {
-            s = after.trim_start();
+fn push_normalized(out: &mut String, count: &mut usize, input: &str, limit: usize) {
+    for ch in input.chars() {
+        if *count >= limit {
+            break;
         }
-    }
-    strip_inline_markdown(s)
-}
-
-fn strip_inline_markdown(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        // Skip markdown images ![alt](url)
-        if ch == '!'
-            && chars.get(i + 1) == Some(&'[')
-            && let Some(close_bracket) = chars[i + 2..].iter().position(|&c| c == ']')
-        {
-            let after = i + 2 + close_bracket + 1;
-            if chars.get(after) == Some(&'(')
-                && let Some(close_paren) = chars[after + 1..].iter().position(|&c| c == ')')
-            {
-                i = after + 1 + close_paren + 1;
-                continue;
-            }
-        }
-        // Unwrap markdown links [label](url) -> label
-        if ch == '['
-            && let Some(close_bracket) = chars[i + 1..].iter().position(|&c| c == ']')
-        {
-            let after = i + 1 + close_bracket + 1;
-            if chars.get(after) == Some(&'(')
-                && let Some(close_paren) = chars[after + 1..].iter().position(|&c| c == ')')
-            {
-                for &inner in &chars[i + 1..i + 1 + close_bracket] {
-                    if !matches!(inner, '*' | '_' | '`' | '~') {
-                        out.push(inner);
-                    }
-                }
-                i = after + 1 + close_paren + 1;
-                continue;
-            }
-        }
-        if matches!(ch, '*' | '_' | '`' | '~') {
-            i += 1;
-            continue;
-        }
-        out.push(ch);
-        i += 1;
-    }
-    let mut collapsed = String::with_capacity(out.len());
-    let mut prev_space = false;
-    for ch in out.trim().chars() {
         if ch.is_whitespace() {
-            if !prev_space {
-                collapsed.push(' ');
-                prev_space = true;
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+                *count += 1;
             }
         } else {
-            collapsed.push(ch);
-            prev_space = false;
+            out.push(ch);
+            *count += 1;
         }
     }
-    collapsed
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut count = 0;
+    push_normalized(&mut out, &mut count, input, usize::MAX);
+    out.trim_end().to_string()
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -1864,16 +2024,44 @@ mod tests {
     }
 
     #[test]
+    fn preserves_csharp_heading_and_snake_case_identifiers() {
+        let doc = "# Learning C#\n\nCall `compute_hash` on `snake_case_name` and plain snake_case words.\n";
+        let preview = extract_note_preview(Path::new("csharp.md"), doc);
+        assert_eq!(preview.title.as_ref(), "Learning C#");
+        assert_eq!(
+            preview.excerpt.as_ref(),
+            "Call compute_hash on snake_case_name and plain snake_case words."
+        );
+    }
+
+    #[test]
+    fn truncated_frontmatter_never_leaks_into_excerpt() {
+        let doc = format!(
+            "---\ntitle: \"Long YAML\"\ndescription: {}\n",
+            "x".repeat(5000)
+        );
+        let preview = extract_note_preview(Path::new("yaml.md"), &doc[..MAX_PREVIEW_BYTES]);
+        assert_eq!(preview.title.as_ref(), "Long YAML");
+        assert_eq!(preview.excerpt.as_ref(), "");
+    }
+
+    #[test]
     fn falls_back_to_frontmatter_or_filename_when_no_heading() {
         let with_fm = "---\ntitle: \"Field Notes\"\n---\nClear dry air after the cold front.\n";
         let preview = extract_note_preview(Path::new("2026-12-24.md"), with_fm);
         assert_eq!(preview.title.as_ref(), "Field Notes");
-        assert_eq!(preview.excerpt.as_ref(), "Clear dry air after the cold front.");
+        assert_eq!(
+            preview.excerpt.as_ref(),
+            "Clear dry air after the cold front."
+        );
 
         let plain = "Just a quick paragraph without heading.";
         let preview = extract_note_preview(Path::new("scratch-pad.md"), plain);
         assert_eq!(preview.title.as_ref(), "scratch-pad");
-        assert_eq!(preview.excerpt.as_ref(), "Just a quick paragraph without heading.");
+        assert_eq!(
+            preview.excerpt.as_ref(),
+            "Just a quick paragraph without heading."
+        );
     }
 
     #[test]
@@ -1887,11 +2075,32 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(dir.0.join("sub/beta.md"), "# Beta\nLatest note body.").unwrap();
 
-        let snapshot = scan_folder_preview(&dir.0);
+        let cancel = AtomicBool::new(false);
+        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel);
         assert!(!snapshot.missing);
         assert_eq!(snapshot.note_count, 2);
         let latest = snapshot.latest_note.expect("latest note");
         assert_eq!(latest.title.as_ref(), "Beta");
         assert_eq!(latest.excerpt.as_ref(), "Latest note body.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_symlinked_markdown_files_and_refuses_nofollow_open() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new("symlink");
+        let outside = TempDir::new("outside");
+        let secret = outside.0.join("secret.md");
+        fs::write(&secret, "# Outside Secret\nDo not read.").unwrap();
+        let link = dir.0.join("leak.md");
+        symlink(&secret, &link).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel);
+        assert!(!snapshot.missing);
+        assert_eq!(snapshot.note_count, 0);
+        assert!(snapshot.latest_note.is_none());
+        assert!(open_regular_nofollow(&link).is_err());
     }
 }

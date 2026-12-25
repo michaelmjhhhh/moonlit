@@ -564,6 +564,7 @@ impl Workspace {
         if view.needs_repository() && !self.has_repository() {
             return;
         }
+        self.close_home_quietly(cx);
         if view != SidebarView::Files {
             self.commit_rename(false, window, cx);
         }
