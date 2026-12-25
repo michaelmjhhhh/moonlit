@@ -968,7 +968,9 @@ impl Focusable for HomeView {
 
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fg = cx.theme().foreground;
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
         let rem = window.rem_size();
         let rem_f = f32::from(rem);
 
@@ -993,12 +995,13 @@ impl Render for HomeView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .h_7()
                     .child(
                         Button::new("home-new-note")
                             .small()
-                            .outline()
+                            .ghost()
+                            .text_color(muted_fg)
                             .icon(AssetIcon::FilePlus)
                             .label("New Note")
                             .tooltip_with_action(
@@ -1013,7 +1016,8 @@ impl Render for HomeView {
                     .child(
                         Button::new("home-open-folder")
                             .small()
-                            .outline()
+                            .ghost()
+                            .text_color(muted_fg)
                             .icon(IconName::FolderOpen)
                             .label("Open Folder…")
                             .tooltip_with_action(

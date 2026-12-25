@@ -45,43 +45,24 @@ pub(crate) fn sunken_sidebar_bg(window: &Window, cx: &App) -> Hsla {
 
 pub(crate) fn plane_shadow(sliding_peak: f32, cx: &App) -> Vec<BoxShadow> {
     let dark = cx.theme().is_dark();
-    if dark {
-        let slide = 0.20 * sliding_peak;
-        vec![
-            BoxShadow {
-                color: white().opacity(0.06),
-                offset: point(px(-0.5), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: false,
-            },
-            BoxShadow {
-                color: black().opacity(0.32 + slide),
-                offset: point(px(-2. - 4. * sliding_peak), px(0.)),
-                blur_radius: px(10. + 4. * sliding_peak),
-                spread_radius: px(-2.),
-                inset: false,
-            },
-        ]
-    } else {
-        let slide = 0.05 * sliding_peak;
-        vec![
-            BoxShadow {
-                color: black().opacity(0.05),
-                offset: point(px(-0.5), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: false,
-            },
-            BoxShadow {
-                color: black().opacity(0.035 + slide),
-                offset: point(px(-1. - 4. * sliding_peak), px(0.)),
-                blur_radius: px(6. + 6. * sliding_peak),
-                spread_radius: px(-1.),
-                inset: false,
-            },
-        ]
+    let (hairline_opacity, slide_opacity) = if dark { (0.60, 0.24) } else { (0.08, 0.08) };
+    let mut shadows = vec![BoxShadow {
+        color: black().opacity(hairline_opacity),
+        offset: point(px(-0.5), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(0.),
+        inset: false,
+    }];
+    if sliding_peak > 0. {
+        shadows.push(BoxShadow {
+            color: black().opacity(slide_opacity * sliding_peak),
+            offset: point(px(-3. * sliding_peak), px(0.)),
+            blur_radius: px(8. * sliding_peak),
+            spread_radius: px(-1.),
+            inset: false,
+        });
     }
+    shadows
 }
 
 pub(crate) fn floating_surface_shadow(cx: &App) -> Vec<BoxShadow> {

@@ -155,11 +155,11 @@ Base radii are set in `moonlit.json` and exposed as `theme.radius` and `theme.ra
 
 ## 4. Shadow Ladder
 
-All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and floating surfaces pair a crisp `0.5px` ring (hairline) with a tuned drop shadow; the canvas plane casts a leftward `-0.5px` edge line plus shade over the sunken sidebar.
+All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and floating surfaces pair a crisp `0.5px` ring (hairline) with a tuned drop shadow; the canvas plane casts a crisp leftward `-0.5px` hairline edge (plus a dynamic shade while sliding) over the sunken sidebar.
 
 | Level | Helper | Light | Dark | Usage |
 |---|---|---|---|---|
-| 0 — Plane | `chrome::plane_shadow(sliding_peak, cx)` | `-0.5px 0 0` black 5% + `-(1+4p)px 0 (6+6p)px -1px` black `(3.5+5p)%` | `-0.5px 0 0` white 6% + `-(2+4p)px 0 (10+4p)px -2px` black `(32+20p)%` | Left edge of the full-bleed document, Home, and Settings canvas over the sunken sidebar |
+| 0 — Plane | `chrome::plane_shadow(sliding_peak, cx)` | `-0.5px 0 0` black 8% (no resting blur; while sliding, `-3p px 0 8p px -1px` black `8p%`) | `-0.5px 0 0` black 60% (no resting blur; while sliding, `-3p px 0 8p px -1px` black `24p%`) | Left edge of the full-bleed document, Home, and Settings canvas over the sunken sidebar |
 | 1 — Segment | `chrome::segment_shadow(cx)` | `0 0 0 0.5px` black 6% + `0 1px 2px` black 6% | None | Active button inside the title-bar layout segmented control |
 | 1 — Card | `chrome::card_edge_shadow(cx)` | `0 0 0 0.5px` black 8% + `0 1px 2px` black 4% | `0 0 0 0.5px` white 11% + `0 1px 2px` black 30% | Resting elevated cards in Settings |
 | 2 — Floating | `chrome::floating_surface_shadow(cx)` | `0 0 0 0.5px` black 8% + `0 2px 4px -1px` black 5% + `0 8px 16px -4px` black 11% | `0 0 0 0.5px` white 14% + `0 10px 20px -6px` black 48% | Find bar, Slash menu & preview, drag chips, drop-zone hint pills |

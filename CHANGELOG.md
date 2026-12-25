@@ -31,6 +31,11 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Use quiet borderless ghost buttons for the Home header's New Note and Open Folder actions.
+- Replace the resting sidebar/canvas blur shadow with a crisp hairline edge in light and dark mode (keeping dynamic shadow only while sliding).
+
 ### Fixed
 
 - Keep the macOS window control buttons aligned with the title bar and steady when entering or exiting full screen.
