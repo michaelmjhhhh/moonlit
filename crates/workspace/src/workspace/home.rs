@@ -797,7 +797,6 @@ impl HomeView {
             self.cancel_scan();
             paths
         } else if self.scan_task.is_some() {
-            // Merge only remaining in-flight paths with newly added ones, preserving completed cards.
             let mut combined: Vec<PathBuf> = self
                 .order
                 .iter()
@@ -1751,6 +1750,16 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         };
     }
 
+    let Ok(root_entries) = fs::read_dir(path) else {
+        return FolderSnapshot {
+            missing: true,
+            truncated: false,
+            note_count: 0,
+            latest_note: None,
+            paper_seeds: default_seeds(path),
+        };
+    };
+
     struct WalkState<'a> {
         cancel: &'a AtomicBool,
         visited: usize,
@@ -1759,21 +1768,15 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         recent: Vec<(SystemTime, PathBuf)>,
     }
 
-    fn walk(dir: &Path, depth: usize, state: &mut WalkState<'_>) {
-        if state.cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        if depth > MAX_SCAN_DEPTH || state.visited >= MAX_SCAN_ENTRIES {
-            state.truncated = true;
-            return;
-        }
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+    fn walk_entries(entries: fs::ReadDir, depth: usize, state: &mut WalkState<'_>) {
+        for entry in entries {
             if state.cancel.load(Ordering::Relaxed) {
                 return;
             }
+            let Ok(entry) = entry else {
+                state.truncated = true;
+                continue;
+            };
             state.visited += 1;
             if state.visited > MAX_SCAN_ENTRIES {
                 state.truncated = true;
@@ -1784,6 +1787,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
+                state.truncated = true;
                 continue;
             };
             if kind.is_symlink() {
@@ -1809,6 +1813,21 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         }
     }
 
+    fn walk(dir: &Path, depth: usize, state: &mut WalkState<'_>) {
+        if state.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if depth > MAX_SCAN_DEPTH || state.visited >= MAX_SCAN_ENTRIES {
+            state.truncated = true;
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            state.truncated = true;
+            return;
+        };
+        walk_entries(entries, depth, state);
+    }
+
     let mut state = WalkState {
         cancel,
         visited: 0,
@@ -1816,7 +1835,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         note_count: 0,
         recent: Vec::new(),
     };
-    walk(path, 0, &mut state);
+    walk_entries(root_entries, 0, &mut state);
     if cancel.load(Ordering::Relaxed) {
         return FolderSnapshot {
             missing: false,
@@ -1854,7 +1873,6 @@ fn read_note_preview(path: &Path) -> Option<NotePreview> {
     let file = open_regular_nofollow(path).ok()?;
     let mut buf = Vec::new();
     let _ = file.take(MAX_PREVIEW_BYTES as u64).read_to_end(&mut buf);
-    // Drop a trailing incomplete UTF-8 sequence if the byte cap split a multi-byte character.
     let slice = match std::str::from_utf8(&buf) {
         Ok(valid) => valid.to_string(),
         Err(err) if err.error_len().is_none() => {
@@ -1989,7 +2007,6 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
             }
         }
     }
-    // Truncated or unclosed frontmatter: never leak YAML metadata into the body excerpt.
     (fm_title, "")
 }
 
