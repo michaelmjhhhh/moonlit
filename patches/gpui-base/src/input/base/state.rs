@@ -787,30 +787,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             // Blink the cursor when the window is active and visible, stop when it's not.
             cx.observe_window_activation(window, |input, window, cx| {
-                let visible = window.visibility() == gpui::WindowVisibility::Visible;
-                if window.is_window_active() && visible && input.focus_handle.is_focused(window) {
-                    input.blink_cursor.update(cx, |blink_cursor, cx| {
-                        blink_cursor.start(cx);
-                    });
-                } else {
-                    input.blink_cursor.update(cx, |blink_cursor, cx| {
-                        blink_cursor.stop(cx);
-                    });
-                }
+                input.sync_blink_cursor(window, cx);
             }),
-            cx.observe_window_visibility(window, |input, visibility, window, cx| {
-                if visibility == gpui::WindowVisibility::Visible
-                    && window.is_window_active()
-                    && input.focus_handle.is_focused(window)
-                {
-                    input.blink_cursor.update(cx, |blink_cursor, cx| {
-                        blink_cursor.start(cx);
-                    });
-                } else {
-                    input.blink_cursor.update(cx, |blink_cursor, cx| {
-                        blink_cursor.stop(cx);
-                    });
-                }
+            cx.observe_window_visibility(window, |input, _, window, cx| {
+                input.sync_blink_cursor(window, cx);
             }),
             cx.on_focus(&focus_handle, window, Self::on_focus),
             cx.on_blur(&focus_handle, window, Self::on_blur),
@@ -1449,10 +1429,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.focus(window, cx);
     }
 
+    fn window_allows_blink(window: &Window, cx: &App) -> bool {
+        (cx.is_test() || window.is_window_active())
+            && window.visibility() == gpui::WindowVisibility::Visible
+    }
+
+    fn sync_blink_cursor(&self, window: &Window, cx: &mut Context<Self>) {
+        if Self::window_allows_blink(window, cx) && self.focus_handle.is_focused(window) {
+            self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+        } else {
+            self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+        }
+    }
+
     /// Focus the input field.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
-        if window.visibility() == gpui::WindowVisibility::Visible {
+        if Self::window_allows_blink(window, cx) {
             self.blink_cursor.update(cx, |cursor, cx| {
                 cursor.start(cx);
             });
@@ -3605,7 +3598,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     fn on_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.visibility() == gpui::WindowVisibility::Visible {
+        if Self::window_allows_blink(window, cx) {
             self.blink_cursor.update(cx, |cursor, cx| {
                 cursor.start(cx);
             });

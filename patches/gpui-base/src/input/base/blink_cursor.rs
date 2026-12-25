@@ -46,16 +46,15 @@ impl BlinkCursor {
 
     /// Start the blinking
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
-        let was_active = self.active;
         self.active = true;
         self.remaining_blinks = MAX_IDLE_BLINKS;
         if self.suppressed {
             return;
         }
-        if !was_active {
-            self.visible = false;
-            self.paused = false;
-        }
+        // Reset to hidden before toggling so repeated `start` calls (including
+        // after an idle timeout) always show the cursor immediately.
+        self.visible = false;
+        self.paused = false;
         self.blink(self.epoch, cx);
     }
 

@@ -67,6 +67,27 @@ struct CaretOrigin {
     line_height: Pixels,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct EditorMetricsKey {
+    layout: LayoutKey,
+    line_height: Option<Pixels>,
+    visible_rows: Option<(usize, usize)>,
+    font_size_bits: u32,
+}
+
+impl EditorMetricsKey {
+    fn of(editor: &EditorState, font_size: f32) -> Self {
+        Self {
+            layout: LayoutKey::of(editor),
+            line_height: editor.line_height(),
+            visible_rows: editor
+                .visible_row_range()
+                .map(|rows| (rows.start, rows.end)),
+            font_size_bits: font_size.to_bits(),
+        }
+    }
+}
+
 pub(crate) struct EditorPane {
     editor: Entity<EditorState>,
     typography: Entity<Typography>,
@@ -76,7 +97,7 @@ pub(crate) struct EditorPane {
     readonly: bool,
     laid_out_text: Rc<RefCell<Rope>>,
     laid_out_size: Rc<Cell<f32>>,
-    last_layout: Rc<Cell<Option<LayoutKey>>>,
+    last_layout: Rc<Cell<Option<EditorMetricsKey>>>,
     scroll_anchor: Rc<Cell<Option<ScrollAnchor>>>,
     preview: Entity<MarkdownPreview>,
     sync_preview: bool,
@@ -1307,8 +1328,11 @@ impl EditorPane {
             .repeat_find(false, window, cx));
         let div = on!(div, vim::RepeatFindReversed, |this, window, cx| this
             .repeat_find(true, window, cx));
-        let div = on!(div, vim::WindowTop, |this, window, cx| this
-            .window_motion(ScreenPlace::Top, window, cx));
+        let div = on!(div, vim::WindowTop, |this, window, cx| this.window_motion(
+            ScreenPlace::Top,
+            window,
+            cx
+        ));
         let div = on!(div, vim::WindowMiddle, |this, window, cx| this
             .window_motion(ScreenPlace::Middle, window, cx));
         let div = on!(div, vim::WindowBottom, |this, window, cx| this
@@ -1671,7 +1695,7 @@ impl Render for EditorPane {
                         if let Some(sync) = &sync {
                             sync.paint(&editor, window, cx);
                         }
-                        let layout = LayoutKey::of(editor.read(cx));
+                        let layout = EditorMetricsKey::of(editor.read(cx), size);
                         if last_layout.get() != Some(layout) {
                             last_layout.set(Some(layout));
                             let pane = pane.clone();

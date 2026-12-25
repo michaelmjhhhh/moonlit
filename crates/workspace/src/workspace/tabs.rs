@@ -377,10 +377,9 @@ impl Workspace {
         self.update_outline(true, cx);
         self.sync_outline_position(cx);
         self.count_selection(cx);
-        self.scroll_metrics
-            .update(cx, |metrics, cx| {
-                metrics.set_panes(editor, editor_pane, preview, cx)
-            });
+        self.scroll_metrics.update(cx, |metrics, cx| {
+            metrics.set_panes(editor, editor_pane, preview, cx)
+        });
         if let Some(entry) = self
             .tab_entries()
             .iter()
@@ -958,8 +957,8 @@ impl Workspace {
                         let ws_right = workspace.clone();
                         let ws_reopen = workspace.clone();
                         let menu = menu
-                            .item(PopupMenuItem::new(close_label).on_click(
-                                move |_, window, cx| {
+                            .item(
+                                PopupMenuItem::new(close_label).on_click(move |_, window, cx| {
                                     ws_close
                                         .update(cx, |this, cx| {
                                             if let Some(ix) =
@@ -969,8 +968,8 @@ impl Workspace {
                                             }
                                         })
                                         .ok();
-                                },
-                            ))
+                                }),
+                            )
                             .item(
                                 PopupMenuItem::new("Close Other Tabs")
                                     .disabled(!has_others)
@@ -1012,12 +1011,14 @@ impl Workspace {
                         if let Some(path) = single_path.clone() {
                             let reveal_path = path.clone();
                             menu.separator()
-                                .item(PopupMenuItem::new("Copy Path").on_click(
-                                    move |_, _, cx| copy_path(&path, cx),
-                                ))
-                                .item(PopupMenuItem::new("Reveal in Finder").on_click(
-                                    move |_, _, cx| cx.reveal_path(&reveal_path),
-                                ))
+                                .item(
+                                    PopupMenuItem::new("Copy Path")
+                                        .on_click(move |_, _, cx| copy_path(&path, cx)),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Reveal in Finder")
+                                        .on_click(move |_, _, cx| cx.reveal_path(&reveal_path)),
+                                )
                         } else {
                             menu
                         }

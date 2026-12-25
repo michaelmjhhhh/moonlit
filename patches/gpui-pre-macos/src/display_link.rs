@@ -330,6 +330,9 @@ impl WindowFrameSource {
     }
 
     pub fn wake(&self) {
+        if let Some(now) = PlatformFrameSignal::capture(Instant::now) {
+            self.signal.record(now, FrameRequestSource::LocalSchedule);
+        }
         self.frame_requests.merge_data(1);
     }
 

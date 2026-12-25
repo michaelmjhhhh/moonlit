@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU8, AtomicUsize, Ordering},
+};
 
 use block2::RcBlock;
 use futures::{StreamExt, channel::mpsc};
@@ -16,6 +19,7 @@ const THERMAL_CRITICAL: u8 = 3;
 
 static CACHED_THERMAL_STATE: AtomicU8 = AtomicU8::new(THERMAL_NOMINAL);
 static ACTIVE_DEFAULT_OBSERVERS: AtomicUsize = AtomicUsize::new(0);
+static THERMAL_REFRESH_LOCK: Mutex<()> = Mutex::new(());
 
 fn encode_thermal_state(state: ThermalState) -> u8 {
     match state {
@@ -45,15 +49,18 @@ fn read_process_thermal_state() -> ThermalState {
 }
 
 fn refresh_cached_thermal_state() {
+    let _guard = THERMAL_REFRESH_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     CACHED_THERMAL_STATE.store(
         encode_thermal_state(read_process_thermal_state()),
-        Ordering::Relaxed,
+        Ordering::Release,
     );
 }
 
 pub fn thermal_state() -> ThermalState {
     if ACTIVE_DEFAULT_OBSERVERS.load(Ordering::Acquire) > 0 {
-        decode_thermal_state(CACHED_THERMAL_STATE.load(Ordering::Relaxed))
+        decode_thermal_state(CACHED_THERMAL_STATE.load(Ordering::Acquire))
     } else {
         read_process_thermal_state()
     }
@@ -68,14 +75,16 @@ pub struct ThermalObserver {
 
 impl ThermalObserver {
     pub fn new(executor: &ForegroundExecutor, callback: Box<dyn FnMut()>) -> Self {
-        refresh_cached_thermal_state();
-        ACTIVE_DEFAULT_OBSERVERS.fetch_add(1, Ordering::Release);
-        Self::with_center_tracked(
+        let observer = Self::with_center_tracked(
             NSNotificationCenter::defaultCenter(),
             executor,
             callback,
             true,
-        )
+        );
+        // Sample after installing the observer so no transition can slip into the gap.
+        refresh_cached_thermal_state();
+        ACTIVE_DEFAULT_OBSERVERS.fetch_add(1, Ordering::Release);
+        observer
     }
 
     #[cfg(test)]
@@ -128,11 +137,11 @@ impl ThermalObserver {
 
 impl Drop for ThermalObserver {
     fn drop(&mut self) {
-        unsafe {
-            self.center.removeObserver(self.observer.as_ref());
-        }
         if self.tracks_default_cache {
             ACTIVE_DEFAULT_OBSERVERS.fetch_sub(1, Ordering::AcqRel);
+        }
+        unsafe {
+            self.center.removeObserver(self.observer.as_ref());
         }
     }
 }

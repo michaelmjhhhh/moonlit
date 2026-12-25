@@ -26,9 +26,7 @@ use crate::blocks::{
 };
 use crate::code_highlight::{CodeHighlights, Highlighters};
 use crate::image_cache::PreviewImageCache;
-use crate::mermaid::{
-    DiagramKey, MERMAID_ZOOM_STEP, MermaidDiagrams, build_mermaid_theme,
-};
+use crate::mermaid::{DiagramKey, MERMAID_ZOOM_STEP, MermaidDiagrams, build_mermaid_theme};
 use crate::rows::PreviewRows;
 
 gpui_kit::actions!(
@@ -68,6 +66,18 @@ struct AnchorGeometry {
     viewport_size: Size<Pixels>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct PreviewGeometry {
+    viewport: Bounds<Pixels>,
+    scroll: Point<Pixels>,
+    max_scroll: Point<Pixels>,
+    top_item_ix: usize,
+    top_offset: Pixels,
+    first_bounds: Option<Bounds<Pixels>>,
+    document: usize,
+    row_count: usize,
+}
+
 struct CachedInlineFamilies {
     text_family: gpui_kit::SharedString,
     mono_family: gpui_kit::SharedString,
@@ -97,6 +107,7 @@ pub struct MarkdownPreview {
     source_anchor: Option<SourceAnchor>,
     anchor_steps: u8,
     anchor_geometry: Option<AnchorGeometry>,
+    last_geometry: Rc<Cell<Option<PreviewGeometry>>>,
     top_padding: Pixels,
     bottom_padding: Pixels,
     image_cache: Option<Entity<PreviewImageCache>>,
@@ -139,6 +150,7 @@ impl MarkdownPreview {
                 preview
                     .update(cx, |preview, cx| {
                         preview.source_anchor = None;
+                        preview.last_geometry.set(Some(preview.geometry()));
                         cx.emit(MarkdownPreviewEvent::Scrolled);
                     })
                     .ok();
@@ -161,6 +173,7 @@ impl MarkdownPreview {
             source_anchor: None,
             anchor_steps: 0,
             anchor_geometry: None,
+            last_geometry: Rc::default(),
             top_padding: px(40.),
             bottom_padding: px(64.),
             image_cache: Some(PreviewImageCache::new(cx)),
@@ -296,6 +309,20 @@ impl MarkdownPreview {
 
     pub fn row_count(&self) -> usize {
         self.rows.len(&self.document)
+    }
+
+    fn geometry(&self) -> PreviewGeometry {
+        let logical_top = self.list_state.logical_scroll_top();
+        PreviewGeometry {
+            viewport: self.list_state.viewport_bounds(),
+            scroll: self.list_state.scroll_px_offset_for_scrollbar(),
+            max_scroll: self.list_state.max_offset_for_scrollbar(),
+            top_item_ix: logical_top.item_ix,
+            top_offset: logical_top.offset_in_item,
+            first_bounds: self.list_state.bounds_for_item(logical_top.item_ix),
+            document: Arc::as_ptr(&self.document) as usize,
+            row_count: self.row_count(),
+        }
     }
 
     pub fn scroll_offset(&self) -> Pixels {
@@ -753,9 +780,9 @@ impl MarkdownPreview {
         let theme = build_mermaid_theme(&font_family, cx.theme());
         let document = self.document.clone();
         let rows = self.rows.clone();
-        let affected_rows = self
-            .mermaid
-            .update(cx, |diagrams, cx| diagrams.sync(&document, &rows, theme, cx));
+        let affected_rows = self.mermaid.update(cx, |diagrams, cx| {
+            diagrams.sync(&document, &rows, theme, cx)
+        });
         for ix in affected_rows {
             self.list_state.remeasure_items(ix..ix + 1);
         }
@@ -850,21 +877,18 @@ impl MarkdownPreview {
     fn scroll_up(&mut self, _: &ScrollUp, window: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_by(-window.line_height() * 3.);
-        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
     fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_by(window.line_height() * 3.);
-        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
     fn scroll_page_up(&mut self, _: &ScrollPageUp, window: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_by(-self.page_height(window));
-        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
@@ -876,7 +900,6 @@ impl MarkdownPreview {
     ) {
         self.source_anchor = None;
         self.list_state.scroll_by(self.page_height(window));
-        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
@@ -886,14 +909,12 @@ impl MarkdownPreview {
             item_ix: 0,
             offset_in_item: px(0.),
         });
-        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
     fn scroll_to_bottom(&mut self, _: &ScrollToBottom, _: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_to_end();
-        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
@@ -966,7 +987,9 @@ impl Render for MarkdownPreview {
             .unwrap_or_else(|| cx.theme().font_family.clone());
         let mono_family = cx.theme().mono_font_family.clone();
         let inline_families = match &self.inline_families {
-            Some(cached) if cached.text_family == font_family && cached.mono_family == mono_family => {
+            Some(cached)
+                if cached.text_family == font_family && cached.mono_family == mono_family =>
+            {
                 cached.families.clone()
             }
             _ => {
@@ -982,11 +1005,8 @@ impl Render for MarkdownPreview {
                 chosen
             }
         };
-        let palette = crate::blocks::Palette::from_theme(
-            cx,
-            inline_families.code,
-            inline_families.note,
-        );
+        let palette =
+            crate::blocks::Palette::from_theme(cx, inline_families.code, inline_families.note);
         let layout = BlockLayout {
             font_family,
             palette,
@@ -1065,6 +1085,7 @@ impl Render for MarkdownPreview {
                 )
             });
         let list_state = self.list_state.clone();
+        let last_geometry = self.last_geometry.clone();
         content
             .when_some(finish_cache, |this, cache| {
                 this.child(
@@ -1078,37 +1099,48 @@ impl Render for MarkdownPreview {
                     .size_0(),
                 )
             })
-            .when(self.source_anchor.is_some(), |this| {
-                this.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, _, cx| {
-                            let needs_settle = preview.upgrade().is_some_and(|entity| {
-                                let state = entity.read(cx);
-                                if state.source_anchor.is_none() {
-                                    return false;
-                                }
-                                let geometry = AnchorGeometry {
-                                    max_scroll_y: list_state.max_offset_for_scrollbar().y,
-                                    viewport_size: list_state.viewport_bounds().size,
-                                };
-                                state.anchor_steps > 0 || state.anchor_geometry != Some(geometry)
-                            });
-                            if !needs_settle {
-                                return;
-                            }
-                            // EXTERNAL(gpui): Entity updates during paint are disallowed; defer anchor settlement to the next turn.
-                            cx.defer(move |cx| {
-                                preview
-                                    .update(cx, |preview, cx| preview.settle_source_anchor(cx))
-                                    .ok();
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        let Some(entity) = preview.upgrade() else {
+                            return;
+                        };
+                        let state = entity.read(cx);
+                        let geometry = state.geometry();
+                        let geometry_changed = last_geometry.get() != Some(geometry);
+                        if geometry_changed {
+                            last_geometry.set(Some(geometry));
+                        }
+                        let needs_settle = state.source_anchor.is_some() && {
+                            let anchor_geometry = AnchorGeometry {
+                                max_scroll_y: list_state.max_offset_for_scrollbar().y,
+                                viewport_size: list_state.viewport_bounds().size,
+                            };
+                            state.anchor_steps > 0 || state.anchor_geometry != Some(anchor_geometry)
+                        };
+                        if !geometry_changed && !needs_settle {
+                            return;
+                        }
+                        let preview = preview.clone();
+                        // EXTERNAL(gpui): Entity updates during paint are disallowed; defer post-layout events and anchor settlement to the next turn.
+                        cx.defer(move |cx| {
+                            preview
+                                .update(cx, |preview, cx| {
+                                    if needs_settle {
+                                        preview.settle_source_anchor(cx);
+                                    }
+                                    if geometry_changed {
+                                        cx.emit(MarkdownPreviewEvent::Scrolled);
+                                    }
+                                })
+                                .ok();
+                        });
+                    },
                 )
-            })
+                .absolute()
+                .size_0(),
+            )
     }
 }
 
@@ -1136,7 +1168,6 @@ impl Render for PreviewScrollbar {
                                     preview
                                         .update(cx, |preview, cx| {
                                             preview.source_anchor = None;
-                                            cx.emit(MarkdownPreviewEvent::Scrolled);
                                             cx.notify();
                                         })
                                         .ok();
@@ -1203,7 +1234,9 @@ fn free_off_ui_thread<T: Send + 'static>(previous: T, blocks: usize, cx: &App) {
 
 fn rope_slice_string(rope: &Rope, range: std::ops::Range<usize>) -> String {
     let start = rope.floor_char_boundary(range.start.min(rope.len()));
-    let end = rope.ceil_char_boundary(range.end.min(rope.len())).max(start);
+    let end = rope
+        .ceil_char_boundary(range.end.min(rope.len()))
+        .max(start);
     rope.slice(start..end).to_string()
 }
 
@@ -1221,8 +1254,8 @@ fn rope_diff_ranges(
         return None;
     }
     let max_suffix = min_len - prefix;
-    let suffix = rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true)
-        .min(max_suffix);
+    let suffix =
+        rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true).min(max_suffix);
     Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
 }
 

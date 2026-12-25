@@ -130,6 +130,7 @@ struct WindowInvalidatorInner {
     #[cfg(feature = "profiler")]
     pub frame_dirty: FrameDirtyAccumulator,
     pub platform_waker: Option<Rc<dyn Fn()>>,
+    pub suppress_platform_wake: bool,
 }
 
 /// Per-frame invalidation bookkeeping, drained at draw time and emitted to the
@@ -171,6 +172,7 @@ impl WindowInvalidator {
                 #[cfg(feature = "profiler")]
                 frame_dirty: FrameDirtyAccumulator::default(),
                 platform_waker: None,
+                suppress_platform_wake: false,
             })),
         }
     }
@@ -184,7 +186,9 @@ impl WindowInvalidator {
             let dirty_at = Self::record_frame_dirty(&mut inner);
             let became_dirty = !inner.dirty;
             inner.dirty = true;
-            let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
+            let waker = (became_dirty && !inner.suppress_platform_wake)
+                .then(|| inner.platform_waker.clone())
+                .flatten();
             #[cfg(feature = "profiler")]
             let window_id = inner.window_id;
             drop(inner);
@@ -215,7 +219,9 @@ impl WindowInvalidator {
         }
         #[cfg(feature = "profiler")]
         let dirty_at = dirty.then(|| Self::record_frame_dirty(&mut inner));
-        let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
+        let waker = (became_dirty && !inner.suppress_platform_wake)
+            .then(|| inner.platform_waker.clone())
+            .flatten();
         #[cfg(feature = "profiler")]
         let window_id = inner.window_id;
         drop(inner);
@@ -242,9 +248,26 @@ impl WindowInvalidator {
     /// delivered even if the platform stops requesting frames for idle
     /// windows. No-op on platforms without a frame waker.
     pub fn wake_platform(&self) {
-        let waker = self.inner.borrow().platform_waker.clone();
+        let inner = self.inner.borrow();
+        if inner.suppress_platform_wake {
+            return;
+        }
+        let waker = inner.platform_waker.clone();
+        drop(inner);
         if let Some(waker) = waker {
             waker();
+        }
+    }
+
+    pub fn is_platform_wake_suppressed(&self) -> bool {
+        self.inner.borrow().suppress_platform_wake
+    }
+
+    pub fn suppress_platform_wake(&self) -> PlatformWakeSuppressGuard {
+        let previous = mem::replace(&mut self.inner.borrow_mut().suppress_platform_wake, true);
+        PlatformWakeSuppressGuard {
+            invalidator: self.clone(),
+            previous,
         }
     }
 
@@ -305,6 +328,17 @@ impl WindowInvalidator {
             ),
             "this method can only be called during request_layout, prepaint, or paint"
         );
+    }
+}
+
+pub(crate) struct PlatformWakeSuppressGuard {
+    invalidator: WindowInvalidator,
+    previous: bool,
+}
+
+impl Drop for PlatformWakeSuppressGuard {
+    fn drop(&mut self) {
+        self.invalidator.inner.borrow_mut().suppress_platform_wake = self.previous;
     }
 }
 
@@ -1312,7 +1346,7 @@ struct ModifierState {
 }
 
 /// Tracks input event timestamps to determine if input is arriving at a high rate.
-/// Used for selective VRR (Variable Refresh Rate) optimization.
+/// Used to bypass inactive-window frame-rate throttling while high-rate input is active.
 #[derive(Clone, Debug)]
 pub(crate) struct InputRateTracker {
     timestamps: Vec<Instant>,
@@ -1758,6 +1792,7 @@ impl Window {
             }
         }));
         platform_window.on_request_frame(Box::new({
+            let platform = cx.platform.clone();
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();
             let active = active.clone();
@@ -1816,10 +1851,10 @@ impl Window {
                     None
                 } else if !active.get() && !input_rate_tracker.borrow_mut().is_high_rate() {
                     inactive_frame_interval.map(|interval| (interval, FrameRateLimit::Inactive))
-                } else if let Some(ThermalState::Critical | ThermalState::Serious) = handle
-                    .update(&mut cx, |_, _, cx| cx.thermal_state())
-                    .log_err()
-                {
+                } else if matches!(
+                    platform.thermal_state(),
+                    ThermalState::Critical | ThermalState::Serious
+                ) {
                     Some((Duration::from_micros(16667), FrameRateLimit::Thermal))
                 } else {
                     None
@@ -1862,6 +1897,7 @@ impl Window {
                 }
                 last_frame_time.set(Some(now));
 
+                let suppress_wake = invalidator.suppress_platform_wake();
                 let pending_next_frame_callbacks = next_frame_callbacks.take();
                 if !pending_next_frame_callbacks.is_empty() {
                     handle
@@ -1873,7 +1909,7 @@ impl Window {
                         .log_err();
                 }
 
-                let needs_present =
+                let should_present =
                     request_frame_options.require_presentation || needs_present.get();
 
                 let should_draw = invalidator.is_dirty() || force_render;
@@ -1896,29 +1932,40 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if should_present {
                     handle
                         .update(&mut cx, |_, window, _| window.present())
                         .log_err();
                 }
 
-                handle
-                    .update(&mut cx, |_, window, _| {
-                        if window.invalidator.is_dirty()
-                            || !window.next_frame_callbacks.borrow().is_empty()
-                        {
-                            window.platform_window.schedule_frame();
-                        }
-                    })
-                    .log_err();
+                drop(suppress_wake);
 
-                // Platforms that stop requesting frames for idle windows only
-                // deliver another request after a wakeup. If demand remains
-                // after this frame (the window was re-invalidated mid-draw, or
-                // animations scheduled next-frame callbacks), re-arm the frame
-                // source explicitly.
-                if invalidator.is_dirty() || !next_frame_callbacks.borrow().is_empty() {
-                    invalidator.wake_platform();
+                if invalidator.is_dirty()
+                    || needs_present.get()
+                    || !next_frame_callbacks.borrow().is_empty()
+                {
+                    handle
+                        .update(&mut cx, |_, window, _| {
+                            if window.invalidator.is_dirty()
+                                || window.needs_present.get()
+                                || !window.next_frame_callbacks.borrow().is_empty()
+                            {
+                                window.platform_window.schedule_frame();
+                            }
+                        })
+                        .log_err();
+
+                    // Platforms that stop requesting frames for idle windows only
+                    // deliver another request after a wakeup. If demand remains
+                    // after this frame (the window was re-invalidated mid-draw, or
+                    // animations scheduled next-frame callbacks), re-arm the frame
+                    // source explicitly.
+                    if invalidator.is_dirty()
+                        || needs_present.get()
+                        || !next_frame_callbacks.borrow().is_empty()
+                    {
+                        invalidator.wake_platform();
+                    }
                 }
                 #[cfg(feature = "profiler")]
                 if !should_draw {

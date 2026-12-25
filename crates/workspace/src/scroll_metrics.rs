@@ -1,10 +1,10 @@
 #[cfg(feature = "diagnostics")]
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::{EditorState, RopeExt as _};
-use gpui_kit::component::tooltip::Tooltip;
 #[cfg(feature = "diagnostics")]
 use gpui_kit::Task;
+use gpui_kit::component::input::{EditorState, RopeExt as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
@@ -41,7 +41,7 @@ pub(crate) struct ScrollMetrics {
     #[cfg(feature = "diagnostics")]
     _fps_task: Task<()>,
     _window_bounds: Subscription,
-    pane_subscriptions: [Subscription; 3],
+    pane_subscriptions: [Subscription; 2],
 }
 
 impl ScrollMetrics {
@@ -90,7 +90,7 @@ impl ScrollMetrics {
         editor_pane: &Entity<EditorPane>,
         preview: &Entity<MarkdownPreview>,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 3] {
+    ) -> [Subscription; 2] {
         [
             cx.subscribe(editor_pane, |this, _, _: &EditorLayoutChanged, cx| {
                 this.sample(cx)
@@ -104,7 +104,6 @@ impl ScrollMetrics {
                     MarkdownPreviewEvent::ToggleTask { .. } => {}
                 },
             ),
-            cx.observe(preview, |this, _, cx| this.sample(cx)),
         ]
     }
 

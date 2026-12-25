@@ -84,6 +84,7 @@ use std::{
 const WINDOW_STATE_IVAR: &str = "windowState";
 const SUSTAINED_FRAME_WINDOW: Duration = Duration::from_millis(34);
 const IDLE_DISPLAY_LINK_GRACE: Duration = Duration::from_millis(100);
+const DISPLAY_LINK_FALLBACK_DELAY: Duration = Duration::from_millis(16);
 
 static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
 
@@ -677,8 +678,10 @@ struct MacWindowState {
     frame_source: Option<WindowFrameSource>,
     frame_demand: bool,
     in_frame_callback: bool,
+    fallback_wake_scheduled: bool,
     last_frame_at: Option<Instant>,
     idle_ticks: u32,
+    weak_self: Weak<Mutex<MacWindowState>>,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -831,23 +834,59 @@ impl MacWindowState {
             .last_frame_at
             .is_some_and(|at| at.elapsed() < SUSTAINED_FRAME_WINDOW);
         if sustained {
-            self.start_display_link();
+            self.start_display_link_or_fallback();
         } else {
             self.ensure_frame_source().wake();
         }
     }
 
-    fn start_display_link(&mut self) {
+    fn start_display_link_or_fallback(&mut self) {
+        if !self.start_display_link()
+            && self.frame_demand
+            && !self.closed.load(Ordering::Acquire)
+            && self.is_visible()
+        {
+            self.schedule_display_link_fallback();
+        }
+    }
+
+    fn schedule_display_link_fallback(&mut self) {
+        if self.fallback_wake_scheduled {
+            return;
+        }
+        let weak = self.weak_self.clone();
+        self.fallback_wake_scheduled = true;
+        let bg = self.background_executor.clone();
+        self.foreground_executor
+            .spawn(async move {
+                bg.timer(DISPLAY_LINK_FALLBACK_DELAY).await;
+                if let Some(state) = weak.upgrade() {
+                    let mut lock = state.lock();
+                    lock.fallback_wake_scheduled = false;
+                    if lock.frame_demand
+                        && !lock.closed.load(Ordering::Acquire)
+                        && lock.is_visible()
+                        && !lock.is_display_link_running()
+                    {
+                        lock.ensure_frame_source().wake();
+                    }
+                }
+            })
+            .detach();
+    }
+
+    fn start_display_link(&mut self) -> bool {
         self.stop_display_link();
         if !self.is_visible() {
-            return;
+            return false;
         }
         let Some(display_id) = display_id_for_screen(unsafe { self.native_window.screen() }) else {
             // AppKit can temporarily report no screen while displays are being reconfigured.
-            return;
+            return false;
         };
         self.idle_ticks = 0;
         self.ensure_frame_source().start(display_id).log_err();
+        self.is_display_link_running()
     }
 
     fn stop_display_link(&mut self) {
@@ -1098,8 +1137,10 @@ impl MacWindow {
                 frame_source: None,
                 frame_demand: true,
                 in_frame_callback: false,
+                fallback_wake_scheduled: false,
                 last_frame_at: None,
                 idle_ticks: 0,
+                weak_self: Weak::new(),
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -1147,6 +1188,7 @@ impl MacWindow {
                 accesskit_adapter: None,
                 sheet_parent: None,
             }));
+            state.lock().weak_self = Arc::downgrade(&state);
             let mut window = Self(state, marker);
 
             (*native_window).set_ivar(
@@ -3148,7 +3190,7 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
     if lock.is_display_link_running() || lock.frame_demand {
-        lock.start_display_link();
+        lock.start_display_link_or_fallback();
     }
     drop(lock);
     update_window_scale_factor(&window_state);
@@ -3242,7 +3284,7 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
                 lock.in_frame_callback = false;
                 lock.renderer.set_presents_with_transaction(false);
                 if lock.frame_demand && !lock.closed.load(Ordering::Acquire) && lock.is_visible() {
-                    lock.start_display_link();
+                    lock.start_display_link_or_fallback();
                 }
             }
         } else {
@@ -3374,7 +3416,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         lock.in_frame_callback = false;
         lock.renderer.set_presents_with_transaction(false);
         if lock.frame_demand && !lock.closed.load(Ordering::Acquire) && lock.is_visible() {
-            lock.start_display_link();
+            lock.start_display_link_or_fallback();
         }
     }
 }
@@ -3390,6 +3432,9 @@ extern "C" fn step(view: *mut c_void) {
     }
 
     if !lock.frame_demand {
+        if let Some(source) = lock.frame_source.as_ref() {
+            source.take_signal();
+        }
         if lock.is_display_link_running() {
             lock.idle_ticks = lock.idle_ticks.saturating_add(1);
             let grace_elapsed = lock
@@ -3429,7 +3474,7 @@ extern "C" fn step(view: *mut c_void) {
             && lock.is_visible()
             && !lock.is_display_link_running()
         {
-            lock.start_display_link();
+            lock.start_display_link_or_fallback();
         }
     }
 }
