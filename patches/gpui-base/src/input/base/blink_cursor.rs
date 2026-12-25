@@ -3,6 +3,10 @@ use instant::Duration;
 
 static INTERVAL: Duration = Duration::from_millis(500);
 static PAUSE_DELAY: Duration = Duration::from_millis(300);
+// Stop blinking after 10 seconds of inactivity (20 half-cycles) and keep the
+// cursor steadily visible, matching standard desktop blink timeouts so an open
+// editor does not wake the CPU and GPU twice a second indefinitely.
+const MAX_IDLE_BLINKS: usize = 20;
 
 // On Windows, Linux, we should use integer to avoid blurry cursor.
 #[cfg(not(target_os = "macos"))]
@@ -19,6 +23,9 @@ pub(super) const CURSOR_WIDTH: Pixels = px(1.5);
 pub(crate) struct BlinkCursor {
     visible: bool,
     paused: bool,
+    active: bool,
+    suppressed: bool,
+    remaining_blinks: usize,
     epoch: usize,
 
     _task: Task<()>,
@@ -29,6 +36,9 @@ impl BlinkCursor {
         Self {
             visible: false,
             paused: false,
+            active: false,
+            suppressed: false,
+            remaining_blinks: 0,
             epoch: 0,
             _task: Task::ready(()),
         }
@@ -36,17 +46,53 @@ impl BlinkCursor {
 
     /// Start the blinking
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+        self.active = true;
+        self.remaining_blinks = MAX_IDLE_BLINKS;
+        if self.suppressed {
+            return;
+        }
+        // Reset to hidden before toggling so repeated `start` calls (including
+        // after an idle timeout) always show the cursor immediately.
+        self.visible = false;
+        self.paused = false;
         self.blink(self.epoch, cx);
     }
 
     /// Stop the blinking and clear the blink state, so the next [`Self::start`]
     /// begins from a visible cursor instead of resuming a stale pause.
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        let was_running = self.active || self.epoch != 0 || self.paused || self.visible;
+        self.active = false;
+        self.remaining_blinks = 0;
         self.epoch = 0;
         self.paused = false;
         self.visible = false;
         self._task = Task::ready(());
-        cx.notify();
+        if was_running {
+            cx.notify();
+        }
+    }
+
+    /// Suppress blinking while the caret cannot be shown (for example, when hidden
+    /// for a custom block caret or when the input is disabled) without losing the
+    /// focus lifecycle state.
+    pub(crate) fn set_suppressed(&mut self, suppressed: bool, cx: &mut Context<Self>) {
+        if self.suppressed == suppressed {
+            return;
+        }
+        self.suppressed = suppressed;
+        if suppressed {
+            self.epoch = 0;
+            self.paused = false;
+            self.visible = false;
+            self.remaining_blinks = 0;
+            self._task = Task::ready(());
+        } else if self.active {
+            self.visible = false;
+            self.paused = false;
+            self.remaining_blinks = MAX_IDLE_BLINKS;
+            self.blink(self.epoch, cx);
+        }
     }
 
     fn next_epoch(&mut self) -> usize {
@@ -56,7 +102,7 @@ impl BlinkCursor {
 
     fn blink(&mut self, epoch: usize, cx: &mut Context<Self>) {
         // A task from an earlier blink lifecycle must not mutate the current state.
-        if epoch != self.epoch {
+        if epoch != self.epoch || !self.active || self.suppressed {
             return;
         }
 
@@ -64,6 +110,15 @@ impl BlinkCursor {
             self.visible = true;
             return;
         }
+
+        if self.remaining_blinks == 0 {
+            if !self.visible {
+                self.visible = true;
+                cx.notify();
+            }
+            return;
+        }
+        self.remaining_blinks -= 1;
 
         self.visible = !self.visible;
         cx.notify();
@@ -80,21 +135,20 @@ impl BlinkCursor {
 
     pub(crate) fn visible(&self) -> bool {
         // Keep showing the cursor if paused
-        self.paused || self.visible
+        !self.suppressed && (self.paused || self.visible)
     }
 
     /// Show the cursor immediately and restart the idle delay before blinking resumes.
     ///
-    /// This is a no-op on a cursor that is not blinking. `epoch` is zero only
-    /// before the first [`Self::start`] and after [`Self::stop`], so a zero
-    /// epoch means the input is not focused, and there is no cursor on screen
-    /// to keep visible. Pausing it anyway would start a blink loop that no blur
-    /// is left to stop, and every blink repaints the view that the input is in.
+    /// This is a no-op on a cursor that is not active (`start` has not been called
+    /// or `stop` has already ended it), so a programmatic update on an unfocused
+    /// input cannot start a blink loop that no blur is left to stop.
     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
-        if self.epoch == 0 {
+        if !self.active || self.suppressed {
             return;
         }
 
+        self.remaining_blinks = MAX_IDLE_BLINKS;
         self.paused = true;
         self.visible = true;
         cx.notify();

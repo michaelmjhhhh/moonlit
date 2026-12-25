@@ -33,9 +33,10 @@ impl OtpState {
         let subscriptions = vec![
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() && this.focus_handle.is_focused(window) {
-                    this.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
-                }
+                this.sync_blink_cursor(window, cx);
+            }),
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.sync_blink_cursor(window, cx);
             }),
             cx.on_focus(&focus_handle, window, Self::on_focus),
             cx.on_blur(&focus_handle, window, Self::on_blur),
@@ -138,8 +139,23 @@ impl OtpState {
         cx.notify();
     }
 
-    fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+    fn window_allows_blink(window: &Window, cx: &App) -> bool {
+        (cx.is_test() || window.is_window_active())
+            && window.visibility() == gpui::WindowVisibility::Visible
+    }
+
+    fn sync_blink_cursor(&self, window: &Window, cx: &mut Context<Self>) {
+        if Self::window_allows_blink(window, cx) && self.focus_handle.is_focused(window) {
+            self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+        } else {
+            self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+        }
+    }
+
+    fn on_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::window_allows_blink(window, cx) {
+            self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+        }
         cx.emit(OtpEvent::Focus);
     }
     fn on_blur(&mut self, _: &mut Window, cx: &mut Context<Self>) {

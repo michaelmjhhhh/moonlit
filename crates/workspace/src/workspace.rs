@@ -372,8 +372,13 @@ impl Workspace {
             editor.set_relative_line_number(relative_line_numbers, cx)
         });
         let scroll_metrics = cx.new(|cx| {
-            let mut metrics =
-                ScrollMetrics::new(tab.editor.clone(), tab.preview.clone(), window, cx);
+            let mut metrics = ScrollMetrics::new(
+                tab.editor.clone(),
+                tab.editor_pane.clone(),
+                tab.preview.clone(),
+                window,
+                cx,
+            );
             metrics.set_layout(layout, cx);
             metrics
         });
@@ -458,6 +463,9 @@ impl Workspace {
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply_appearance(window, cx);
+            }),
+            cx.observe_window_bounds(window, |this, _, cx| {
+                this.sync_outline_position(cx);
             }),
             crate::settings_file::observe_in(window, cx, |this, window, cx| {
                 let vim = crate::settings_file::vim_mode(cx);
@@ -3147,6 +3155,7 @@ impl Workspace {
         self.sync_previews(cx);
         self.scroll_metrics
             .update(cx, |metrics, cx| metrics.set_layout(layout, cx));
+        self.sync_outline_position(cx);
         self.count_selection(cx);
         if layout == LayoutMode::Preview {
             let cursor = self.tab().editor.read(cx).cursor();

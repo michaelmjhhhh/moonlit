@@ -67,6 +67,36 @@ struct CaretOrigin {
     line_height: Pixels,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct EditorMetricsKey {
+    layout: LayoutKey,
+    line_height: Option<Pixels>,
+    visible_rows: Option<(usize, usize)>,
+    bottom_row: Option<(usize, Pixels, Pixels)>,
+    font_size_bits: u32,
+}
+
+impl EditorMetricsKey {
+    fn of(editor: &EditorState, font_size: f32) -> Self {
+        let bottom_row = editor.text_bounds().and_then(|text_bounds| {
+            let viewport_bottom = editor.input_bounds().bottom() - text_bounds.top();
+            editor
+                .laid_out_row_bounds()
+                .filter(|&(_, top, bottom)| top < viewport_bottom && bottom > top)
+                .last()
+        });
+        Self {
+            layout: LayoutKey::of(editor),
+            line_height: editor.line_height(),
+            visible_rows: editor
+                .visible_row_range()
+                .map(|rows| (rows.start, rows.end)),
+            bottom_row,
+            font_size_bits: font_size.to_bits(),
+        }
+    }
+}
+
 pub(crate) struct EditorPane {
     editor: Entity<EditorState>,
     typography: Entity<Typography>,
@@ -76,6 +106,7 @@ pub(crate) struct EditorPane {
     readonly: bool,
     laid_out_text: Rc<RefCell<Rope>>,
     laid_out_size: Rc<Cell<f32>>,
+    last_layout: Rc<Cell<Option<EditorMetricsKey>>>,
     scroll_anchor: Rc<Cell<Option<ScrollAnchor>>>,
     preview: Entity<MarkdownPreview>,
     sync_preview: bool,
@@ -98,6 +129,10 @@ pub(crate) struct EditorPane {
 pub(crate) struct VimChanged;
 
 impl EventEmitter<VimChanged> for EditorPane {}
+
+pub(crate) struct EditorLayoutChanged;
+
+impl EventEmitter<EditorLayoutChanged> for EditorPane {}
 
 impl EditorPane {
     pub(crate) fn new(
@@ -160,6 +195,7 @@ impl EditorPane {
             readonly: false,
             laid_out_text: Rc::default(),
             laid_out_size: Rc::default(),
+            last_layout: Rc::default(),
             scroll_anchor: Rc::default(),
             preview,
             sync_preview: false,
@@ -1301,8 +1337,11 @@ impl EditorPane {
             .repeat_find(false, window, cx));
         let div = on!(div, vim::RepeatFindReversed, |this, window, cx| this
             .repeat_find(true, window, cx));
-        let div = on!(div, vim::WindowTop, |this, window, cx| this
-            .window_motion(ScreenPlace::Top, window, cx));
+        let div = on!(div, vim::WindowTop, |this, window, cx| this.window_motion(
+            ScreenPlace::Top,
+            window,
+            cx
+        ));
         let div = on!(div, vim::WindowMiddle, |this, window, cx| this
             .window_motion(ScreenPlace::Middle, window, cx));
         let div = on!(div, vim::WindowBottom, |this, window, cx| this
@@ -1580,6 +1619,7 @@ impl Render for EditorPane {
         let typography_entity = self.typography.clone();
         let laid_out_text = self.laid_out_text.clone();
         let laid_out_size = self.laid_out_size.clone();
+        let last_layout = self.last_layout.clone();
         let scroll_anchor = self.scroll_anchor.clone();
         let sync = self.sync_preview.then(|| PreviewSync {
             preview: self.preview.clone(),
@@ -1663,6 +1703,15 @@ impl Render for EditorPane {
                         }
                         if let Some(sync) = &sync {
                             sync.paint(&editor, window, cx);
+                        }
+                        let layout = EditorMetricsKey::of(editor.read(cx), size);
+                        if last_layout.get() != Some(layout) {
+                            last_layout.set(Some(layout));
+                            let pane = pane.clone();
+                            // EXTERNAL(gpui): Entity updates cannot run during paint; emit layout changes after paint.
+                            cx.defer(move |cx| {
+                                pane.update(cx, |_, cx| cx.emit(EditorLayoutChanged));
+                            });
                         }
                         if let Some(block_caret) = &block_caret {
                             block_caret.paint(&editor, window, cx);

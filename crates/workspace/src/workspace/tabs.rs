@@ -68,7 +68,7 @@ pub(super) struct DocumentTab {
     pub(super) noticed_change: Option<crate::document_file::DiskStamp>,
     pub(super) take_in: Option<Task<()>>,
     pub(super) external_edit: Option<usize>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
 }
 
 impl DocumentTab {
@@ -139,6 +139,14 @@ impl DocumentTab {
                 }
                 cx.notify();
             }),
+            cx.subscribe(
+                &editor_pane,
+                move |this, _, _: &crate::editor_pane::EditorLayoutChanged, cx| {
+                    if this.tab().id == id {
+                        this.sync_outline_position(cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &preview,
                 window,
@@ -148,6 +156,12 @@ impl DocumentTab {
                             let outline = preview.read(cx).document().outline().clone();
                             this.outline
                                 .update(cx, |view, cx| view.apply_from_preview(outline, false, cx));
+                            this.sync_outline_position(cx);
+                        }
+                    }
+                    MarkdownPreviewEvent::Scrolled => {
+                        if this.tab().id == id {
+                            this.sync_outline_position(cx);
                         }
                     }
                     MarkdownPreviewEvent::ToggleTask { marker, checked } => {
@@ -345,7 +359,12 @@ impl Workspace {
     pub(super) fn show_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_slash_menu(cx);
         let tab = self.tab();
-        let (id, editor, preview) = (tab.id, tab.editor.clone(), tab.preview.clone());
+        let (id, editor, editor_pane, preview) = (
+            tab.id,
+            tab.editor.clone(),
+            tab.editor_pane.clone(),
+            tab.preview.clone(),
+        );
         if let Some(ix) = self.split_index_of(id)
             && let Some(side) = self.splits[ix].side_of(id)
         {
@@ -356,9 +375,11 @@ impl Workspace {
         self.word_count
             .update(cx, |count, cx| count.set_source(source, cx));
         self.update_outline(true, cx);
+        self.sync_outline_position(cx);
         self.count_selection(cx);
-        self.scroll_metrics
-            .update(cx, |metrics, cx| metrics.set_panes(editor, preview, cx));
+        self.scroll_metrics.update(cx, |metrics, cx| {
+            metrics.set_panes(editor, editor_pane, preview, cx)
+        });
         if let Some(entry) = self
             .tab_entries()
             .iter()
@@ -936,8 +957,8 @@ impl Workspace {
                         let ws_right = workspace.clone();
                         let ws_reopen = workspace.clone();
                         let menu = menu
-                            .item(PopupMenuItem::new(close_label).on_click(
-                                move |_, window, cx| {
+                            .item(
+                                PopupMenuItem::new(close_label).on_click(move |_, window, cx| {
                                     ws_close
                                         .update(cx, |this, cx| {
                                             if let Some(ix) =
@@ -947,8 +968,8 @@ impl Workspace {
                                             }
                                         })
                                         .ok();
-                                },
-                            ))
+                                }),
+                            )
                             .item(
                                 PopupMenuItem::new("Close Other Tabs")
                                     .disabled(!has_others)
@@ -990,12 +1011,14 @@ impl Workspace {
                         if let Some(path) = single_path.clone() {
                             let reveal_path = path.clone();
                             menu.separator()
-                                .item(PopupMenuItem::new("Copy Path").on_click(
-                                    move |_, _, cx| copy_path(&path, cx),
-                                ))
-                                .item(PopupMenuItem::new("Reveal in Finder").on_click(
-                                    move |_, _, cx| cx.reveal_path(&reveal_path),
-                                ))
+                                .item(
+                                    PopupMenuItem::new("Copy Path")
+                                        .on_click(move |_, _, cx| copy_path(&path, cx)),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Reveal in Finder")
+                                        .on_click(move |_, _, cx| cx.reveal_path(&reveal_path)),
+                                )
                         } else {
                             menu
                         }

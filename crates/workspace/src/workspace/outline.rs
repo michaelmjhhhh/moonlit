@@ -18,8 +18,6 @@ use super::{Workspace, sidebar_empty_state};
 
 const READ_DELAY: Duration = Duration::from_millis(150);
 
-const FOLLOW_INTERVAL: Duration = Duration::from_millis(120);
-
 const HEADING_TOP_MARGIN_LINES: f32 = 1.;
 
 pub(super) struct OutlineView {
@@ -34,7 +32,6 @@ pub(super) struct OutlineView {
     read: bool,
     position: Option<usize>,
     active: Option<usize>,
-    follow_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     workspace: WeakEntity<Workspace>,
 }
@@ -53,7 +50,6 @@ impl OutlineView {
             read: false,
             position: None,
             active: None,
-            follow_task: None,
             scroll: UniformListScrollHandle::new(),
             workspace,
         }
@@ -129,13 +125,12 @@ impl OutlineView {
         self.shown
     }
 
-    pub(super) fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
         }
         self.shown = shown;
         if !shown {
-            self.follow_task = None;
             return;
         }
         if self.pending.is_some() && !self.wait_for_preview {
@@ -143,25 +138,6 @@ impl OutlineView {
             self.urgent = true;
             self.start_read(cx);
         }
-        self.follow_task = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(FOLLOW_INTERVAL).await;
-                let Ok(workspace) = this.read_with(cx, |this, _| this.workspace.clone()) else {
-                    break;
-                };
-                let Ok(position) =
-                    workspace.read_with(cx, |workspace, cx| workspace.outline_position(cx))
-                else {
-                    break;
-                };
-                if this
-                    .update(cx, |this, cx| this.set_position(position, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
         cx.notify();
     }
 
@@ -398,10 +374,22 @@ impl Workspace {
             && !self.settings_open
     }
 
-    pub(super) fn sync_outline_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_outline_shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.outline_shown();
         self.outline
-            .update(cx, |outline, cx| outline.set_shown(shown, window, cx));
+            .update(cx, |outline, cx| outline.set_shown(shown, cx));
+        if shown {
+            self.sync_outline_position(cx);
+        }
+    }
+
+    pub(super) fn sync_outline_position(&mut self, cx: &mut Context<Self>) {
+        if !self.outline_shown() {
+            return;
+        }
+        let position = self.outline_position(cx);
+        self.outline
+            .update(cx, |outline, cx| outline.set_position(position, cx));
     }
 
     pub(super) fn update_outline(&mut self, new_document: bool, cx: &mut Context<Self>) {
