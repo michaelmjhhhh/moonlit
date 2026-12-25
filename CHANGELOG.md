@@ -31,8 +31,14 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Reopen the most recently closed file tab with `⇧⌘T` (or File > Reopen Closed Tab) and manage tabs from a tab right-click menu (Close Other Tabs, Close Tabs to the Right, Copy Path, Reveal in Finder).
+
 ### Changed
 
+- Keep single-tab headers quiet without a filled pill background until hovered or joined by additional tabs.
+- Refine Markdown preview typography and block rhythm: wider reading measure, looser line height, clearer heading spacing, rimmed inline code chips, headerless code blocks when no language is set, pill-bar blockquotes, rounded-square purple task checkboxes, and tabular right-aligned table cells.
 - Use a sunken translucent sidebar beside a full-bleed document, Home, and Settings canvas separated by a subtle edge shadow instead of an inset bordered card.
 - Refine light and dark neutral surface colors while preserving Moonlit's purple accent, increase sidebar row height and spacing, replace double-bordered overlay edges with a hairline ring shadow, and quiet the editor status bar.
 

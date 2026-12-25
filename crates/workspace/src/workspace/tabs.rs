@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::base::{Tab, Tabs};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::EditorState;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::{
@@ -14,11 +15,45 @@ use gpui_kit::{
 };
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
-use super::{CloseTab, NewTab, Workspace, file_name, home_dir, split_display_name};
+use super::{
+    CloseTab, NewTab, NoteTarget, ReopenClosedTab, Workspace, copy_path, file_name, home_dir,
+    split_display_name,
+};
 use crate::document_file::DocumentFile;
 use crate::editor_pane::{EditorPane, PasteHandler, VimChanged};
 use crate::slash_commands::SlashMenu;
 use crate::typography::Typography;
+
+const MAX_CLOSED_TABS: usize = 20;
+
+#[derive(Default)]
+pub(super) struct ClosedTabs {
+    paths: Vec<PathBuf>,
+}
+
+impl ClosedTabs {
+    pub(super) fn push(&mut self, path: PathBuf) {
+        self.paths.retain(|existing| existing != &path);
+        self.paths.push(path);
+        if self.paths.len() > MAX_CLOSED_TABS {
+            let overflow = self.paths.len() - MAX_CLOSED_TABS;
+            self.paths.drain(..overflow);
+        }
+    }
+
+    pub(super) fn pop_next(&mut self, mut accept: impl FnMut(&Path) -> bool) -> Option<PathBuf> {
+        while let Some(path) = self.paths.pop() {
+            if accept(&path) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+}
 
 pub(super) struct DocumentTab {
     pub(super) id: u64,
@@ -357,6 +392,29 @@ impl Workspace {
         self.step_entry(-1, window, cx);
     }
 
+    pub(super) fn reopen_closed_tab(
+        &mut self,
+        _: &ReopenClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        let open_paths: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.document.path().map(Path::to_path_buf))
+            .collect();
+        let next = self
+            .closed_tabs
+            .pop_next(|path| !open_paths.iter().any(|open| open == path) && path.is_file());
+        if let Some(path) = next {
+            self.set_settings_open(false, window, cx);
+            self.open_note(path, NoteTarget::Tab, window, cx);
+        }
+    }
+
     pub(super) fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         self.close_tab_at(self.active_tab, window, cx);
     }
@@ -369,9 +427,92 @@ impl Workspace {
             let last = self.tabs.len() - 1;
             self.remove_tab(last, window, cx);
         }
+        if let Some(path) = self.tabs.first().and_then(|tab| tab.document.path()) {
+            self.closed_tabs.push(path.to_path_buf());
+        }
         self.splits.clear();
         self.show_document(DocumentFile::default(), "", window, cx);
         self.set_home_open(true, window, cx);
+    }
+
+    fn close_tab_ids(
+        &mut self,
+        ids: Vec<u64>,
+        keep_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() || self.is_busy() {
+            return;
+        }
+        let dirty: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| self.tabs.iter().position(|tab| tab.id == *id))
+            .filter(|ix| self.tabs[*ix].document.is_dirty())
+            .collect();
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            for id in &ids {
+                if let Some(ix) = this.tabs.iter().position(|tab| tab.id == *id) {
+                    this.remove_tab(ix, window, cx);
+                }
+            }
+            this.activate_entry(keep_id, window, cx);
+        };
+        match dirty.as_slice() {
+            [] => close(self, window, cx),
+            [ix] => {
+                self.activate_tab(*ix, window, cx);
+                self.confirm_discard(window, cx, close);
+            }
+            many => {
+                self.activate_tab(many[0], window, cx);
+                let title = format!("Discard changes to {} documents?", many.len()).into();
+                self.ask_to_discard(title, window, cx, close);
+            }
+        }
+    }
+
+    pub(super) fn close_other_entries(
+        &mut self,
+        keep_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.tab_entries();
+        let Some(keep_pos) = entries
+            .iter()
+            .position(|entry| entry.iter().any(|ix| self.tabs[*ix].id == keep_id))
+        else {
+            return;
+        };
+        let ids: Vec<u64> = entries
+            .iter()
+            .enumerate()
+            .filter(|(pos, _)| *pos != keep_pos)
+            .flat_map(|(_, entry)| entry.iter().map(|ix| self.tabs[*ix].id))
+            .collect();
+        self.close_tab_ids(ids, keep_id, window, cx);
+    }
+
+    pub(super) fn close_entries_to_right(
+        &mut self,
+        after_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.tab_entries();
+        let Some(pos) = entries
+            .iter()
+            .position(|entry| entry.iter().any(|ix| self.tabs[*ix].id == after_id))
+        else {
+            return;
+        };
+        let ids: Vec<u64> = entries
+            .iter()
+            .skip(pos + 1)
+            .flat_map(|entry| entry.iter().map(|ix| self.tabs[*ix].id))
+            .collect();
+        self.close_tab_ids(ids, after_id, window, cx);
     }
 
     pub fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +598,9 @@ impl Workspace {
         }
         let was_active = ix == self.active_tab;
         let removed = self.tabs[ix].id;
+        if let Some(path) = self.tabs[ix].document.path() {
+            self.closed_tabs.push(path.to_path_buf());
+        }
         let partner = self.split_index_of(removed).and_then(|split| {
             let split = self.splits[split];
             Some(split.id(split.side_of(removed)?.opposite()))
@@ -511,12 +655,20 @@ impl Workspace {
             .flatten();
         let tab_divider = crate::chrome::divider_color(cx);
         let home = home_dir();
+        let can_reopen = !self.closed_tabs.is_empty();
+        let workspace = cx.weak_entity();
         let tabs = entries.iter().enumerate().map(|(position, entry)| {
             let is_active = active_entry == Some(position);
+            let quiet_single = count == 1 && is_active;
             let show_leading_divider =
                 position > 0 && !is_active && active_entry != Some(position - 1);
             let is_dirty = entry.iter().any(|ix| self.tabs[*ix].document.is_dirty());
             let is_split = entry.len() > 1;
+            let single_path = (!is_split)
+                .then(|| self.tabs[entry[0]].document.path().map(Path::to_path_buf))
+                .flatten();
+            let has_others = count > 1;
+            let has_right = position + 1 < count;
             let names: Vec<String> = entry
                 .iter()
                 .map(|ix| self.tabs[*ix].document.display_name())
@@ -570,7 +722,7 @@ impl Workspace {
                         this.close_entry_at(ix, window, cx);
                     }
                 }));
-            let close_always_shown = is_active && !is_dirty;
+            let close_always_shown = is_active && !is_dirty && !quiet_single;
             let trailing = div()
                 .relative()
                 .flex_none()
@@ -689,7 +841,10 @@ impl Workspace {
                     )
                 })
                 .map(|this| {
-                    if is_active {
+                    if quiet_single {
+                        this.text_color(theme.tab_active_foreground)
+                            .hover(|style| style.bg(theme.list_hover))
+                    } else if is_active {
                         this.bg(theme.tab_active)
                             .text_color(theme.tab_active_foreground)
                     } else {
@@ -725,6 +880,84 @@ impl Workspace {
                         .children(documents),
                 )
                 .child(trailing)
+                .context_menu({
+                    let workspace = workspace.clone();
+                    let close_label = if is_split {
+                        "Close Both Panes"
+                    } else {
+                        "Close Tab"
+                    };
+                    move |menu, _, _| {
+                        let ws_close = workspace.clone();
+                        let ws_others = workspace.clone();
+                        let ws_right = workspace.clone();
+                        let ws_reopen = workspace.clone();
+                        let menu = menu
+                            .item(PopupMenuItem::new(close_label).on_click(
+                                move |_, window, cx| {
+                                    ws_close
+                                        .update(cx, |this, cx| {
+                                            if let Some(ix) =
+                                                this.tabs.iter().position(|tab| tab.id == id)
+                                            {
+                                                this.close_entry_at(ix, window, cx);
+                                            }
+                                        })
+                                        .ok();
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("Close Other Tabs")
+                                    .disabled(!has_others)
+                                    .on_click(move |_, window, cx| {
+                                        ws_others
+                                            .update(cx, |this, cx| {
+                                                this.close_other_entries(id, window, cx);
+                                            })
+                                            .ok();
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Close Tabs to the Right")
+                                    .disabled(!has_right)
+                                    .on_click(move |_, window, cx| {
+                                        ws_right
+                                            .update(cx, |this, cx| {
+                                                this.close_entries_to_right(id, window, cx);
+                                            })
+                                            .ok();
+                                    }),
+                            )
+                            .separator()
+                            .item(
+                                PopupMenuItem::new("Reopen Closed Tab")
+                                    .disabled(!can_reopen)
+                                    .on_click(move |_, window, cx| {
+                                        ws_reopen
+                                            .update(cx, |this, cx| {
+                                                this.reopen_closed_tab(
+                                                    &ReopenClosedTab,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .ok();
+                                    }),
+                            );
+                        if let Some(path) = single_path.clone() {
+                            let reveal_path = path.clone();
+                            menu.separator()
+                                .item(PopupMenuItem::new("Copy Path").on_click(
+                                    move |_, _, cx| copy_path(&path, cx),
+                                ))
+                                .item(PopupMenuItem::new("Reveal in Finder").on_click(
+                                    move |_, _, cx| cx.reveal_path(&reveal_path),
+                                ))
+                        } else {
+                            menu
+                        }
+                    }
+                })
         });
 
         // EXTERNAL(taffy): flex_1 uses a 0% basis that falls back to content width during intrinsic sizing; flex_grow(1) + w_0 forces the strip to shrink and scroll.
@@ -767,5 +1000,37 @@ impl Workspace {
                     })),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_tabs_dedupes_caps_and_skips_unacceptable_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut closed = ClosedTabs::default();
+        for ix in 0..=MAX_CLOSED_TABS + 2 {
+            closed.push(dir.path().join(format!("note-{ix}.md")));
+        }
+        assert_eq!(closed.paths.len(), MAX_CLOSED_TABS);
+
+        let kept = dir.path().join("kept.md");
+        std::fs::write(&kept, "# Kept\n").unwrap();
+        let missing = dir.path().join("missing.md");
+        closed.push(kept.clone());
+        closed.push(missing.clone());
+        closed.push(kept.clone());
+
+        let occurrences = closed.paths.iter().filter(|path| **path == kept).count();
+        assert_eq!(occurrences, 1);
+
+        let first = closed.pop_next(|path| path.is_file());
+        assert_eq!(first.as_deref(), Some(kept.as_path()));
+
+        let skipped_missing = closed.pop_next(|path| path.is_file());
+        assert_eq!(skipped_missing, None);
+        assert!(closed.is_empty());
     }
 }

@@ -11,7 +11,8 @@ use crate::workspace::folder_switcher::{OpenInNewWindow, RemoveFromList, ToggleP
 use crate::workspace::{
     CloseSettings, CloseTab, CloseWindow, CopyEntry, CopyEntryPath, FixLintIssues,
     FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
-    OpenSettings, PasteEntry, PreviousTab, Push, QuickOpen, Quit, RenameEntry, ResetZoom, RevealEntry, Save,
+    OpenSettings, PasteEntry, PreviousTab, Push, QuickOpen, Quit, RenameEntry, ReopenClosedTab,
+    ResetZoom, RevealEntry, Save,
     SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges, ShowEditor, ShowFiles, ShowOutline,
     ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
     ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar, ToggleVimMode,
@@ -124,6 +125,7 @@ fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
             title: "Tabs and panes",
             description: None,
             rows: vec![
+                row("Reopen closed tab", &[&ReopenClosedTab]),
                 row("Show next tab", &[&NextTab]),
                 row("Show previous tab", &[&PreviousTab]),
                 row("New pane on right", &[&SplitRight]),

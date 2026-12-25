@@ -22,10 +22,10 @@ use workspace::{
     CheckForUpdates, ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf,
     FixLintIssues, FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open,
     OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder,
-    ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles, ShowHistory, ShowOutline,
-    ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
-    ToggleHome, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar,
-    ToggleTheme, ToggleVimMode, Workspace, ZoomIn, ZoomOut,
+    ReopenClosedTab, ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles, ShowHistory,
+    ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder,
+    ToggleBold, ToggleHome, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers,
+    ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace, ZoomIn, ZoomOut,
 };
 
 #[derive(Default)]
@@ -377,6 +377,7 @@ fn set_menus(can_update: bool, cx: &mut App) {
         Menu::new("Moonlit").items(app_menu),
         Menu::new("File").items([
             MenuItem::action("New Tab", NewTab),
+            MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
             MenuItem::action("New File…", NewFile),
             MenuItem::action("New Folder…", NewFolder),
             MenuItem::action("Quick Open…", QuickOpen),
