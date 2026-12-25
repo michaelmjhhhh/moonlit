@@ -39,6 +39,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Keep the Git commit box translucent with the macOS sidebar outside full screen in both light and dark mode.
 - Keep long diffs scrollable in Changes and History when first opened and after resizing the window.
 - Keep the macOS window control buttons aligned with the title bar and steady when entering or exiting full screen.
 

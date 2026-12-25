@@ -962,6 +962,12 @@ impl Workspace {
         let committing = self.changes.operation == Some(Operation::Committing);
         let can_commit = self.can_commit();
         let focused = self.changes.message.focus_handle(cx).is_focused(window);
+        let translucent = crate::chrome::sidebar_is_translucent(window);
+        let background = match (translucent, theme.is_dark()) {
+            (false, _) => theme.background,
+            (true, true) => theme.sidebar_accent,
+            (true, false) => theme.background.opacity(0.28),
+        };
         let composer = div()
             .flex()
             .flex_none()
@@ -998,8 +1004,14 @@ impl Workspace {
                     .flex_col()
                     .rounded(theme.radius_lg)
                     .border_1()
-                    .border_color(if focused { theme.ring } else { theme.input })
-                    .bg(theme.background)
+                    .border_color(if focused {
+                        theme.ring
+                    } else if translucent {
+                        crate::chrome::divider_color(cx)
+                    } else {
+                        theme.input
+                    })
+                    .bg(background)
                     .child(
                         div()
                             .id("commit-message")
@@ -1038,6 +1050,7 @@ impl Workspace {
                             .child(
                                 Button::new("commit")
                                     .small()
+                                    .when(translucent, |this| this.ghost())
                                     .when(can_commit || committing, |this| this.primary())
                                     .rounded(theme.radius_lg - rem * 0.25)
                                     .label("Commit")
