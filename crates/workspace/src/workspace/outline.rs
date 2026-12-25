@@ -60,7 +60,8 @@ impl OutlineView {
     }
 
     pub(super) fn current_ready(&self) -> Option<&Outline> {
-        (self.read && self.pending.is_none() && self.task.is_none()).then_some(self.outline.as_ref())
+        (self.read && self.pending.is_none() && self.task.is_none())
+            .then_some(self.outline.as_ref())
     }
 
     pub(super) fn set_source(
@@ -293,9 +294,11 @@ impl Render for OutlineView {
         let theme = cx.theme();
         let guide = theme.sidebar_border;
         let lit_guide = theme.muted_foreground.opacity(0.5);
-        let radius = theme.radius;
-        let count = self.outline.headings().len();
         let rem = window.rem_size();
+        let radius = rem * crate::chrome::SIDEBAR_ROW_RADIUS_REMS;
+        let row_height = rem * crate::chrome::SIDEBAR_ROW_HEIGHT_REMS;
+        let sidebar_inset = rem * crate::chrome::SIDEBAR_INSET_REMS;
+        let count = self.outline.headings().len();
         let outline = self.outline.clone();
         let depths = self.depths.clone();
         let active = self.active;
@@ -315,7 +318,7 @@ impl Render for OutlineView {
                         div()
                             .flex_none()
                             .w(rem * 0.875)
-                            .h_7()
+                            .h(row_height)
                             .pl(rem * 0.125)
                             .child(div().w(gpui_kit::px(1.)).h_full().bg(if lit {
                                 lit_guide
@@ -324,7 +327,7 @@ impl Render for OutlineView {
                             }))
                     });
                     let item = ListItem::new(("outline-heading", ix))
-                        .h_7()
+                        .h(row_height)
                         .px_0()
                         .py_0()
                         .pl(rem * 0.25)
@@ -360,7 +363,7 @@ impl Render for OutlineView {
                                 ),
                         );
                     // EXTERNAL(gpui): uniform_list lays out each item at the full list width; inset via wrapper padding instead of margin.
-                    div().px_2().child(item).into_any_element()
+                    div().px(sidebar_inset).child(item).into_any_element()
                 })
                 .collect::<Vec<AnyElement>>()
         })

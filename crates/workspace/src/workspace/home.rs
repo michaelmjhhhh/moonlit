@@ -1199,12 +1199,15 @@ impl Workspace {
         let theme = cx.theme();
         let rem = window.rem_size();
         let muted = theme.muted_foreground;
-        let radius = theme.radius;
+        let radius = rem * crate::chrome::SIDEBAR_ROW_RADIUS_REMS;
+        let row_height = rem * crate::chrome::SIDEBAR_ROW_HEIGHT_REMS;
+        let sidebar_inset = rem * crate::chrome::SIDEBAR_INSET_REMS;
         let active_folder = self.folder.as_deref();
         let home_open = self.home_open;
+        let home_icon_color = crate::chrome::sidebar_icon_color(home_open, cx);
 
         let home_row = ListItem::new("sidebar-home")
-            .h_7()
+            .h(row_height)
             .px_0()
             .py_0()
             .pl(rem * 0.5)
@@ -1227,7 +1230,7 @@ impl Workspace {
                         Icon::new(AssetIcon::House)
                             .small()
                             .flex_none()
-                            .text_color(if home_open { theme.foreground } else { muted }),
+                            .text_color(home_icon_color),
                     )
                     .child(
                         div()
@@ -1260,11 +1263,12 @@ impl Workspace {
                 });
                 let click_path = path.clone();
                 let ctx_path = path.clone();
+                let folder_icon_color = crate::chrome::sidebar_icon_color(is_current, cx);
                 ListItem::new(SharedString::from(format!(
                     "sidebar-folder-{}",
                     path.display()
                 )))
-                .h_7()
+                .h(row_height)
                 .px_0()
                 .py_0()
                 .pl(rem * 0.5)
@@ -1297,7 +1301,7 @@ impl Workspace {
                             Icon::new(IconName::Folder)
                                 .small()
                                 .flex_none()
-                                .text_color(if is_current { theme.foreground } else { muted }),
+                                .text_color(folder_icon_color),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(label.name)),
                 )
@@ -1335,7 +1339,7 @@ impl Workspace {
             div()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(px(1.))
                 .children(folder_rows)
                 .into_any_element()
         };
@@ -1347,13 +1351,20 @@ impl Workspace {
             .min_h_0()
             .pb_2()
             .text_color(theme.sidebar_foreground)
-            .child(div().flex_none().px_2().pt_2().child(home_row))
-            .child(div().flex_none().h_px().my_2().mx_2().bg(theme.sidebar_border))
+            .child(div().flex_none().px(sidebar_inset).pt_2().child(home_row))
             .child(
                 div()
                     .flex_none()
-                    .px_2()
-                    .pl(rem * 1.)
+                    .h_px()
+                    .my_2()
+                    .mx(sidebar_inset)
+                    .bg(theme.sidebar_border),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(sidebar_inset)
+                    .pl(sidebar_inset + rem * 0.5)
                     .pb_1()
                     .text_xs()
                     .text_color(muted)
@@ -1364,7 +1375,7 @@ impl Workspace {
                     .id("home-sidebar-folders")
                     .flex_1()
                     .min_h_0()
-                    .px_2()
+                    .px(sidebar_inset)
                     .overflow_y_scrollbar()
                     .child(list_body),
             )

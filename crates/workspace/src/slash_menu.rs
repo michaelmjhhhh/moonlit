@@ -50,6 +50,7 @@ pub(crate) fn render(
         let theme = cx.theme();
         let list = div()
             .popover_style(cx)
+            .shadow(crate::chrome::floating_surface_shadow(cx))
             .rounded(theme.radius_lg)
             .occlude()
             .min_w(size * LIST_WIDTH.min_em)
@@ -114,6 +115,7 @@ pub(crate) fn render(
         let code_size = size * 0.9;
         let preview = div()
             .popover_style(cx)
+            .shadow(crate::chrome::floating_surface_shadow(cx))
             .rounded(theme.radius_lg)
             .occlude()
             .min_w(size * PREVIEW_WIDTH.min_em)
