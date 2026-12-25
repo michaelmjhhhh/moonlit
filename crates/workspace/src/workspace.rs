@@ -3293,7 +3293,6 @@ impl Workspace {
         let closed_toggle = rem * 6.;
         let width = self.sidebar_width(window, cx);
         let open_toggle = (width - leading).max(closed_toggle);
-        // Let the labels accelerate more gently, but keep them clear of the moving seam.
         let progress = motion::spring(
             "tab-strip-offset",
             sidebar_target(self.sidebar_visible),
@@ -3302,8 +3301,9 @@ impl Workspace {
             cx,
         )
         .clamp(0., 1.);
+        let visible_sidebar_width = width * self.sidebar_shown;
         let toggle_area = (closed_toggle + (open_toggle - closed_toggle) * progress)
-            .max(width * self.sidebar_shown - leading);
+            .max(visible_sidebar_width - leading);
         let is_dirty = !self.home_open && self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
