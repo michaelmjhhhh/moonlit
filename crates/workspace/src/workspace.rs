@@ -3824,7 +3824,7 @@ impl Workspace {
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_t_0()
-            .text_color(theme.muted_foreground.opacity(0.78))
+            .text_color(theme.muted_foreground)
             .h_6()
             .text_size(crate::chrome::status_size())
             .py_0()
@@ -3914,6 +3914,7 @@ impl Render for Workspace {
                         .top_0()
                         .left_0()
                         .right_0()
+                        .occlude()
                         .child(self.render_title_bar(window, cx)),
                 )
                 .into_any_element()

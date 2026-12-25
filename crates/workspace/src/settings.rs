@@ -1572,29 +1572,29 @@ impl Palette {
                     .child(line(0.7, self.faint)),
             )
             .child(
-                div().flex_1().py(rems(0.3)).pr(rems(0.3)).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .gap(rems(0.3))
-                        .p(rems(0.5))
-                        .rounded(rems(0.25))
-                        .border_1()
-                        .border_color(self.border)
-                        .bg(self.sheet)
-                        .child(line(0.5, self.text))
-                        .child(line(0.9, self.faint))
-                        .child(line(0.75, self.faint))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(rems(0.15))
-                                .child(line(0.4, self.faint).flex_none())
-                                .child(div().w(rems(0.1)).h(rems(0.5)).bg(self.accent)),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .gap(rems(0.3))
+                    .px(rems(0.5))
+                    .pt(rems(0.9))
+                    .pb(rems(0.5))
+                    .border_l_1()
+                    .border_color(self.border)
+                    .bg(self.sheet)
+                    .child(line(0.5, self.text))
+                    .child(line(0.9, self.faint))
+                    .child(line(0.75, self.faint))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(rems(0.15))
+                            .child(line(0.4, self.faint).flex_none())
+                            .child(div().w(rems(0.1)).h(rems(0.5)).bg(self.accent)),
+                    ),
             )
             .into_any_element()
     }
@@ -1652,7 +1652,7 @@ impl Render for SettingsView {
                     .child(self.render_sheet(layout, window, cx)),
             )
             .child(
-                div().absolute().top_0().left_0().right_0().child(
+                div().absolute().top_0().left_0().right_0().occlude().child(
                     TitleBar::new()
                         .h(window.rem_size() * TITLE_BAR_REMS)
                         .bg(gpui_kit::transparent_black())
