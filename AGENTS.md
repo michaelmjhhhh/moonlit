@@ -12,6 +12,12 @@
 - When the user asks a question, answer it first before making edits or running implementation commands.
 - When responding to user feedback or an analysis, explicitly say whether you agree or disagree before saying what you changed.
 
+## Design System
+
+- Follow `docs/design-system.md` for colors, radii, shadows, typography, chrome geometry, and Markdown preview styling. When the doc and code disagree, the code is the source of truth; update the doc to match.
+- Use `cx.theme()` semantic tokens from `crates/workspace/themes/moonlit.json` and shared helpers from `crates/workspace/src/chrome.rs`. Do not add raw hex/`rgb`/`hsla` colors or ad-hoc `BoxShadow` definitions in UI views.
+- Whenever you change visual tokens in `moonlit.json`, `chrome.rs`, or `crates/markdown_preview/src/blocks.rs`, update `docs/design-system.md` in the same change and check both Moonlit Light and Moonlit Dark.
+
 ## Tests
 
 - Do not NEVER EVER write any unit tests for UI changes. If you are a codex agent, you may just use computer use to test the UI. 
