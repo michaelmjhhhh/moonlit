@@ -76,6 +76,7 @@ pub(crate) struct EditorPane {
     readonly: bool,
     laid_out_text: Rc<RefCell<Rope>>,
     laid_out_size: Rc<Cell<f32>>,
+    last_layout: Rc<Cell<Option<LayoutKey>>>,
     scroll_anchor: Rc<Cell<Option<ScrollAnchor>>>,
     preview: Entity<MarkdownPreview>,
     sync_preview: bool,
@@ -98,6 +99,10 @@ pub(crate) struct EditorPane {
 pub(crate) struct VimChanged;
 
 impl EventEmitter<VimChanged> for EditorPane {}
+
+pub(crate) struct EditorLayoutChanged;
+
+impl EventEmitter<EditorLayoutChanged> for EditorPane {}
 
 impl EditorPane {
     pub(crate) fn new(
@@ -160,6 +165,7 @@ impl EditorPane {
             readonly: false,
             laid_out_text: Rc::default(),
             laid_out_size: Rc::default(),
+            last_layout: Rc::default(),
             scroll_anchor: Rc::default(),
             preview,
             sync_preview: false,
@@ -1580,6 +1586,7 @@ impl Render for EditorPane {
         let typography_entity = self.typography.clone();
         let laid_out_text = self.laid_out_text.clone();
         let laid_out_size = self.laid_out_size.clone();
+        let last_layout = self.last_layout.clone();
         let scroll_anchor = self.scroll_anchor.clone();
         let sync = self.sync_preview.then(|| PreviewSync {
             preview: self.preview.clone(),
@@ -1663,6 +1670,15 @@ impl Render for EditorPane {
                         }
                         if let Some(sync) = &sync {
                             sync.paint(&editor, window, cx);
+                        }
+                        let layout = LayoutKey::of(editor.read(cx));
+                        if last_layout.get() != Some(layout) {
+                            last_layout.set(Some(layout));
+                            let pane = pane.clone();
+                            // EXTERNAL(gpui): Entity updates cannot run during paint; emit layout changes after paint.
+                            cx.defer(move |cx| {
+                                pane.update(cx, |_, cx| cx.emit(EditorLayoutChanged));
+                            });
                         }
                         if let Some(block_caret) = &block_caret {
                             block_caret.paint(&editor, window, cx);

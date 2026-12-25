@@ -80,6 +80,7 @@ const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownPreviewEvent {
     DocumentChanged,
+    Scrolled,
     ToggleTask {
         marker: std::ops::Range<usize>,
         checked: bool,
@@ -136,7 +137,10 @@ impl MarkdownPreview {
             let preview = preview.clone();
             move |_, _, cx| {
                 preview
-                    .update(cx, |preview, _| preview.source_anchor = None)
+                    .update(cx, |preview, cx| {
+                        preview.source_anchor = None;
+                        cx.emit(MarkdownPreviewEvent::Scrolled);
+                    })
                     .ok();
             }
         });
@@ -846,18 +850,21 @@ impl MarkdownPreview {
     fn scroll_up(&mut self, _: &ScrollUp, window: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_by(-window.line_height() * 3.);
+        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
     fn scroll_down(&mut self, _: &ScrollDown, window: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_by(window.line_height() * 3.);
+        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
     fn scroll_page_up(&mut self, _: &ScrollPageUp, window: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_by(-self.page_height(window));
+        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
@@ -869,6 +876,7 @@ impl MarkdownPreview {
     ) {
         self.source_anchor = None;
         self.list_state.scroll_by(self.page_height(window));
+        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
@@ -878,12 +886,14 @@ impl MarkdownPreview {
             item_ix: 0,
             offset_in_item: px(0.),
         });
+        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
     fn scroll_to_bottom(&mut self, _: &ScrollToBottom, _: &mut Window, cx: &mut Context<Self>) {
         self.source_anchor = None;
         self.list_state.scroll_to_end();
+        cx.emit(MarkdownPreviewEvent::Scrolled);
         cx.notify();
     }
 
@@ -1126,6 +1136,7 @@ impl Render for PreviewScrollbar {
                                     preview
                                         .update(cx, |preview, cx| {
                                             preview.source_anchor = None;
+                                            cx.emit(MarkdownPreviewEvent::Scrolled);
                                             cx.notify();
                                         })
                                         .ok();

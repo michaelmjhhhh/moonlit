@@ -1806,10 +1806,6 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
-                let thermal_state = handle
-                    .update(&mut cx, |_, _, cx| cx.thermal_state())
-                    .log_err();
-
                 // Throttle frame rate based on conditions:
                 // - Thermal pressure (Serious/Critical): cap to ~60fps
                 // - Inactive window (not focused): cap to ~30fps to save energy
@@ -1820,7 +1816,10 @@ impl Window {
                     None
                 } else if !active.get() && !input_rate_tracker.borrow_mut().is_high_rate() {
                     inactive_frame_interval.map(|interval| (interval, FrameRateLimit::Inactive))
-                } else if let Some(ThermalState::Critical | ThermalState::Serious) = thermal_state {
+                } else if let Some(ThermalState::Critical | ThermalState::Serious) = handle
+                    .update(&mut cx, |_, _, cx| cx.thermal_state())
+                    .log_err()
+                {
                     Some((Duration::from_micros(16667), FrameRateLimit::Thermal))
                 } else {
                     None
@@ -1874,12 +1873,8 @@ impl Window {
                         .log_err();
                 }
 
-                // Keep presenting if input was recently arriving at a high rate (>= 60fps).
-                // Once high-rate input is detected, we sustain presentation for 1 second
-                // to prevent display underclocking during active input.
-                let needs_present = request_frame_options.require_presentation
-                    || needs_present.get()
-                    || input_rate_tracker.borrow_mut().is_high_rate();
+                let needs_present =
+                    request_frame_options.require_presentation || needs_present.get();
 
                 let should_draw = invalidator.is_dirty() || force_render;
                 if should_draw {

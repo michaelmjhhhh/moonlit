@@ -1,18 +1,19 @@
-use std::time::Duration;
 #[cfg(feature = "diagnostics")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{EditorState, RopeExt as _};
 use gpui_kit::component::tooltip::Tooltip;
+#[cfg(feature = "diagnostics")]
+use gpui_kit::Task;
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use markdown_preview::MarkdownPreview;
+use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
 use crate::LayoutMode;
+use crate::editor_pane::{EditorLayoutChanged, EditorPane};
 
-const SCROLL_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 #[cfg(feature = "diagnostics")]
 const FPS_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const PROGRESS_SLOT_MIN_WIDTH_REMS: f32 = 5.75;
@@ -31,32 +32,40 @@ pub(crate) struct ScrollMetrics {
     preview_active: bool,
     offsets: PaneScrollOffsets,
     viewed_percent: u8,
+    #[cfg(feature = "diagnostics")]
     fps: Option<u64>,
     #[cfg(feature = "diagnostics")]
     last_frame_count: u64,
     #[cfg(feature = "diagnostics")]
     last_frame_sample: Instant,
-    _sample_task: Task<()>,
+    #[cfg(feature = "diagnostics")]
+    _fps_task: Task<()>,
+    _window_bounds: Subscription,
+    pane_subscriptions: [Subscription; 3],
 }
 
 impl ScrollMetrics {
     pub(crate) fn new(
         editor: Entity<EditorState>,
+        editor_pane: Entity<EditorPane>,
         preview: Entity<MarkdownPreview>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let task = cx.spawn_in(window, async move |this, cx| {
+        #[cfg(feature = "diagnostics")]
+        let fps_task = cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(SCROLL_SAMPLE_INTERVAL).await;
+                cx.background_executor().timer(FPS_SAMPLE_INTERVAL).await;
                 if this
-                    .update_in(cx, |this, window, cx| this.sample(window, cx))
+                    .update_in(cx, |this, window, cx| this.sample_fps(window, cx))
                     .is_err()
                 {
                     break;
                 }
             }
         });
+        let window_bounds = cx.observe_window_bounds(window, |this, _, cx| this.sample(cx));
+        let pane_subscriptions = Self::subscribe_panes(&editor_pane, &preview, cx);
         Self {
             editor,
             preview,
@@ -64,21 +73,49 @@ impl ScrollMetrics {
             preview_active: false,
             offsets: PaneScrollOffsets::default(),
             viewed_percent: 100,
+            #[cfg(feature = "diagnostics")]
             fps: None,
             #[cfg(feature = "diagnostics")]
             last_frame_count: presented_frames(window),
             #[cfg(feature = "diagnostics")]
             last_frame_sample: Instant::now(),
-            _sample_task: task,
+            #[cfg(feature = "diagnostics")]
+            _fps_task: fps_task,
+            _window_bounds: window_bounds,
+            pane_subscriptions,
         }
+    }
+
+    fn subscribe_panes(
+        editor_pane: &Entity<EditorPane>,
+        preview: &Entity<MarkdownPreview>,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 3] {
+        [
+            cx.subscribe(editor_pane, |this, _, _: &EditorLayoutChanged, cx| {
+                this.sample(cx)
+            }),
+            cx.subscribe(
+                preview,
+                |this, _, event: &MarkdownPreviewEvent, cx| match event {
+                    MarkdownPreviewEvent::Scrolled | MarkdownPreviewEvent::DocumentChanged => {
+                        this.sample(cx)
+                    }
+                    MarkdownPreviewEvent::ToggleTask { .. } => {}
+                },
+            ),
+            cx.observe(preview, |this, _, cx| this.sample(cx)),
+        ]
     }
 
     pub(crate) fn set_panes(
         &mut self,
         editor: Entity<EditorState>,
+        editor_pane: Entity<EditorPane>,
         preview: Entity<MarkdownPreview>,
         cx: &mut Context<Self>,
     ) {
+        self.pane_subscriptions = Self::subscribe_panes(&editor_pane, &preview, cx);
         self.editor = editor;
         self.preview = preview;
         self.offsets = PaneScrollOffsets::default();
@@ -94,12 +131,12 @@ impl ScrollMetrics {
         cx.notify();
     }
 
-    fn sample(&mut self, _window: &Window, cx: &mut Context<Self>) {
+    fn sample(&mut self, cx: &mut Context<Self>) {
         let offsets = PaneScrollOffsets {
             editor: f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
             preview: f32::from(self.preview.read(cx).scroll_offset()),
         };
-        let previous = (self.preview_active, self.viewed_percent, self.fps);
+        let previous = (self.preview_active, self.viewed_percent);
         self.preview_active = match self.layout {
             LayoutMode::Editor => false,
             LayoutMode::Preview => true,
@@ -110,21 +147,27 @@ impl ScrollMetrics {
         self.offsets = offsets;
         self.update_viewed_percent(cx);
 
-        #[cfg(feature = "diagnostics")]
-        {
-            let now = Instant::now();
-            let elapsed = now.duration_since(self.last_frame_sample);
-            if elapsed >= FPS_SAMPLE_INTERVAL {
-                let count = presented_frames(_window);
-                self.fps = Some(
-                    (count.saturating_sub(self.last_frame_count) as f64 / elapsed.as_secs_f64())
-                        .round() as u64,
-                );
-                self.last_frame_count = count;
-                self.last_frame_sample = now;
-            }
+        if previous != (self.preview_active, self.viewed_percent) {
+            cx.notify();
         }
-        if previous != (self.preview_active, self.viewed_percent, self.fps) {
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn sample_fps(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_frame_sample);
+        if elapsed < FPS_SAMPLE_INTERVAL {
+            return;
+        }
+        let count = presented_frames(window);
+        let next = Some(
+            (count.saturating_sub(self.last_frame_count) as f64 / elapsed.as_secs_f64()).round()
+                as u64,
+        );
+        self.last_frame_count = count;
+        self.last_frame_sample = now;
+        if self.fps != next {
+            self.fps = next;
             cx.notify();
         }
     }

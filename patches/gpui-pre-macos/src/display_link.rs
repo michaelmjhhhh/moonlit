@@ -325,6 +325,14 @@ impl WindowFrameSource {
         }
     }
 
+    pub fn is_running(&self) -> bool {
+        self.registration.is_some()
+    }
+
+    pub fn wake(&self) {
+        self.frame_requests.merge_data(1);
+    }
+
     pub fn start(&mut self, display_id: CGDirectDisplayID) -> Result<()> {
         self.stop();
         let subscriber_id =

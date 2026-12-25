@@ -33,8 +33,23 @@ impl OtpState {
         let subscriptions = vec![
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() && this.focus_handle.is_focused(window) {
+                if window.is_window_active()
+                    && window.visibility() == gpui::WindowVisibility::Visible
+                    && this.focus_handle.is_focused(window)
+                {
                     this.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+                } else {
+                    this.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+                }
+            }),
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                if visibility == gpui::WindowVisibility::Visible
+                    && window.is_window_active()
+                    && this.focus_handle.is_focused(window)
+                {
+                    this.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+                } else {
+                    this.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
                 }
             }),
             cx.on_focus(&focus_handle, window, Self::on_focus),

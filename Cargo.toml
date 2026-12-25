@@ -132,10 +132,10 @@ opt-level = 3
 
 # EXTERNAL(block): 0.1.6 declares a static of an empty enum (rust#74840); patches/block fixes the type.
 # EXTERNAL(taffy): 0.13.0 and 0.14.0 TaffyTree::clear leaks node contexts; patches/taffy drops them on clear.
-# EXTERNAL(gpui): gpui-pre 0.3.9 discards offscreen row height estimates on first layout and resize, preventing long diffs from scrolling.
-# EXTERNAL(gpui-base): 0.7.3 lacks relative line numbers and caret hiding; patches/gpui-base adds both.
-# EXTERNAL(coretext): gpui-pre-apple 0.3.9 recreates CTFont per run and lacks synthetic italics for CJK faces; patches/gpui-pre-apple caches sized CTFonts and shears italic twins.
-# EXTERNAL(gpui-pre-macos): gpui-kit enables runtime_shaders and slow font enumeration; patches/gpui-pre-macos precompiles Metal shaders, queries family names via CoreText, and anchors custom traffic-light positions through AppKit titlebar relayouts.
+# EXTERNAL(gpui): gpui-pre 0.3.9 discards offscreen row height estimates on first layout and resize, queries thermal state on every frame, and re-presents static scenes after high-rate input; patches/gpui-pre fixes all three.
+# EXTERNAL(gpui-base): 0.7.3 lacks relative line numbers, caret hiding, and idle/inactive cursor blink teardown; patches/gpui-base adds them.
+# EXTERNAL(coretext): gpui-pre-apple 0.3.9 recreates CTFont per run, lacks synthetic italics for CJK faces, and polls NSProcessInfo thermalState per frame; patches/gpui-pre-apple caches sized CTFonts, shears italic twins, and caches thermal state via notification.
+# EXTERNAL(gpui-pre-macos): gpui-kit enables runtime_shaders, slow font enumeration, and an always-on CVDisplayLink; patches/gpui-pre-macos precompiles Metal shaders, queries family names via CoreText, anchors custom traffic-light positions through AppKit titlebar relayouts, caches window ivar offsets, and paces frames on demand.
 [patch.crates-io]
 block = { path = "patches/block" }
 gpui-pre = { path = "patches/gpui-pre" }
