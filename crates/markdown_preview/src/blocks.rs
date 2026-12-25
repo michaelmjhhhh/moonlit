@@ -13,13 +13,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, Entity, FontFeatures, FontStyle, FontWeight,
+    AnyElement, App, BorderStyle, Bounds, ElementId, Entity, FontFeatures, FontStyle, FontWeight,
     HighlightStyle, Hsla, ImageSource, InteractiveElement as _, InteractiveText, IntoElement,
     LineLayout, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle, SharedString,
     Size, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
     StyledText, TextAlign, TextLayout, UnderlineStyle, WeakEntity, WrapBoundary,
-    WrappedLineLayout, canvas, div, fill, img, point, prelude::FluentBuilder as _, px, relative,
-    rems, size,
+    WrappedLineLayout, canvas, div, fill, img, point, prelude::FluentBuilder as _, px, quad,
+    relative, rems, size,
 };
 use markdown::{
     Block, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Footnote, Heading, Image,
@@ -34,9 +34,9 @@ use crate::mermaid::{
 };
 use crate::preview::MarkdownPreviewEvent;
 
-const MAX_READING_WIDTH_REMS: f32 = 38.;
-const BODY_LINE_HEIGHT: f32 = 1.62;
-const NOTE_LINE_HEIGHT: f32 = 1.5;
+const MAX_READING_WIDTH_REMS: f32 = 42.;
+const BODY_LINE_HEIGHT: f32 = 1.68;
+const NOTE_LINE_HEIGHT: f32 = 1.54;
 const TABLE_CELL_MIN_REMS: f32 = 6.;
 const TOC_INDENT_REMS: f32 = 1.25;
 
@@ -115,11 +115,17 @@ pub(crate) fn render_block(
                     if continues_list {
                         this.pb_1()
                     } else if heading_level == Some(1) {
-                        this.pb_3()
-                    } else if heading_level.is_some() || is_note {
+                        this.pb(rems(0.75 * font_scale))
+                    } else if heading_level == Some(2) {
+                        this.pb(rems(0.45 * font_scale))
+                    } else if heading_level == Some(3) {
+                        this.pb(rems(0.35 * font_scale))
+                    } else if heading_level.is_some() {
+                        this.pb(rems(0.3 * font_scale))
+                    } else if is_note {
                         this.pb_2()
                     } else {
-                        this.pb(rems(0.875 * font_scale))
+                        this.pb(rems(0.95 * font_scale))
                     }
                 })
                 .child(content),
@@ -135,9 +141,11 @@ pub(crate) struct Palette {
     border: Hsla,
     link: Hsla,
     primary: Hsla,
+    primary_foreground: Hsla,
     highlight: Hsla,
     highlight_opacity: f32,
     code_chip: Hsla,
+    code_chip_border: Hsla,
     info: Hsla,
     success: Hsla,
     warning: Hsla,
@@ -145,13 +153,13 @@ pub(crate) struct Palette {
     table_head: Hsla,
     code_background: Hsla,
     quote_border: Hsla,
+    quote_text: Hsla,
     radius: Pixels,
     radius_lg: Pixels,
     ui_font_family: SharedString,
     mono_font_family: SharedString,
     inline_code_font_family: SharedString,
     note_reference_font_family: SharedString,
-    task_done_bg: Hsla,
 }
 
 impl Palette {
@@ -161,7 +169,8 @@ impl Palette {
         note_reference_font_family: SharedString,
     ) -> Self {
         let theme = cx.theme();
-        let highlight_opacity = if theme.is_dark() { 0.3 } else { 0.18 };
+        let dark = theme.is_dark();
+        let highlight_opacity = if dark { 0.3 } else { 0.18 };
         Self {
             background: theme.background,
             foreground: theme.foreground,
@@ -170,29 +179,25 @@ impl Palette {
             border: theme.border,
             link: theme.link,
             primary: theme.primary,
+            primary_foreground: theme.primary_foreground,
             highlight: theme.primary.opacity(highlight_opacity),
             highlight_opacity,
-            code_chip: theme
-                .foreground
-                .opacity(if theme.is_dark() { 0.1 } else { 0.07 }),
+            code_chip: theme.foreground.opacity(if dark { 0.09 } else { 0.045 }),
+            code_chip_border: theme.foreground.opacity(if dark { 0.14 } else { 0.1 }),
             info: theme.info,
             success: theme.success,
             warning: theme.warning,
             danger: theme.danger,
-            table_head: theme.foreground.opacity(0.045),
-            code_background: theme.foreground.opacity(0.04),
-            quote_border: theme.foreground.opacity(0.24),
+            table_head: theme.foreground.opacity(if dark { 0.05 } else { 0.035 }),
+            code_background: theme.foreground.opacity(if dark { 0.055 } else { 0.03 }),
+            quote_border: theme.foreground.opacity(if dark { 0.3 } else { 0.22 }),
+            quote_text: theme.foreground.opacity(if dark { 0.78 } else { 0.74 }),
             radius: theme.radius,
             radius_lg: theme.radius_lg,
             ui_font_family: theme.font_family.clone(),
             mono_font_family: theme.mono_font_family.clone(),
             inline_code_font_family,
             note_reference_font_family,
-            task_done_bg: theme.muted_foreground.opacity(if theme.is_dark() {
-                0.2
-            } else {
-                0.16
-            }),
         }
     }
 }
@@ -260,9 +265,9 @@ impl<'a> BlockRenderer<'a> {
             BlockKind::TableOfContents(entries) => self.render_contents(entries),
             BlockKind::Rule => div()
                 .w_full()
-                .my_4()
-                .border_b_1()
-                .border_color(self.palette.border)
+                .my_5()
+                .h_px()
+                .bg(self.palette.border)
                 .into_any_element(),
         }
     }
@@ -304,32 +309,33 @@ impl<'a> BlockRenderer<'a> {
         let scale = self.font_scale;
         div()
             .font_weight(match level {
-                1..=4 => FontWeight::SEMIBOLD,
+                1 => FontWeight::BOLD,
+                2..=4 => FontWeight::SEMIBOLD,
                 _ => FontWeight::MEDIUM,
             })
             .map(|this| match level {
                 1 => this
-                    .pt(rems(0.5 * scale))
-                    .line_height(relative(1.25))
-                    .text_size(rems(1.625 * scale)),
-                2 => this
-                    .pt(rems(scale))
-                    .line_height(relative(1.3))
-                    .text_size(rems(1.3125 * scale)),
-                3 => this
-                    .pt(rems(0.75 * scale))
-                    .line_height(relative(1.35))
-                    .text_size(rems(1.125 * scale)),
-                4 => this
                     .pt(rems(0.625 * scale))
-                    .line_height(relative(1.4))
+                    .line_height(relative(1.22))
+                    .text_size(rems(1.75 * scale)),
+                2 => this
+                    .pt(rems(1.35 * scale))
+                    .line_height(relative(1.28))
+                    .text_size(rems(1.35 * scale)),
+                3 => this
+                    .pt(rems(1.05 * scale))
+                    .line_height(relative(1.34))
+                    .text_size(rems(1.15 * scale)),
+                4 => this
+                    .pt(rems(0.85 * scale))
+                    .line_height(relative(1.38))
                     .text_size(rems(1.0625 * scale)),
                 5 => this
-                    .pt(rems(0.625 * scale))
+                    .pt(rems(0.75 * scale))
                     .line_height(relative(1.4))
                     .text_size(rems(scale)),
                 _ => this
-                    .pt(rems(0.625 * scale))
+                    .pt(rems(0.75 * scale))
                     .line_height(relative(1.4))
                     .text_size(rems(0.9375 * scale))
                     .text_color(self.palette.muted_foreground),
@@ -363,9 +369,14 @@ impl<'a> BlockRenderer<'a> {
         let styled = StyledText::new(SharedString::from(text.text().clone()))
             .with_highlights(highlights)
             .with_font_family_overrides(family_overrides);
-        let backgrounds = run_backgrounds(text, self.highlight, palette.code_chip);
+        let backgrounds = run_backgrounds(
+            text,
+            self.highlight,
+            palette.code_chip,
+            palette.code_chip_border,
+        );
         let layout = styled.layout().clone();
-        let radius = palette.radius * 0.75;
+        let radius = px(4.);
 
         let element = if text.links().is_empty() {
             styled.into_any_element()
@@ -473,12 +484,23 @@ impl<'a> BlockRenderer<'a> {
     fn render_code_card(&mut self, code: &CodeBlock, status: Option<&'static str>) -> AnyElement {
         let scroll_id = self.next_id("code");
         let copy_id = self.next_id("copy-code");
+        let group = SharedString::from(format!("code-card-{}-{}", self.block_id, self.next_id));
         let palette = &self.palette;
-        let copy = gpui_kit::component::clipboard::Clipboard::new(copy_id)
-            .value(SharedString::from(code.code().clone()))
-            .accessibility_label("Copy code")
-            .tooltip("Copy code");
-        div()
+        let copy = div()
+            .flex_none()
+            .opacity(0.45)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .child(
+                gpui_kit::component::clipboard::Clipboard::new(copy_id)
+                    .value(SharedString::from(code.code().clone()))
+                    .accessibility_label("Copy code")
+                    .tooltip("Copy code")
+                    .xsmall(),
+            );
+        let has_header = code.language().is_some() || status.is_some();
+        let card = div()
+            .group(group)
+            .relative()
             .flex()
             .flex_col()
             .min_w_0()
@@ -486,15 +508,17 @@ impl<'a> BlockRenderer<'a> {
             .border_1()
             .border_color(palette.border)
             .bg(palette.code_background)
-            .overflow_hidden()
-            .child(
+            .overflow_hidden();
+        if has_header {
+            card.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .pl_4()
-                    .pr_2()
-                    .pt_2()
+                    .pr_2p5()
+                    .pt_2p5()
+                    .pb_1()
                     .child(
                         div()
                             .flex_1()
@@ -519,25 +543,46 @@ impl<'a> BlockRenderer<'a> {
                                 .child(status),
                         )
                     })
-                    .child(copy.xsmall()),
+                    .child(copy),
             )
-            .child(self.render_code_body(code, scroll_id))
+            .child(self.render_code_body(code, scroll_id, true))
             .into_any_element()
+        } else {
+            card.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_code_body(code, scroll_id, false)),
+                    )
+                    .child(div().flex_none().pt_2().pr_2().child(copy)),
+            )
+            .into_any_element()
+        }
     }
 
-    fn render_code_body(&self, code: &CodeBlock, scroll_id: ElementId) -> AnyElement {
+    fn render_code_body(
+        &self,
+        code: &CodeBlock,
+        scroll_id: ElementId,
+        has_header: bool,
+    ) -> AnyElement {
         let palette = &self.palette;
         div()
             .id(scroll_id)
             .flex()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
-            .px_4()
-            .pt_1()
-            .pb_3()
+            .pl_4()
+            .when(has_header, |this| this.pr_4().pt_1().pb_3p5())
+            .when(!has_header, |this| this.pr_2().py_3p5())
             .font_family(palette.mono_font_family.clone())
             .text_size(rems(0.8125 * self.font_scale))
-            .line_height(relative(1.6))
+            .line_height(relative(1.62))
             .whitespace_nowrap()
             .child(div().flex_none().child(self.render_code_text(code)))
             .into_any_element()
@@ -815,11 +860,20 @@ impl<'a> BlockRenderer<'a> {
     fn render_quote(&mut self, children: &[BlockKind]) -> AnyElement {
         let children = self.render_children(children);
         div()
-            .pl_4()
-            .border_l_2()
-            .border_color(self.palette.quote_border)
-            .text_color(self.palette.muted_foreground)
-            .child(children)
+            .flex()
+            .flex_row()
+            .gap_3p5()
+            .py_0p5()
+            .text_color(self.palette.quote_text)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(3.))
+                    .my_0p5()
+                    .rounded_full()
+                    .bg(self.palette.quote_border),
+            )
+            .child(div().flex_1().min_w_0().child(children))
             .into_any_element()
     }
 
@@ -894,23 +948,23 @@ impl<'a> BlockRenderer<'a> {
     fn render_task_marker(&mut self, checked: bool, marker: Option<Range<usize>>) -> AnyElement {
         let id = self.next_id("task-marker");
         let palette = &self.palette;
-        let hover_bg = palette.muted_foreground.opacity(0.28);
-        let hover_border = palette.muted_foreground;
+        let hover_checked = palette.primary.opacity(0.86);
+        let hover_border = palette.primary;
         let marker_element = div()
             .id(id)
             .size_4()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(px(5.))
             .map(|this| {
                 if checked {
-                    this.bg(palette.task_done_bg)
-                        .hover(move |style| style.bg(hover_bg))
+                    this.bg(palette.primary)
+                        .hover(move |style| style.bg(hover_checked))
                         .child(
                             Icon::new(IconName::Check)
                                 .xsmall()
-                                .text_color(palette.muted_foreground),
+                                .text_color(palette.primary_foreground),
                         )
                 } else {
                     this.border_1()
@@ -953,6 +1007,8 @@ impl<'a> BlockRenderer<'a> {
             .rounded(self.palette.radius_lg)
             .border_1()
             .border_color(self.palette.border)
+            .text_size(rems(0.9 * self.font_scale))
+            .line_height(relative(1.5))
             .child(div().w_full().min_w(min_width).child(header).children(rows))
             .into_any_element()
     }
@@ -971,11 +1027,11 @@ impl<'a> BlockRenderer<'a> {
                 div()
                     .flex_1()
                     .min_w(rems(TABLE_CELL_MIN_REMS))
-                    .px_3()
+                    .px_3p5()
                     .py_2()
                     .map(|this| match alignment {
                         ColumnAlignment::Center => this.text_center(),
-                        ColumnAlignment::Right => this.text_right(),
+                        ColumnAlignment::Right => this.text_right().font_features(tabular_nums()),
                         ColumnAlignment::Left | ColumnAlignment::None => this,
                     })
                     .children(content)
@@ -1211,21 +1267,28 @@ pub(crate) fn inline_code_family(
     best_family
 }
 
-fn run_backgrounds(text: &InlineText, highlight: Hsla, code_chip: Hsla) -> Vec<(Range<usize>, Hsla)> {
-    let mut backgrounds: Vec<(Range<usize>, Hsla)> = Vec::new();
+fn run_backgrounds(
+    text: &InlineText,
+    highlight: Hsla,
+    code_chip: Hsla,
+    code_chip_border: Hsla,
+) -> Vec<(Range<usize>, Hsla, Option<Hsla>)> {
+    let mut backgrounds: Vec<(Range<usize>, Hsla, Option<Hsla>)> = Vec::new();
     for run in text.runs() {
-        let tint = if run.style().contains(InlineStyle::HIGHLIGHT) {
-            highlight
+        let (tint, border) = if run.style().contains(InlineStyle::HIGHLIGHT) {
+            (highlight, None)
         } else if run.style().contains(InlineStyle::CODE) {
-            code_chip
+            (code_chip, Some(code_chip_border))
         } else {
             continue;
         };
         match backgrounds.last_mut() {
-            Some((range, last)) if *last == tint && range.end == run.range().start => {
+            Some((range, last, last_border))
+                if *last == tint && *last_border == border && range.end == run.range().start =>
+            {
                 range.end = run.range().end;
             }
-            _ => backgrounds.push((run.range(), tint)),
+            _ => backgrounds.push((run.range(), tint, border)),
         }
     }
     backgrounds
@@ -1240,7 +1303,7 @@ struct LineStart {
 fn paint_run_backgrounds(
     layout: &TextLayout,
     text: &str,
-    backgrounds: &[(Range<usize>, Hsla)],
+    backgrounds: &[(Range<usize>, Hsla, Option<Hsla>)],
     radius: Pixels,
     window: &mut gpui_kit::Window,
 ) {
@@ -1249,7 +1312,7 @@ fn paint_run_backgrounds(
     let align = window.text_style().text_align;
     let height = line_height * 0.78;
     let inset = (line_height - height) / 2.;
-    let pad = px(3.);
+    let pad = px(3.5);
 
     let lines = layout.line_layouts();
     let mut starts = Vec::with_capacity(lines.len());
@@ -1263,7 +1326,7 @@ fn paint_run_backgrounds(
         row += line.wrap_boundaries.len() + 1;
     }
 
-    for (range, color) in backgrounds {
+    for (range, color, border) in backgrounds {
         let first = starts
             .partition_point(|start| start.byte_offset <= range.start)
             .saturating_sub(1);
@@ -1279,11 +1342,22 @@ fn paint_run_backgrounds(
             };
             let mut chip = |row: usize, x_range: Range<Pixels>| {
                 let y = bounds.top() + line_height * (start.visual_row + row) as f32 + inset;
-                let quad = Bounds::new(
+                let rect = Bounds::new(
                     point(bounds.left() + x_range.start - pad, y),
                     size(x_range.end - x_range.start + pad * 2., height),
                 );
-                window.paint_quad(fill(quad, *color).corner_radii(radius));
+                if let Some(border_color) = *border {
+                    window.paint_quad(quad(
+                        rect,
+                        radius,
+                        *color,
+                        px(0.5),
+                        border_color,
+                        BorderStyle::Solid,
+                    ));
+                } else {
+                    window.paint_quad(fill(rect, *color).corner_radii(radius));
+                }
             };
             line_spans(line, line_text, local, bounds.size.width, align, &mut chip);
         }

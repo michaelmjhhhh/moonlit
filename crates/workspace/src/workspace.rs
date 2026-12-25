@@ -94,6 +94,7 @@ gpui_kit::actions!(
     [
         NewFile,
         NewTab,
+        ReopenClosedTab,
         CloseTab,
         NextTab,
         PreviousTab,
@@ -266,6 +267,7 @@ pub struct Workspace {
     splits: Vec<PaneSplit>,
     next_tab_id: u64,
     tab_scroll: ScrollHandle,
+    closed_tabs: tabs::ClosedTabs,
     folder: Option<PathBuf>,
     tree: Entity<TreeState>,
     folder_task: Option<Task<()>>,
@@ -492,6 +494,7 @@ impl Workspace {
             splits: Vec::new(),
             next_tab_id: 0,
             tab_scroll: ScrollHandle::new(),
+            closed_tabs: tabs::ClosedTabs::default(),
             folder: None,
             tree,
             folder_task: None,
@@ -3984,6 +3987,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
