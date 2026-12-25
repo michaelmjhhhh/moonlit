@@ -411,6 +411,9 @@ impl Workspace {
             .pop_next(|path| !open_paths.iter().any(|open| open == path) && path.is_file());
         if let Some(path) = next {
             self.set_settings_open(false, window, cx);
+            if self.showing_diff() {
+                self.close_diff(window, cx);
+            }
             self.open_note(path, NoteTarget::Tab, window, cx);
         }
     }
@@ -419,17 +422,22 @@ impl Workspace {
         self.close_tab_at(self.active_tab, window, cx);
     }
 
+    fn record_closed_tab(&mut self, ix: usize) {
+        if let Some(path) = self.tabs.get(ix).and_then(|tab| tab.document.path()) {
+            self.closed_tabs.push(path.to_path_buf());
+        }
+    }
+
     fn reset_to_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_diff() {
             self.close_diff(window, cx);
         }
         while self.tabs.len() > 1 {
             let last = self.tabs.len() - 1;
+            self.record_closed_tab(last);
             self.remove_tab(last, window, cx);
         }
-        if let Some(path) = self.tabs.first().and_then(|tab| tab.document.path()) {
-            self.closed_tabs.push(path.to_path_buf());
-        }
+        self.record_closed_tab(0);
         self.splits.clear();
         self.show_document(DocumentFile::default(), "", window, cx);
         self.set_home_open(true, window, cx);
@@ -445,18 +453,49 @@ impl Workspace {
         if ids.is_empty() || self.is_busy() {
             return;
         }
+        let original_active = self.tab().id;
         let dirty: Vec<usize> = ids
             .iter()
             .filter_map(|id| self.tabs.iter().position(|tab| tab.id == *id))
             .filter(|ix| self.tabs[*ix].document.is_dirty())
             .collect();
         let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let shown_before = this.tabs.get(this.active_tab).map(|tab| tab.id);
+            let mut removed_any = false;
             for id in &ids {
+                if this.tabs.len() < 2 {
+                    break;
+                }
                 if let Some(ix) = this.tabs.iter().position(|tab| tab.id == *id) {
-                    this.remove_tab(ix, window, cx);
+                    this.record_closed_tab(ix);
+                    this.unpair(*id);
+                    this.tabs.remove(ix);
+                    removed_any = true;
                 }
             }
-            this.activate_entry(keep_id, window, cx);
+            if !removed_any {
+                return;
+            }
+            let target_id = if this.tabs.iter().any(|tab| tab.id == original_active) {
+                original_active
+            } else {
+                keep_id
+            };
+            let next_active = this
+                .tabs
+                .iter()
+                .position(|tab| tab.id == target_id)
+                .unwrap_or(0);
+            let active_changed = Some(this.tabs[next_active].id) != shown_before;
+            this.active_tab = next_active;
+            this.watch_open_files(window, cx);
+            if active_changed {
+                this.show_active_tab(window, cx);
+            } else {
+                this.remember_session(cx);
+                this.update_window_title(window);
+                cx.notify();
+            }
         };
         match dirty.as_slice() {
             [] => close(self, window, cx),
@@ -535,11 +574,13 @@ impl Workspace {
             return;
         }
         if !self.tabs[ix].document.is_dirty() {
+            self.record_closed_tab(ix);
             self.remove_tab(ix, window, cx);
             return;
         }
         self.activate_tab(ix, window, cx);
         self.confirm_discard(window, cx, |this, window, cx| {
+            this.record_closed_tab(this.active_tab);
             this.remove_tab(this.active_tab, window, cx);
         });
     }
@@ -569,6 +610,7 @@ impl Workspace {
             }
             for id in ids {
                 if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
+                    this.record_closed_tab(ix);
                     this.remove_tab(ix, window, cx);
                 }
             }
@@ -598,9 +640,6 @@ impl Workspace {
         }
         let was_active = ix == self.active_tab;
         let removed = self.tabs[ix].id;
-        if let Some(path) = self.tabs[ix].document.path() {
-            self.closed_tabs.push(path.to_path_buf());
-        }
         let partner = self.split_index_of(removed).and_then(|split| {
             let split = self.splits[split];
             Some(split.id(split.side_of(removed)?.opposite()))
@@ -704,9 +743,11 @@ impl Workspace {
                 label
             };
 
+            let close_always_shown = is_active && !is_dirty && !quiet_single;
             let close = Button::new(("close-tab", id))
                 .xsmall()
                 .ghost()
+                .tab_stop(close_always_shown)
                 .icon(IconName::Close)
                 .accessibility_label(format!("Close “{}”", names.join("” and “")))
                 .tooltip(if is_split {
@@ -722,7 +763,6 @@ impl Workspace {
                         this.close_entry_at(ix, window, cx);
                     }
                 }));
-            let close_always_shown = is_active && !is_dirty && !quiet_single;
             let trailing = div()
                 .relative()
                 .flex_none()

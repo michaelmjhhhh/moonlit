@@ -548,9 +548,20 @@ impl<'a> BlockRenderer<'a> {
             .child(self.render_code_body(code, scroll_id, true))
             .into_any_element()
         } else {
-            card.child(self.render_code_body(code, scroll_id, false))
-                .child(div().absolute().top_2().right_2().child(copy))
-                .into_any_element()
+            card.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_code_body(code, scroll_id, false)),
+                    )
+                    .child(div().flex_none().pt_2().pr_2().child(copy)),
+            )
+            .into_any_element()
         }
     }
 
@@ -568,7 +579,7 @@ impl<'a> BlockRenderer<'a> {
             .restrict_scroll_to_axis()
             .pl_4()
             .when(has_header, |this| this.pr_4().pt_1().pb_3p5())
-            .when(!has_header, |this| this.pr_10().py_3p5())
+            .when(!has_header, |this| this.pr_2().py_3p5())
             .font_family(palette.mono_font_family.clone())
             .text_size(rems(0.8125 * self.font_scale))
             .line_height(relative(1.62))
