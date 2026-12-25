@@ -479,7 +479,10 @@ impl Workspace {
             let target_id = if this.tabs.iter().any(|tab| tab.id == original_active) {
                 original_active
             } else {
-                keep_id
+                match this.split_index_of(keep_id) {
+                    Some(ix) => this.splits[ix].id(this.splits[ix].focused),
+                    None => keep_id,
+                }
             };
             let next_active = this
                 .tabs
