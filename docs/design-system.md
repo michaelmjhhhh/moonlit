@@ -10,22 +10,23 @@ This document is the normative reference for Moonlit's visual language, design t
 | Chrome sizing, shadows, sidebar surface, icon controls | `crates/workspace/src/chrome.rs` |
 | Window chrome, layout constants, sidebar motion | `crates/workspace/src/lib.rs`, `crates/workspace/src/workspace.rs`, `crates/workspace/src/workspace/tabs.rs` |
 | Editor and preview default fonts and zoom scale | `crates/workspace/src/typography.rs` |
-| Markdown preview typography, block rhythm, derived palette | `crates/markdown_preview/src/blocks.rs` |
+| Markdown preview typography, block rhythm, derived palette | `crates/markdown_preview/src/blocks.rs`, `crates/markdown_preview/src/mermaid.rs` |
 | Settings responsive column layout | `crates/workspace/src/settings.rs` |
 | Home folder card palette and spring motion | `crates/workspace/src/workspace/home.rs` |
+| Git history graph lanes and diff headers | `crates/workspace/src/workspace/history.rs`, `crates/workspace/src/workspace/changes.rs` |
 | File tree SVG icon set | `crates/workspace/src/file_icons.rs`, `crates/workspace/assets/file_icons/` |
 | Base desktop component & UX guidelines | `gpui-kit` (`.agents/skills/gpui-kit-design-guides/references/design-guides.md`) |
 
 ## 1. Visual Principles
 
 1. **Neutral surfaces, purple accent.** Both light and dark themes use low-saturation neutral grays for chrome and canvas. Moonlit purple (`#7638a4` light / `#ce9bf8` dark) is reserved for primary actions, caret, links, selection tints, task checkboxes, drag/drop feedback, and unsaved tab indicators.
-2. **Sunken translucent sidebar beside a full-bleed plane.** On macOS outside full screen, the window enables `WindowBackgroundAppearance::Blurred` and the sidebar paints `sidebar` at `0.78` (light) / `0.80` (dark) opacity. The main canvas (document, Home, or Settings) is an opaque `background` surface flush with the top, right, and bottom window edges — no outer gutter, border, or inset card — separated from the sidebar only by `chrome::plane_shadow`.
+2. **Sunken translucent sidebar beside a full-bleed plane.** On macOS, windows enable `WindowBackgroundAppearance::Blurred` at creation (`lib.rs`); outside full screen, `chrome::sunken_sidebar_bg` paints `sidebar` at `0.78` (light) / `0.80` (dark) opacity and falls back to opaque `sidebar` in full screen. The main canvas (document, Home, or Settings) is an opaque `background` surface flush with the top, right, and bottom window edges — no outer gutter, border, or inset card — separated from the sidebar only by `chrome::plane_shadow`.
 3. **Hairline ring shadows instead of double borders.** Floating panels and resting cards use a crisp `0.5px` ring shadow layered over a soft drop shadow (`chrome::floating_surface_shadow`, `chrome::card_edge_shadow`) rather than combining a `1px` border with a blur shadow.
-4. **Quiet chrome until needed.** A single open tab has no filled pill background until hovered or joined by a second tab. The status bar is transparent with no top divider. Global focus rings are disabled (`theme.focus_ring = false`); interactive controls rely on explicit hover, active, selected, and keyboard-focus treatments.
+4. **Quiet chrome until needed.** A single open tab has no filled pill background until hovered or joined by a second tab. The document workspace status bar is transparent with no top divider (Diff and Commit footers keep `StatusBar`'s `1px` `border` top rule). Global focus rings are disabled (`theme.focus_ring = false`); interactive controls rely on explicit hover, active, selected, and keyboard-focus treatments.
 
 ## 2. Color Tokens
 
-All semantic color tokens live in `crates/workspace/themes/moonlit.json` under `Moonlit Light` and `Moonlit Dark` and are read at runtime through `cx.theme()`.
+All semantic color tokens live in `crates/workspace/themes/moonlit.json` under `Moonlit Light` and `Moonlit Dark` and are read at runtime through `cx.theme()`. The tables below cover the primary tokens used across Moonlit; `moonlit.json` is the exhaustive registry (including `table.*`, `skeleton.background`, `accordion.background`, and all `highlight.syntax.*` scopes).
 
 ### Surfaces and Text
 
@@ -59,32 +60,34 @@ All semantic color tokens live in `crates/workspace/themes/moonlit.json` under `
 
 | Token | Light | Dark | Usage |
 |---|---|---|---|
-| `primary.background` | `#7638a4` | `#ce9bf8` | Primary buttons, checked task boxes, dirty tab dot, sliders, progress |
+| `primary.background` | `#7638a4` | `#ce9bf8` | Primary buttons, checked task boxes, dirty tab dot, preview link underlines |
 | `primary.hover.background` | `#65298f` | `#debbff` | Primary button hover |
 | `primary.active.background` | `#522076` | `#b67ce8` | Primary button pressed |
 | `primary.foreground` | `#ffffff` | `#23132f` | Text/icons on primary fill |
-| `secondary.background` | `#efefee` | `#28282b` | Secondary buttons, dark paper sheet fill |
+| `secondary.background` | `#efefee` | `#28282b` | Secondary buttons, dark paper sheet fill, Mermaid surfaces |
 | `secondary.hover.background` | `#e6e6e5` | `#303034` | Secondary button hover |
 | `secondary.active.background` | `#dcdcdb` | `#3a3a3f` | Secondary button pressed |
 | `secondary.foreground` | `#161618` | `#ededef` | Text on secondary fill |
-| `link.foreground` | `#7638a4` | `#ce9bf8` | Hyperlinks, preview TOC hover |
+| `link.foreground` | `#7638a4` | `#ce9bf8` | Settings `Link` controls, preview TOC hover (preview inline links underline with `primary`) |
 | `link.hover.foreground` | `#65298f` | `#e5c9ff` | Link hover |
 | `link.active.foreground` | `#522076` | `#b67ce8` | Link pressed |
 | `switch.background` | `#d6d8de` | `#3e3e44` | Unchecked switch track |
+| `slider.bar.background` / `slider.thumb.background` | `#7638a4` / `#ffffff` | `#ce9bf8` / `#ededef` | Slider fill and thumb |
+| `progress_bar.background` | `#7638a4` | `#ce9bf8` | Progress bar fill |
 | `scrollbar.thumb.background` | `#1a1b2033` | `#ffffff2e` | Resting scrollbar thumb |
 | `scrollbar.thumb.hover.background` | `#1a1b2059` | `#ffffff4d` | Hovered scrollbar thumb |
 
-### Semantic Status and Charts
+### Semantic Status and Series
 
 | Token | Light (`bg` / `fg`) | Dark (`bg` / `fg`) | Usage |
 |---|---|---|---|
-| `danger` | `#c4242a` / `#ffffff` | `#f68488` / `#2a1012` | Destructive actions, Danger callouts, errors |
+| `danger` | `#c4242a` / `#ffffff` | `#f68488` / `#2a1012` | Destructive actions, Danger callouts, errors, diff deletions |
 | `warning` | `#8a5d00` / `#ffffff` | `#f0b429` / `#1a1b20` | Warning/Question callouts, Vim Visual badge |
-| `success` | `#1a734c` / `#ffffff` | `#3fb37f` / `#0f1a14` | Tip/Success callouts, Vim Insert badge |
+| `success` | `#1a734c` / `#ffffff` | `#3fb37f` / `#0f1a14` | Tip/Success callouts, Vim Insert badge, diff additions |
 | `info` | `#1c64bd` / `#ffffff` | `#4fa3f7` / `#0e1724` | Note callouts, informational states |
-| `chart.1`–`chart.5` | `#7638a4`, `#3a6fd8`, `#178a85`, `#8452d1`, `#a87717` | `#ce9bf8`, `#5b8ff0`, `#33b3ad`, `#a77cf0`, `#e0a93a` | Diagram and chart series |
+| `chart.1`–`chart.5` | `#7638a4`, `#3a6fd8`, `#178a85`, `#8452d1`, `#a87717` | `#ce9bf8`, `#5b8ff0`, `#33b3ad`, `#a77cf0`, `#e0a93a` | Mermaid diagram accents, Git History commit graph lanes and ref pills |
 
-Vim status badge (`crates/workspace/src/vim/mod.rs`) maps `Normal` → `primary`, `Insert` → `success`, `Visual` / `VisualLine` → `warning`.
+Quote callouts (`CalloutTone::Quote`) use `muted_foreground`. Vim status badges (`crates/workspace/src/vim/mod.rs`) map `Normal` → `primary`, `Insert` → `success`, `Visual` / `VisualLine` → `warning`.
 
 ### Shell, Sidebar, Tabs, and Lists
 
@@ -131,6 +134,9 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
   - `quote_border`: `foreground` at `22%` / `30%`; `quote_text`: `foreground` at `74%` / `78%`.
   - `highlight`: `primary` at `18%` / `30%` (inside callouts, callout tone color at `highlight_opacity + 0.1`).
   - Callout cards: tone color at `7.5%` fill and `18%` border.
+- Mermaid diagrams (`crates/markdown_preview/src/mermaid.rs`, `build_mermaid_theme`): maps `background`, `secondary` (surface), `muted` (container), `border`, `foreground` (text), `warning`, `danger` (error), and 8 accents `[chart_1..chart_5, info, success, warning]`.
+- Git History (`crates/workspace/src/workspace/history.rs`): lane palette `[chart_1..chart_5]`; lane ref pills use `lane_color` at `14%` fill with `lane_color` text; neutral ref pills use `muted` fill with `muted_foreground` text.
+- Editor list indent guides (`crates/workspace/src/list_guides.rs`): active guide uses `muted_foreground` at `0.45` opacity; inactive guide uses `border`.
 
 ## 3. Radius Scale
 
@@ -140,16 +146,16 @@ Base radii are set in `moonlit.json` and exposed as `theme.radius` and `theme.ra
 |---|---|---|
 | `px(4.)` | `4px` | Inline code chips, Vim mode badge |
 | `px(5.)` | `5px` | Preview task checkboxes |
-| `theme.radius - 0.125rem` | `5px` (at 16px rem) | Active item inside segmented layout control |
+| `theme.radius - 0.125rem` | `5px` (at 16px rem) | Buttons inside the segmented layout control |
 | `theme.radius` | `7px` | Buttons, inputs, tabs, Slash menu rows, drag/drop chips, Mermaid hover pills |
 | `chrome::SIDEBAR_ROW_RADIUS_REMS` | `0.5rem` (`8px`) | Sidebar navigation and Home/Settings sidebar rows |
 | `theme.radius_lg` | `12px` | Floating panels (Find bar, Slash menu), Settings cards, code blocks, callouts, tables, Mermaid cards |
-| `rounded_full()` | Pill | Unsaved dirty dot, blockquote vertical bar |
-| `FULLSCREEN_CORNER_RADIUS` | `20px` (physical) | macOS fullscreen display corner geometry |
+| `rounded_full()` | Pill | Unsaved dirty dot, blockquote vertical bar, Git ref pills |
+| `FULLSCREEN_CORNER_RADIUS` | `20px` (fixed `px`, not rem-scaled) | macOS fullscreen display corner geometry |
 
 ## 4. Shadow Ladder
 
-All chrome shadows live in `crates/workspace/src/chrome.rs`. Every elevation level uses a crisp `0.5px` ring (hairline) plus a tuned drop shadow.
+All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and floating surfaces pair a crisp `0.5px` ring (hairline) with a tuned drop shadow; the canvas plane casts a leftward `-0.5px` edge line plus shade over the sunken sidebar.
 
 | Level | Helper | Light | Dark | Usage |
 |---|---|---|---|---|
@@ -159,7 +165,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Every elevation lev
 | 2 — Floating | `chrome::floating_surface_shadow(cx)` | `0 0 0 0.5px` black 8% + `0 2px 4px -1px` black 5% + `0 8px 16px -4px` black 11% | `0 0 0 0.5px` white 14% + `0 10px 20px -6px` black 48% | Find bar, Slash menu & preview, drag chips, drop-zone hint pills |
 | Special — Illustration | `home.rs` (`paint_drop_shadows`) | Paper `0 3px 10px` black 7%; glass front `0 (8+6l)px (20+10l)px -2px` black `(6+4l)%` | Paper black 32%; glass front black `(34+10l)%` | Home glass folder cards (canvas-painted artwork, not general UI chrome) |
 
-**GPUI constraint:** GPUI paints `BoxShadow` underneath the element box. Any element carrying `plane_shadow`, `card_edge_shadow`, or `floating_surface_shadow` must paint an opaque fill (`theme.background` or `theme.popover`) so the shadow does not bleed through the surface.
+**GPUI constraint:** GPUI paints `BoxShadow` underneath the element box. Any element carrying `plane_shadow`, `card_edge_shadow`, or `floating_surface_shadow` must paint an opaque fill (`theme.background`, `theme.group_box`, or `theme.popover`) so the shadow does not bleed through the surface.
 
 ## 5. Layout, Chrome Geometry, and Motion
 
@@ -168,19 +174,19 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Every elevation lev
 | Constant | Value | File | Purpose |
 |---|---|---|---|
 | `TRAFFIC_LIGHT_OFFSET_X/Y_PX` | `12px`, `13px` | `lib.rs` | macOS traffic light origin |
-| `WINDOW_CONTROLS_END` | `78px` (physical) | `workspace.rs` | Title-bar leading clearance on non-fullscreen macOS |
+| `WINDOW_CONTROLS_END` | `78px` (fixed `px`, not rem-scaled) | `workspace.rs` | Title-bar leading clearance on non-fullscreen macOS |
 | `TITLE_BAR_REMS` | `2.5rem` (`40px`) | `workspace.rs` | Title bar height and top inset for the full-bleed canvas |
 | `SIDEBAR_WIDTH_REMS` | `15rem` (min `12rem`, max `22rem`) | `workspace.rs` | Resizable sidebar width bounds |
 | `SIDEBAR_INSET_REMS` | `12/16 rem` (`12px`) | `chrome.rs` | Sidebar horizontal inset |
 | `SIDEBAR_ROW_HEIGHT_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Sidebar row height (Files, Home, Settings) |
-| `PANE_HEADER_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Secondary pane header height (Diff, Changes, History) |
+| `PANE_HEADER_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Split-document pane header, Diff header, and Commit diff header (sidebar headers use `h_8` = `2rem`) |
 | `TAB_HEIGHT_REMS` | `27/16 rem` (`27px`) | `chrome.rs` | Document tab height (width `6..14rem`; split tab `12..24rem`) |
-| `SPLIT_PANE_MIN_REMS` | `20rem` | `workspace.rs` | Minimum width per side in split view |
-| `SINGLE_PANE_MIN_COLUMN_REMS` | `16rem` | `workspace.rs` | Minimum single-pane column width |
+| `SPLIT_PANE_MIN_REMS` | `20rem` | `workspace.rs` | Minimum width per paired document pane (`SplitLeft`/`SplitRight`); each inner Editor/Preview column inside a paired split pane gets `SPLIT_PANE_MIN_REMS / 2` (`10rem`) |
+| `SINGLE_PANE_MIN_COLUMN_REMS` | `16rem` | `workspace.rs` | Minimum Editor/Preview column width in `LayoutMode::Split` when a single document pane is open |
 | `EDITOR_MEASURE_CHARS` | `80` | `workspace.rs` | Readable line-length target in Editor |
 | Status bar | `h_6` (`24px`), `px_4`, `gap_4` | `workspace.rs` | Bottom workspace footer |
 | Settings sheet | Inner column `38..45.5rem` (`78%` of sheet), `pad_x` `1.25..2.25rem`, picker `11.5..15rem` | `settings.rs` | Responsive single-column settings layout |
-| Quick Open palette | Header `h_12`, up to `8` rows at `2.25rem`, footer `h_8` | `palette.rs` | Command / file / heading picker |
+| Quick Open palette | Width `34rem`, header `h_12`, up to `8` rows at `2.25rem`, footer `h_8` | `palette.rs` | Command / file / heading picker |
 | Find bar | `w(28rem)`, `p_1p5`, `gap_1` | `find_bar.rs` | Top-right floating search/replace bar |
 
 ### Motion
@@ -229,18 +235,18 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 - **Callouts:** `radius_lg`, tinted surface (`7.5%` tone fill, `18%` tone border), semibold tone header with `small` icon (`Lightbulb` Tip, `CircleCheck` Success, `CircleQuestionMark` Question, `TriangleAlert` Warning, `CircleX` Danger, `Quote` Quote, `Info` Note).
 - **Task checkboxes:** `16px` (`size_4`) rounded squares (`5px` radius), `primary` fill + `primary_foreground` check when done, `quote_border` outline (hover → `primary`) when open.
 - **Tables:** `radius_lg`, `1px` `border`, `0.9rem * scale`, `table_head` semibold header, right-aligned cells use `tnum`.
-- **Footnotes:** `0.875rem * scale`, short `4rem` top rule, `Georgia` fallback when the active font lacks superscript digits `⁰–⁹`.
+- **Footnotes:** `0.875rem * scale`, short `4rem * scale` top rule above the first footnote (`note.starts_notes()`), `Georgia` fallback when the active font lacks superscript digits `⁰–⁹`.
 
 ## 7. Icons and Standard Controls
 
 - **UI icons:** Use `gpui_kit::component::IconName` first, or register additional Lucide icons in `ExtraIcons` in `crates/workspace/src/lib.rs`.
 - **File icons:** Seven custom monochrome SVGs in `crates/workspace/assets/file_icons/` (`folder`, `open`, `note`, `image`, `pdf`, `media`, `file`), mapped in `crates/workspace/src/file_icons.rs`.
 - **Icon buttons:** Use `chrome::icon_button` (with action tooltip) or `chrome::icon_control` (`small ghost size_6`, `small` icon, `muted_foreground` when inactive, `selected(current)` when active).
-- **Base components:** Compose UI from `gpui-kit` components (`Button`, `Input`, `Textarea`, `Select`, `Switch`, `Tabs`, `Tree`, `ListItem`, `PopupMenuItem`, `Dialog`, `Notification`, `Tooltip`, `StatusBar`, `Diff`, `Empty`, `Kbd`, `Spinner`) rather than hand-building duplicates. Follow `.agents/skills/gpui-kit-design-guides/references/design-guides.md` for interaction states, overlays, and desktop copy.
+- **Base components:** Compose UI from `gpui-kit` components (`gpui_kit::component::{Button, Clipboard, Command, Dialog, Diff, Empty, Input, Kbd, ListItem, Notification, PopupMenuItem, Select, Spinner, StatusBar, Switch, Textarea, TitleBar, Tooltip, Tree, h_resizable, resizable_panel}` and `gpui_kit::base::{Link, Tabs}`) rather than hand-building duplicates. Follow `.agents/skills/gpui-kit-design-guides/references/design-guides.md` for interaction states, overlays, and desktop copy.
 
 ## 8. Rules for Using and Extending Tokens
 
 1. **No raw colors in UI crates.** Do not write hex literals, `rgb(...)`, or `hsla(...)` in `crates/workspace` or `crates/markdown_preview`. Add semantic tokens to both `Moonlit Light` and `Moonlit Dark` in `crates/workspace/themes/moonlit.json`, or derive transparent tints from `cx.theme()`.
 2. **No ad-hoc shadows.** Always call a named shadow helper from `crates/workspace/src/chrome.rs`. If a new elevation level is genuinely needed, add a helper in `chrome.rs` with tuned light and dark recipes and document it in Section 4.
 3. **Reuse chrome geometry constants.** Reference `chrome::label_size()`, `chrome::status_size()`, `chrome::SIDEBAR_*`, `chrome::TAB_HEIGHT_REMS`, `chrome::PANE_HEADER_REMS`, and `theme.radius` / `theme.radius_lg` instead of repeating pixel sizes.
-4. **Keep this doc in sync.** Any PR that changes `moonlit.json`, `chrome.rs`, window chrome geometry, or preview block tokens must update `docs/design-system.md` in the same change and verify both Moonlit Light and Moonlit Dark.
+4. **Keep this doc in sync.** Any PR that changes `moonlit.json`, `chrome.rs`, window chrome geometry, derived theme mappings (`blocks.rs`, `mermaid.rs`, `history.rs`), or preview block tokens must update `docs/design-system.md` in the same change and verify both Moonlit Light and Moonlit Dark.
