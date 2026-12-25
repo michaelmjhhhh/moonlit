@@ -33,6 +33,7 @@ Groups, in this order:
 
 ### Changed
 
+- Soften the movement of file tabs when opening or closing the sidebar.
 - Use quiet borderless ghost buttons for the Home header's New Note and Open Folder actions.
 - Replace the resting sidebar/canvas blur shadow with a crisp hairline edge in light and dark mode (keeping dynamic shadow only while sliding).
 

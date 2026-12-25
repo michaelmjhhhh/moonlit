@@ -164,6 +164,8 @@ const SIDEBAR_OPEN_SPRING: motion::Spring =
     motion::Spring::new(Duration::from_millis(250)).with_epsilon(0.004);
 const SIDEBAR_CLOSE_SPRING: motion::Spring =
     motion::Spring::new(Duration::from_millis(210)).with_epsilon(0.004);
+const TAB_STRIP_SPRING: motion::Spring =
+    motion::Spring::new(Duration::from_millis(300)).with_epsilon(0.004);
 const SIDEBAR_PARALLAX_REMS: f32 = 1.25;
 const SIDEBAR_FADE_START: f32 = 0.18;
 const SIDEBAR_FADE_END: f32 = 0.78;
@@ -3281,7 +3283,7 @@ impl Workspace {
         window.set_window_edited(self.tabs.iter().any(|tab| tab.document.is_dirty()));
     }
 
-    fn render_title_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rem = window.rem_size();
         let leading = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             WINDOW_CONTROLS_END
@@ -3289,8 +3291,19 @@ impl Workspace {
             rem * 0.5
         };
         let closed_toggle = rem * 6.;
-        let open_toggle = (self.sidebar_width(window, cx) - leading).max(closed_toggle);
-        let toggle_area = closed_toggle + (open_toggle - closed_toggle) * self.sidebar_shown;
+        let width = self.sidebar_width(window, cx);
+        let open_toggle = (width - leading).max(closed_toggle);
+        // Let the labels accelerate more gently, but keep them clear of the moving seam.
+        let progress = motion::spring(
+            "tab-strip-offset",
+            sidebar_target(self.sidebar_visible),
+            TAB_STRIP_SPRING,
+            window,
+            cx,
+        )
+        .clamp(0., 1.);
+        let toggle_area = (closed_toggle + (open_toggle - closed_toggle) * progress)
+            .max(width * self.sidebar_shown - leading);
         let is_dirty = !self.home_open && self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
