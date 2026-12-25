@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.36.2] - 2026-12-25
+
 ### Performance
 
 - Cut idle CPU, wakeups, and battery use by stopping macOS display-link ticks when nothing is changing, replacing background scroll and outline polling with event-driven updates, and pausing cursor blinking when windows are inactive, hidden, or left idle.
