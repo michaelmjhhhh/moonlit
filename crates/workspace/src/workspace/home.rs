@@ -72,6 +72,7 @@ pub(super) struct NotePreview {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct FolderSnapshot {
     pub(super) missing: bool,
+    pub(super) truncated: bool,
     pub(super) note_count: usize,
     pub(super) latest_note: Option<NotePreview>,
     pub(super) paper_seeds: [u64; PAPERS],
@@ -334,6 +335,12 @@ impl FolderCard {
         }
         self.count_text = if snapshot.missing {
             "Unavailable".into()
+        } else if snapshot.truncated {
+            if snapshot.note_count == 0 {
+                "Large folder".into()
+            } else {
+                format!("{}+ notes", format_count(snapshot.note_count)).into()
+            }
         } else {
             let count = format_count(snapshot.note_count);
             if snapshot.note_count == 1 {
@@ -618,7 +625,11 @@ impl Render for FolderCard {
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
                 this.hovered = *hovering;
                 if *hovering {
-                    let _ = this.parent.update(cx, |home, cx| home.clear_selection(cx));
+                    this.selected = false;
+                    let parent = this.parent.clone();
+                    cx.defer(move |cx| {
+                        let _ = parent.update(cx, |home, cx| home.clear_selection(cx));
+                    });
                 }
                 cx.notify();
             }))
@@ -626,7 +637,11 @@ impl Render for FolderCard {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.fx.dip.v = 18.;
-                    let _ = this.parent.update(cx, |home, cx| home.clear_selection(cx));
+                    this.selected = false;
+                    let parent = this.parent.clone();
+                    cx.defer(move |cx| {
+                        let _ = parent.update(cx, |home, cx| home.clear_selection(cx));
+                    });
                     cx.notify();
                 }),
             )
@@ -657,6 +672,7 @@ pub(super) struct HomeView {
     card_size: Rc<Cell<(f32, f32)>>,
     scan_cancel: Option<Arc<AtomicBool>>,
     scan_task: Option<Task<()>>,
+    in_flight: HashSet<PathBuf>,
     selected: Option<PathBuf>,
     shelf_width: Rc<Cell<Pixels>>,
     last_cols: Cell<usize>,
@@ -681,6 +697,7 @@ impl HomeView {
             card_size: Rc::new(Cell::new((210., 210. * CARD_ASPECT))),
             scan_cancel: None,
             scan_task: None,
+            in_flight: HashSet::new(),
             selected: None,
             shelf_width: Rc::new(Cell::new(Pixels::ZERO)),
             last_cols: Cell::new(3),
@@ -723,6 +740,7 @@ impl HomeView {
             cancel.store(true, Ordering::Relaxed);
         }
         self.scan_task = None;
+        self.in_flight.clear();
     }
 
     fn sync_cards(&mut self, cx: &mut Context<Self>) -> Vec<PathBuf> {
@@ -733,6 +751,7 @@ impl HomeView {
             .map(|folder| folder.path().to_path_buf())
             .collect();
         self.cards.retain(|path, _| live.contains(path));
+        self.in_flight.retain(|path| live.contains(path));
         if self
             .selected
             .as_ref()
@@ -750,7 +769,7 @@ impl HomeView {
             let pinned = folder.is_pinned();
             if let Some(card) = self.cards.get(&path) {
                 card.update(cx, |card, cx| card.update_metadata(label, pinned, cx));
-                if !card.read(cx).scanned {
+                if !card.read(cx).scanned && !self.in_flight.contains(&path) {
                     unscanned.push(path.clone());
                 }
             } else {
@@ -774,21 +793,32 @@ impl HomeView {
     }
 
     fn scan_paths(&mut self, paths: Vec<PathBuf>, replace_running: bool, cx: &mut Context<Self>) {
-        if replace_running {
+        let paths = if replace_running {
             self.cancel_scan();
+            paths
         } else if self.scan_task.is_some() {
-            // Coalesce into a single scan covering all current folders.
-            self.cancel_scan();
-            let all = self.order.clone();
-            if all.is_empty() {
-                return;
+            // Merge only remaining in-flight paths with newly added ones, preserving completed cards.
+            let mut combined: Vec<PathBuf> = self
+                .order
+                .iter()
+                .filter(|path| self.in_flight.contains(*path) || paths.contains(*path))
+                .cloned()
+                .collect();
+            for path in paths {
+                if !combined.contains(&path) {
+                    combined.push(path);
+                }
             }
-            return self.scan_paths(all, true, cx);
-        }
+            self.cancel_scan();
+            combined
+        } else {
+            paths
+        };
         if paths.is_empty() {
             return;
         }
 
+        self.in_flight.extend(paths.iter().cloned());
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan_cancel = Some(cancel.clone());
         let (tx, mut rx) = mpsc::unbounded();
@@ -815,6 +845,7 @@ impl HomeView {
             while let Some((path, snapshot)) = rx.next().await {
                 let keep_going = this
                     .update(cx, |this, cx| {
+                        this.in_flight.remove(&path);
                         if let Some(card) = this.cards.get(&path) {
                             card.update(cx, |card, cx| card.set_snapshot(snapshot, cx));
                         }
@@ -827,6 +858,7 @@ impl HomeView {
             let _ = this.update(cx, |this, _| {
                 this.scan_task = None;
                 this.scan_cancel = None;
+                this.in_flight.clear();
             });
         }));
     }
@@ -1703,6 +1735,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
     let Ok(root_meta) = fs::symlink_metadata(path) else {
         return FolderSnapshot {
             missing: true,
+            truncated: false,
             note_count: 0,
             latest_note: None,
             paper_seeds: default_seeds(path),
@@ -1711,6 +1744,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
     if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
         return FolderSnapshot {
             missing: true,
+            truncated: false,
             note_count: 0,
             latest_note: None,
             paper_seeds: default_seeds(path),
@@ -1720,23 +1754,29 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
     struct WalkState<'a> {
         cancel: &'a AtomicBool,
         visited: usize,
+        truncated: bool,
         note_count: usize,
         recent: Vec<(SystemTime, PathBuf)>,
     }
 
     fn walk(dir: &Path, depth: usize, state: &mut WalkState<'_>) {
-        if depth > MAX_SCAN_DEPTH
-            || state.visited >= MAX_SCAN_ENTRIES
-            || state.cancel.load(Ordering::Relaxed)
-        {
+        if state.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if depth > MAX_SCAN_DEPTH || state.visited >= MAX_SCAN_ENTRIES {
+            state.truncated = true;
             return;
         }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if state.cancel.load(Ordering::Relaxed) {
+                return;
+            }
             state.visited += 1;
-            if state.visited > MAX_SCAN_ENTRIES || state.cancel.load(Ordering::Relaxed) {
+            if state.visited > MAX_SCAN_ENTRIES {
+                state.truncated = true;
                 return;
             }
             let name = entry.file_name();
@@ -1772,6 +1812,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
     let mut state = WalkState {
         cancel,
         visited: 0,
+        truncated: false,
         note_count: 0,
         recent: Vec::new(),
     };
@@ -1779,6 +1820,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
     if cancel.load(Ordering::Relaxed) {
         return FolderSnapshot {
             missing: false,
+            truncated: true,
             note_count: state.note_count,
             latest_note: None,
             paper_seeds: default_seeds(path),
@@ -1801,6 +1843,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
 
     FolderSnapshot {
         missing: false,
+        truncated: state.truncated,
         note_count: state.note_count,
         latest_note,
         paper_seeds: seeds,
@@ -2082,6 +2125,22 @@ mod tests {
         let latest = snapshot.latest_note.expect("latest note");
         assert_eq!(latest.title.as_ref(), "Beta");
         assert_eq!(latest.excerpt.as_ref(), "Latest note body.");
+    }
+
+    #[test]
+    fn marks_snapshot_truncated_when_depth_exceeds_limit() {
+        let dir = TempDir::new("deep");
+        let mut cur = dir.0.clone();
+        for level in 0..=(MAX_SCAN_DEPTH + 1) {
+            cur = cur.join(format!("d{level}"));
+        }
+        fs::create_dir_all(&cur).unwrap();
+        fs::write(cur.join("deep.md"), "# Deep\nBody").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel);
+        assert!(!snapshot.missing);
+        assert!(snapshot.truncated);
     }
 
     #[cfg(unix)]
