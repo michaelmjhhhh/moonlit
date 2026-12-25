@@ -31,9 +31,23 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Show a toggleable Home view (`⌘⇧H` or the title bar Home button) with glass folder cards displaying each recent folder's latest note title, excerpt, and note count whenever no folder or file is open.
+
 ### Changed
 
 - Use the system sans-serif font as the default preview font and the system monospace font (SF Mono on macOS) as the default editor and code font.
+- Move the Settings button into the leading title bar controls next to the sidebar and Home toggles.
+- Closing the last open tab now returns to Home instead of closing the window.
+
+### Removed
+
+- Remove the bottom note count footer from the file tree sidebar.
+
+### Fixed
+
+- Stop rapid clicks on title bar buttons from triggering the window title bar double-click zoom action.
 
 ## [0.34.2] - 2026-12-24
 

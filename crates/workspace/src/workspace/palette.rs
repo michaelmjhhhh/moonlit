@@ -1,7 +1,7 @@
 use super::{
     ExportDocx, ExportHtml, ExportPdf, FixLintIssues, NewFile, NewTab, NoteTarget, OpenFolder,
     OpenSettings, QuickOpen, ShowChanges, ShowEditor, ShowOutline, ShowPreview, ShowSearch,
-    ShowSplit, SwitchFolder, ToggleSidebar, ToggleTheme, Workspace, file_name,
+    ShowSplit, SwitchFolder, ToggleHome, ToggleSidebar, ToggleTheme, Workspace, file_name,
 };
 use crate::KEY_CONTEXT;
 use crate::updater::CheckForUpdates;
@@ -83,6 +83,9 @@ fn commands(is_dark: bool) -> Vec<Entry> {
     vec![
         command("New Tab", "新建标签", || Box::new(NewTab)),
         command("New File", "新建文件", || Box::new(NewFile)),
+        command("Home", "folders library 首页 主页 文件夹", || {
+            Box::new(ToggleHome)
+        }),
         command("Open Folder…", "打开文件夹", || Box::new(OpenFolder)),
         command("Switch Folder…", "切换文件夹", || {
             Box::new(SwitchFolder)

@@ -37,7 +37,7 @@ mod workspace;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, KeyBinding, TitlebarOptions, WindowOptions, point, px};
 
-use workspace::{folder_switcher, palette};
+use workspace::{folder_switcher, home, palette};
 
 pub use document_file::DocumentFile;
 #[cfg(feature = "diagnostics")]
@@ -59,7 +59,7 @@ pub use workspace::{
     ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile,
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
     QuickOpen, Quit, RefreshFolder, ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft,
-    SplitRight, SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers,
+    SplitRight, SwitchFolder, ToggleBold, ToggleHome, ToggleItalic, ToggleLineNumbers,
     ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
     ZoomIn, ZoomOut,
 };
@@ -83,6 +83,7 @@ gpui_kit::assets::icon_assets!(
         GitBranch,
         GitCompare,
         GitGraph,
+        House,
         ImageOff,
         Keyboard,
         Lightbulb,
@@ -224,6 +225,17 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-,", OpenSettings, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some(SETTINGS_KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-b", ToggleSidebar, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-shift-h", ToggleHome, Some(KEY_CONTEXT)),
+        KeyBinding::new("left", home::MoveLeft, Some(home::BINDING_CONTEXT)),
+        KeyBinding::new("right", home::MoveRight, Some(home::BINDING_CONTEXT)),
+        KeyBinding::new("up", home::MoveUp, Some(home::BINDING_CONTEXT)),
+        KeyBinding::new("down", home::MoveDown, Some(home::BINDING_CONTEXT)),
+        KeyBinding::new("enter", home::OpenSelected, Some(home::BINDING_CONTEXT)),
+        KeyBinding::new(
+            "secondary-enter",
+            home::OpenSelectedInNewWindow,
+            Some(home::BINDING_CONTEXT),
+        ),
         KeyBinding::new("secondary-shift-e", ShowFiles, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-g", ShowChanges, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-secondary-1", ShowOutline, Some(KEY_CONTEXT)),

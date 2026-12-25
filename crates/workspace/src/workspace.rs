@@ -64,6 +64,7 @@ mod changes;
 mod disk;
 pub(crate) mod folder_switcher;
 mod history;
+pub(crate) mod home;
 mod lint;
 mod outline;
 pub(crate) mod palette;
@@ -75,6 +76,7 @@ pub use changes::{
     Commit, Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, StageAll, UnstageAll,
 };
 use history::History;
+use home::HomeView;
 use outline::OutlineView;
 use panes::{DraggedFile, PaneSplit, Side};
 use search::Search;
@@ -118,6 +120,7 @@ gpui_kit::actions!(
         OpenSettings,
         CloseSettings,
         ToggleSidebar,
+        ToggleHome,
         ToggleLineNumbers,
         ToggleRelativeLineNumbers,
         ToggleBold,
@@ -299,6 +302,8 @@ pub struct Workspace {
     gutter_digits: Cell<usize>,
     settings_open: bool,
     settings: Entity<SettingsView>,
+    home_open: bool,
+    home: Entity<HomeView>,
     sidebar: Entity<WorkspaceSidebar>,
     typography: Entity<Typography>,
     scroll_metrics: Entity<ScrollMetrics>,
@@ -380,6 +385,7 @@ impl Workspace {
             |_| OutlineView::new(workspace)
         });
         let settings = cx.new(|cx| SettingsView::new(typography.clone(), window, cx));
+        let home = cx.new(HomeView::new);
         let sidebar = cx.new({
             let workspace = cx.weak_entity();
             |_| WorkspaceSidebar { workspace }
@@ -432,7 +438,7 @@ impl Workspace {
                 this.sync_relative_line_numbers(cx);
             }),
             crate::recent_folders::observe_in(cx, |this, cx| {
-                if this.folder.is_none() {
+                if this.folder.is_none() || this.home_open {
                     cx.notify();
                 }
             }),
@@ -464,6 +470,9 @@ impl Workspace {
                     this.relint(cx);
                     this.refresh_changes(cx);
                     this.check_open_files(window, cx);
+                    if this.home_open {
+                        this.home.update(cx, |home, cx| home.refresh(cx));
+                    }
                 }
             }),
             // EXTERNAL(gpui): removing a focused element drops focus instead of moving it to an ancestor, so shortcuts stop working until focus is explicitly restored.
@@ -522,6 +531,8 @@ impl Workspace {
             gutter_digits: Cell::new(0),
             settings_open: false,
             settings,
+            home_open: false,
+            home,
             sidebar,
             typography,
             scroll_metrics,
@@ -571,13 +582,16 @@ impl Workspace {
         self.load_task.is_some()
     }
 
-    pub fn is_pristine(&self, cx: &gpui_kit::App) -> bool {
-        self.folder.is_none()
-            && self.tabs.len() == 1
+    pub(super) fn has_blank_only_tab(&self, cx: &gpui_kit::App) -> bool {
+        self.tabs.len() == 1
             && self.tab().document.path().is_none()
             && !self.tab().document.is_dirty()
             && !self.is_loading()
             && self.tab().editor.read(cx).text().len() == 0
+    }
+
+    pub fn is_pristine(&self, cx: &gpui_kit::App) -> bool {
+        self.folder.is_none() && self.has_blank_only_tab(cx)
     }
 
     pub fn shows_folder(&self, folder: &Path) -> bool {
@@ -587,6 +601,8 @@ impl Workspace {
     pub fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings.read(cx).focus_handle(cx).focus(window, cx);
+        } else if self.home_open {
+            self.home.update(cx, |home, cx| home.focus(window, cx));
         } else if self.layout.shows_editor() {
             self.tab()
                 .editor
@@ -595,6 +611,43 @@ impl Workspace {
             let handle = self.tab().preview.read(cx).focus_handle(cx);
             handle.focus(window, cx);
         }
+    }
+
+    pub fn leave_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_home_open(false, window, cx);
+    }
+
+    fn toggle_home(&mut self, _: &ToggleHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_home_open(!self.home_open, window, cx);
+    }
+
+    pub(super) fn close_home_quietly(&mut self, cx: &mut Context<Self>) {
+        if self.home_open {
+            self.home_open = false;
+            self.home.update(cx, |home, cx| home.set_active(false, cx));
+        }
+    }
+
+    pub(super) fn set_home_open(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.home_open == open {
+            if open {
+                self.set_settings_open(false, window, cx);
+                self.home.update(cx, |home, cx| home.focus(window, cx));
+            }
+            return;
+        }
+        self.home_open = open;
+        if open {
+            self.set_settings_open(false, window, cx);
+        }
+        self.home.update(cx, |home, cx| home.set_active(open, cx));
+        self.focus_content(window, cx);
+        cx.notify();
     }
 
     fn open_tree_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -617,6 +670,11 @@ impl Workspace {
 
     pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Session { folder, file } = crate::session_file::saved(cx);
+        if folder.is_none() && file.is_none() {
+            self.home_open = true;
+            self.home.update(cx, |home, cx| home.set_active(true, cx));
+            return;
+        }
         if let Some(path) = folder {
             self.resolve_initial_path(InitialPath::SavedFolder(path), window, cx);
         }
@@ -663,7 +721,15 @@ impl Workspace {
                     Some(ResolvedPath::File(path)) => {
                         this.open_note(path, NoteTarget::Current, window, cx);
                     }
-                    None => this.remember_session(cx),
+                    None => {
+                        this.remember_session(cx);
+                        if this.folder_task.is_none()
+                            && this.load_task.is_none()
+                            && this.is_pristine(cx)
+                        {
+                            this.set_home_open(true, window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -720,8 +786,10 @@ impl Workspace {
                         this.select_note(path, target, window, cx);
                     }
                     Ok((path, text, stamp)) => {
+                        let leaving_home = this.home_open;
                         let previous_focus = match target {
-                            NoteTarget::Current => window.focused(cx),
+                            NoteTarget::Current if !leaving_home => window.focused(cx),
+                            NoteTarget::Current => None,
                             NoteTarget::Tab | NoteTarget::Beside => {
                                 if this.is_busy() {
                                     return;
@@ -803,6 +871,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_home_quietly(cx);
         self.tab()
             .editor
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
@@ -1038,7 +1107,10 @@ impl Workspace {
 
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_some() {
+            self.close_home_quietly(cx);
             self.prompt_create_file(window, cx);
+        } else if self.home_open && self.has_blank_only_tab(cx) {
+            self.set_home_open(false, window, cx);
         } else {
             self.confirm_discard(window, cx, |this, window, cx| {
                 this.show_document(DocumentFile::default(), "", window, cx);
@@ -1559,6 +1631,9 @@ impl Workspace {
                             .map(|path| SharedString::from(path.to_string_lossy().into_owned()));
                         this.discover_repository(path.clone(), cx);
                         this.folder = Some(path);
+                        if reveal {
+                            this.close_home_quietly(cx);
+                        }
                         this.refresh_search(window, cx);
                         this.sidebar_visible |= reveal;
                         this.tree.update(cx, |tree, cx| {
@@ -1585,6 +1660,9 @@ impl Workspace {
                             this.open_folder_last_file(file, window, cx);
                         } else {
                             this.remember_session(cx);
+                            if reveal {
+                                this.focus_content(window, cx);
+                            }
                         }
                         let tree = this.tree.read(cx);
                         let listed = |id: &SharedString| tree.index_of(id).is_some();
@@ -2507,11 +2585,10 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.home_open || (self.folder.is_none() && self.sidebar_view == SidebarView::Files) {
+            return self.render_home_sidebar(window, cx);
+        }
         let switch = self.render_sidebar_switch(cx);
-        let recent_folders = self
-            .folder
-            .is_none()
-            .then(|| self.render_recent_folders(window, cx));
         let git_view = match self.sidebar_view {
             SidebarView::Files => None,
             SidebarView::Outline => Some(self.outline.clone().into_any_element()),
@@ -2550,16 +2627,6 @@ impl Workspace {
         }
 
         let hover_bg = theme.sidebar_accent;
-        let folder_total = self.folder.as_deref().and_then(|folder| {
-            (!reading)
-                .then(|| {
-                    self.folder_file_counts
-                        .get(folder.to_string_lossy().as_ref())
-                        .copied()
-                        .unwrap_or_default()
-                })
-                .filter(|&count| count > 0)
-        });
         let header = self.folder.as_deref().map(|folder| {
             div()
                 .flex()
@@ -2685,28 +2752,6 @@ impl Workspace {
                         .title(EmptyTitle::new().child("Opening folder…")),
                 )
                 .into_any_element()
-        } else if self.folder.is_none() {
-            sidebar_empty_state(
-                IconName::FolderOpen,
-                "No folder open",
-                "Open a folder to browse its Markdown files here.",
-            )
-            .child(
-                Button::new("open-folder-empty")
-                    .small()
-                    .outline()
-                    .icon(IconName::FolderOpen)
-                    .label("Open Folder…")
-                    .tooltip_with_action("Open folder…", &OpenFolder, Some(KEY_CONTEXT))
-                    .disabled(!can_open_folder)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.open_folder(&OpenFolder, window, cx)
-                        }),
-                    ),
-            )
-            .children(recent_folders)
-            .into_any_element()
         } else if self.folder_empty && !reading {
             sidebar_empty_state(
                 IconName::FileText,
@@ -3050,37 +3095,6 @@ impl Workspace {
                 .into_any_element()
         };
 
-        let footer = folder_total.map(|total| {
-            let count = format_count(total);
-            let short = if total == 1 {
-                format!("{count} note")
-            } else {
-                format!("{count} notes")
-            };
-            let label = SharedString::from(format!(
-                "{count} Markdown {}",
-                if total == 1 { "file" } else { "files" }
-            ));
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h_6()
-                .mx_2()
-                .pl_1()
-                .mb(window.rem_size() * SHEET_INSET_REMS + gpui_kit::px(1.))
-                .child(
-                    div()
-                        .id("folder-file-count")
-                        .text_size(crate::chrome::status_size())
-                        .text_color(theme.muted_foreground)
-                        .font_features(tabular_nums())
-                        .aria_label(label.clone())
-                        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                        .child(short),
-                )
-        });
-
         div()
             .flex()
             .flex_col()
@@ -3090,7 +3104,6 @@ impl Workspace {
             .child(controls_row)
             .children(header)
             .child(body)
-            .children(footer)
             .into_any_element()
     }
 
@@ -3118,7 +3131,9 @@ impl Workspace {
         if self.showing_diff() {
             self.close_diff(window, cx);
         }
-        if self.layout == layout {
+        let leaving_home = self.home_open;
+        self.close_home_quietly(cx);
+        if self.layout == layout && !leaving_home {
             return;
         }
         self.layout = layout;
@@ -3268,10 +3283,10 @@ impl Workspace {
         } else {
             rem * 0.5
         };
-        let closed_toggle = rem * 2.;
+        let closed_toggle = rem * 6.;
         let open_toggle = (self.sidebar_width(window, cx) - leading).max(closed_toggle);
         let toggle_area = closed_toggle + (open_toggle - closed_toggle) * self.sidebar_shown;
-        let is_dirty = self.tab().document.is_dirty() && !self.showing_diff();
+        let is_dirty = !self.home_open && self.tab().document.is_dirty() && !self.showing_diff();
         let save_label = if self.tab().document.path().is_some() {
             "Save"
         } else {
@@ -3286,7 +3301,11 @@ impl Workspace {
                 .tooltip_with_action(save_label, &Save, Some(KEY_CONTEXT))
                 .loading(self.save_task.is_some())
                 .disabled(self.is_busy())
-                .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.save(&Save, window, cx);
+                }))
         });
         let theme = cx.theme();
         let segment_radius = (theme.radius - rem * 0.125).max(Pixels::ZERO);
@@ -3314,63 +3333,86 @@ impl Workspace {
                         div()
                             .flex()
                             .flex_none()
+                            .items_center()
+                            .gap_1()
                             .w(toggle_area)
+                            .child(
+                                crate::chrome::icon_button(
+                                    "toggle-home",
+                                    AssetIcon::House,
+                                    "Home",
+                                    &ToggleHome,
+                                    self.home_open,
+                                    cx,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_home(&ToggleHome, window, cx);
+                                })),
+                            )
+                            .child(
+                                crate::chrome::icon_button(
+                                    "settings",
+                                    IconName::Settings,
+                                    "Settings…",
+                                    &OpenSettings,
+                                    false,
+                                    cx,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_settings(&OpenSettings, window, cx);
+                                })),
+                            )
                             .child(sidebar_toggle(self.sidebar_visible, cx)),
                     )
                     .child(self.render_tab_strip(window, cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_3()
-                    .child(div().flex().justify_end().w_24().children(save_button))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .p_0p5()
-                            .rounded(theme.radius)
-                            .bg(segment_track_bg)
-                            .children(LayoutMode::ALL.map(|mode| {
-                                let current = !self.showing_diff() && mode == self.layout;
-                                crate::chrome::icon_button(
-                                    mode.id(),
-                                    mode.icon(),
-                                    mode.label(),
-                                    mode.action(),
-                                    current,
-                                    cx,
-                                )
-                                .w_7()
-                                .rounded(segment_radius)
-                                .when(current, |this| {
-                                    this.bg(segment_active_bg).text_color(active_fg)
-                                })
-                                .toggled(current)
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
+            .when(!self.home_open, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_3()
+                        .child(div().flex().justify_end().w_24().children(save_button))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded(theme.radius)
+                                .bg(segment_track_bg)
+                                .children(LayoutMode::ALL.map(|mode| {
+                                    let current = !self.showing_diff() && mode == self.layout;
+                                    crate::chrome::icon_button(
+                                        mode.id(),
+                                        mode.icon(),
+                                        mode.label(),
+                                        mode.action(),
+                                        current,
+                                        cx,
+                                    )
+                                    .w_7()
+                                    .rounded(segment_radius)
+                                    .when(current, |this| {
+                                        this.bg(segment_active_bg).text_color(active_fg)
+                                    })
+                                    .toggled(current)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
                                         this.show_layout(mode, window, cx);
-                                    },
-                                ))
-                            })),
-                    )
-                    .child(
-                        crate::chrome::icon_button(
-                            "settings",
-                            IconName::Settings,
-                            "Settings…",
-                            &OpenSettings,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_settings(&OpenSettings, window, cx)
-                        })),
-                    ),
-            )
+                                    }))
+                                })),
+                        ),
+                )
+            })
     }
 
     fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
@@ -3714,49 +3756,54 @@ impl Workspace {
     }
 
     fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let panes = (!self.showing_diff()).then(|| self.render_documents(window, cx));
-
-        let (header, panes, footer) = match panes {
-            Some(panes) => (None, panes, self.render_sheet_footer(cx).into_any_element()),
-            None => (
-                Some(self.render_diff_header(window, cx)),
-                self.render_diff_body(cx),
-                self.render_diff_footer(cx),
-            ),
-        };
         let theme = cx.theme();
         let inset = window.rem_size() * SHEET_INSET_REMS;
+        let sheet = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .when(self.sidebar_sliding(), |this| {
+                let peak = 4. * self.sidebar_shown * (1. - self.sidebar_shown);
+                let alpha = if theme.is_dark() { 0.22 } else { 0.07 } * peak;
+                this.shadow(vec![gpui_kit::BoxShadow {
+                    color: gpui_kit::black().opacity(alpha),
+                    offset: gpui_kit::point(gpui_kit::px(-6.), gpui_kit::px(0.)),
+                    blur_radius: gpui_kit::px(12.),
+                    spread_radius: gpui_kit::px(-4.),
+                    inset: false,
+                }])
+            })
+            .overflow_hidden();
+
+        let sheet = if self.home_open {
+            sheet.child(self.home.clone())
+        } else {
+            let panes = (!self.showing_diff()).then(|| self.render_documents(window, cx));
+            let (header, panes, footer) = match panes {
+                Some(panes) => (None, panes, self.render_sheet_footer(cx).into_any_element()),
+                None => (
+                    Some(self.render_diff_header(window, cx)),
+                    self.render_diff_body(cx),
+                    self.render_diff_footer(cx),
+                ),
+            };
+            sheet
+                .children(header)
+                .child(div().flex_1().min_h_0().child(panes))
+                .child(footer)
+        };
+
         div()
             .size_full()
             .min_w_0()
             .pr(inset)
             .pb(inset)
             .pl(inset * (1. - self.sidebar_shown))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .when(self.sidebar_sliding(), |this| {
-                        let peak = 4. * self.sidebar_shown * (1. - self.sidebar_shown);
-                        let alpha = if theme.is_dark() { 0.22 } else { 0.07 } * peak;
-                        this.shadow(vec![gpui_kit::BoxShadow {
-                            color: gpui_kit::black().opacity(alpha),
-                            offset: gpui_kit::point(gpui_kit::px(-6.), gpui_kit::px(0.)),
-                            blur_radius: gpui_kit::px(12.),
-                            spread_radius: gpui_kit::px(-4.),
-                            inset: false,
-                        }])
-                    })
-                    .overflow_hidden()
-                    .children(header)
-                    .child(div().flex_1().min_h_0().child(panes))
-                    .child(footer),
-            )
+            .child(sheet)
             .into_any_element()
     }
 
@@ -3961,6 +4008,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_settings))
             .on_action(cx.listener(Self::check_for_updates))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_home))
             .on_action(cx.listener(Self::show_files))
             .on_action(cx.listener(Self::show_outline))
             .on_action(cx.listener(Self::show_changes))
@@ -3998,7 +4046,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_preview))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if this.showing_diff() {
+                if this.home_open {
+                    if this.folder.is_some()
+                        || !this.has_blank_only_tab(cx)
+                        || this.showing_diff()
+                    {
+                        this.set_home_open(false, window, cx);
+                    } else {
+                        cx.propagate();
+                    }
+                } else if this.showing_diff() {
                     this.close_diff(window, cx);
                 } else {
                     cx.propagate();
@@ -4060,9 +4117,12 @@ fn sidebar_toggle(sidebar_visible: bool, cx: &Context<Workspace>) -> Button {
     } else {
         (IconName::PanelLeftOpen, "Show sidebar")
     };
-    crate::chrome::icon_button("toggle-sidebar", icon, label, &ToggleSidebar, false, cx).on_click(
-        cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
-    )
+    crate::chrome::icon_button("toggle-sidebar", icon, label, &ToggleSidebar, false, cx)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.toggle_sidebar(&ToggleSidebar, window, cx);
+        }))
 }
 
 fn scroll_editor(
