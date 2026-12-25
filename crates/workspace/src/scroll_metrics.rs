@@ -107,6 +107,13 @@ impl ScrollMetrics {
         ]
     }
 
+    fn current_offsets(&self, cx: &Context<Self>) -> PaneScrollOffsets {
+        PaneScrollOffsets {
+            editor: f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
+            preview: f32::from(self.preview.read(cx).scroll_offset()),
+        }
+    }
+
     pub(crate) fn set_panes(
         &mut self,
         editor: Entity<EditorState>,
@@ -117,7 +124,7 @@ impl ScrollMetrics {
         self.pane_subscriptions = Self::subscribe_panes(&editor_pane, &preview, cx);
         self.editor = editor;
         self.preview = preview;
-        self.offsets = PaneScrollOffsets::default();
+        self.offsets = self.current_offsets(cx);
         self.preview_active = self.layout == LayoutMode::Preview;
         self.update_viewed_percent(cx);
         cx.notify();
@@ -125,16 +132,14 @@ impl ScrollMetrics {
 
     pub(crate) fn set_layout(&mut self, layout: LayoutMode, cx: &mut Context<Self>) {
         self.layout = layout;
+        self.offsets = self.current_offsets(cx);
         self.preview_active = layout == LayoutMode::Preview;
         self.update_viewed_percent(cx);
         cx.notify();
     }
 
     fn sample(&mut self, cx: &mut Context<Self>) {
-        let offsets = PaneScrollOffsets {
-            editor: f32::from((-self.editor.read(cx).scroll_offset().y).max(px(0.))),
-            preview: f32::from(self.preview.read(cx).scroll_offset()),
-        };
+        let offsets = self.current_offsets(cx);
         let previous = (self.preview_active, self.viewed_percent);
         self.preview_active = match self.layout {
             LayoutMode::Editor => false,
