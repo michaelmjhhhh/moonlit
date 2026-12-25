@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-25
+
 ### Added
 
 - Show a toggleable Home view (`⌘⇧H` or the title bar Home button) with glass folder cards displaying each recent folder's latest note title, excerpt, and note count whenever no folder or file is open.
