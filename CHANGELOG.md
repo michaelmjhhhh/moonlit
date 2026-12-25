@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-25
+
 ### Changed
 
 - Soften the movement of file tabs when opening or closing the sidebar.
