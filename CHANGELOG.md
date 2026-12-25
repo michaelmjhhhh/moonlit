@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-25
+
 ### Added
 
 - Reopen the most recently closed file tab with `⇧⌘T` (or File > Reopen Closed Tab) and manage tabs from a tab right-click menu (Close Other Tabs, Close Tabs to the Right, Copy Path, Reveal in Finder).
