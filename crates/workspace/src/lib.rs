@@ -147,6 +147,8 @@ pub fn window_options() -> WindowOptions {
             )),
             ..TitleBar::title_bar_options()
         }),
+        #[cfg(target_os = "macos")]
+        window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
         ..TitleBar::window_options()
     }
 }

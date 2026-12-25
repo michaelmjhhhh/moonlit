@@ -31,6 +31,11 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Use a sunken translucent sidebar beside a full-bleed document, Home, and Settings canvas separated by a subtle edge shadow instead of an inset bordered card.
+- Refine light and dark neutral surface colors while preserving Moonlit's purple accent, increase sidebar row height and spacing, replace double-bordered overlay edges with a hairline ring shadow, and quiet the editor status bar.
+
 ## [0.35.0] - 2026-12-25
 
 ### Added

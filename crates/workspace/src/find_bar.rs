@@ -448,6 +448,7 @@ impl Render for FindBar {
                         this.switch_field(window, cx)
                     }))
                     .popover_style(cx)
+                    .shadow(crate::chrome::floating_surface_shadow(cx))
                     .rounded(cx.theme().radius_lg)
                     .text_size(crate::chrome::label_size())
                     .w(rems(28.))

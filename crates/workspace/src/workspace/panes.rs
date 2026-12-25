@@ -62,13 +62,11 @@ impl Render for DraggedFile {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let chip = div()
-            .px_2()
+            .px_2p5()
             .py_1()
             .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.popover)
-            .shadow_md()
+            .shadow(crate::chrome::floating_surface_shadow(cx))
             .text_sm()
             .text_color(theme.popover_foreground)
             .child(self.name.clone());

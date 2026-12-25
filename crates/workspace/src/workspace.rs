@@ -54,9 +54,9 @@ use crate::scroll_metrics::ScrollMetrics;
 use crate::settings::{
     LineNumbersChanged, RelativeLineNumbersChanged, Section as SettingsSection, SettingsView,
 };
-use crate::updater::{self, CheckForUpdates};
 use crate::slash_commands::SlashMenu;
 use crate::theme::{self, Appearance};
+use crate::updater::{self, CheckForUpdates};
 use crate::word_count::WordCount;
 
 mod attachments;
@@ -153,7 +153,6 @@ pub struct OpenRecentFolder {
 
 const MIN_EAGER_PRESENT_INTERVAL: Duration = Duration::from_micros(16_600);
 
-pub(crate) const SHEET_INSET_REMS: f32 = 0.375;
 pub(crate) const TITLE_BAR_REMS: f32 = 2.5;
 const SPLIT_PANE_MIN_REMS: f32 = 20.;
 const SINGLE_PANE_MIN_COLUMN_REMS: f32 = 16.;
@@ -836,7 +835,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if target == NoteTarget::Beside && self.tab().document.path() != Some(&path) {
-            let side = self.active_split().map_or(Side::Right, |(_, side)| side.opposite());
+            let side = self
+                .active_split()
+                .map_or(Side::Right, |(_, side)| side.opposite());
             self.drop_file(path, side, window, cx);
         } else if let Some(ix) = self.tab_index_of_path(&path) {
             self.activate_tab(ix, window, cx);
@@ -1375,9 +1376,7 @@ impl Workspace {
                             && this
                                 .tree
                                 .read(cx)
-                                .index_of(&SharedString::from(
-                                    path.to_string_lossy().into_owned(),
-                                ))
+                                .index_of(&SharedString::from(path.to_string_lossy().into_owned()))
                                 .is_some();
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                             tab.document.record_save(path, revision, stamp);
@@ -2607,12 +2606,13 @@ impl Workspace {
         let can_open_folder = !reading && !self.is_busy();
         let can_paste = self.copied_entry.is_some();
 
+        let sidebar_inset = window.rem_size() * crate::chrome::SIDEBAR_INSET_REMS;
         let controls_row = div()
             .flex()
             .flex_none()
             .items_center()
             .h_8()
-            .mx_2()
+            .mx(sidebar_inset)
             .child(switch);
         if let Some(view) = git_view {
             return div()
@@ -2634,7 +2634,7 @@ impl Workspace {
                 .items_center()
                 .gap_1()
                 .h_8()
-                .mx_2()
+                .mx(sidebar_inset)
                 .child(
                     div()
                         .flex()
@@ -2774,7 +2774,9 @@ impl Workspace {
         } else {
             let muted = theme.muted_foreground;
             let guide = theme.sidebar_border;
-            let row_radius = theme.radius;
+            let row_radius = window.rem_size() * crate::chrome::SIDEBAR_ROW_RADIUS_REMS;
+            let row_height = window.rem_size() * crate::chrome::SIDEBAR_ROW_HEIGHT_REMS;
+            let row_inset = sidebar_inset;
             let row_pressed = Rc::new(Cell::new(false));
             let tree_press = self.tree_press.clone();
             let tree = self.tree.clone();
@@ -2929,8 +2931,8 @@ impl Workspace {
                                     }
                                 })
                             })
-                            .h_7()
-                            .mx_2()
+                            .h(row_height)
+                            .mx(row_inset)
                             .px_0()
                             .py_0()
                             .pl(rem * 0.25)
@@ -3320,7 +3322,7 @@ impl Workspace {
         TitleBar::new()
             .h(rem * TITLE_BAR_REMS)
             .pl(leading)
-            .pr(rem * SHEET_INSET_REMS)
+            .pr(rem * 0.75)
             .bg(gpui_kit::transparent_black())
             .border_b_0()
             .child(
@@ -3346,10 +3348,12 @@ impl Workspace {
                                     cx,
                                 )
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_home(&ToggleHome, window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_home(&ToggleHome, window, cx);
+                                    },
+                                )),
                             )
                             .child(
                                 crate::chrome::icon_button(
@@ -3361,10 +3365,12 @@ impl Workspace {
                                     cx,
                                 )
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_settings(&OpenSettings, window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_settings(&OpenSettings, window, cx);
+                                    },
+                                )),
                             )
                             .child(sidebar_toggle(self.sidebar_visible, cx)),
                     )
@@ -3399,16 +3405,20 @@ impl Workspace {
                                     .w_7()
                                     .rounded(segment_radius)
                                     .when(current, |this| {
-                                        this.bg(segment_active_bg).text_color(active_fg)
+                                        this.bg(segment_active_bg)
+                                            .text_color(active_fg)
+                                            .shadow(crate::chrome::segment_shadow(cx))
                                     })
                                     .toggled(current)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.show_layout(mode, window, cx);
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.show_layout(mode, window, cx);
+                                        },
+                                    ))
                                 })),
                         ),
                 )
@@ -3434,6 +3444,7 @@ impl Workspace {
 
     // EXTERNAL(gpui-kit): rendering ResizableState with a single panel overwrites the saved two-panel sizes, so the sheet renders outside h_resizable while hidden.
     fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let title_bar_h = window.rem_size() * TITLE_BAR_REMS;
         if self.sidebar_sliding() {
             return self.render_sliding_panes(window, cx);
         }
@@ -3451,9 +3462,11 @@ impl Workspace {
                         min..(window.rem_size() * SIDEBAR_MAX_WIDTH_REMS).max(min)
                     })
                     .child(
-                        self.sidebar
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
+                        div().size_full().pt(title_bar_h).child(
+                            self.sidebar
+                                .clone()
+                                .cached(StyleRefinement::default().size_full()),
+                        ),
                     ),
             )
             .child(
@@ -3465,6 +3478,7 @@ impl Workspace {
     }
 
     fn render_sliding_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let title_bar_h = window.rem_size() * TITLE_BAR_REMS;
         let shown = self.sidebar_shown;
         let width = self.sidebar_width(window, cx);
         let drift = window.rem_size() * SIDEBAR_PARALLAX_REMS * (1. - shown);
@@ -3486,6 +3500,7 @@ impl Workspace {
                             .left(-drift)
                             .h_full()
                             .w(width)
+                            .pt(title_bar_h)
                             .opacity(opacity)
                             .child(
                                 self.sidebar
@@ -3757,25 +3772,20 @@ impl Workspace {
 
     fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let inset = window.rem_size() * SHEET_INSET_REMS;
+        let title_bar_h = window.rem_size() * TITLE_BAR_REMS;
+        let sliding_peak = if self.sidebar_sliding() {
+            4. * self.sidebar_shown * (1. - self.sidebar_shown)
+        } else {
+            0.
+        };
         let sheet = div()
             .flex()
             .flex_col()
             .size_full()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
+            .pt(title_bar_h)
             .bg(theme.background)
-            .when(self.sidebar_sliding(), |this| {
-                let peak = 4. * self.sidebar_shown * (1. - self.sidebar_shown);
-                let alpha = if theme.is_dark() { 0.22 } else { 0.07 } * peak;
-                this.shadow(vec![gpui_kit::BoxShadow {
-                    color: gpui_kit::black().opacity(alpha),
-                    offset: gpui_kit::point(gpui_kit::px(-6.), gpui_kit::px(0.)),
-                    blur_radius: gpui_kit::px(12.),
-                    spread_radius: gpui_kit::px(-4.),
-                    inset: false,
-                }])
+            .when(self.sidebar_shown > 0., |this| {
+                this.shadow(crate::chrome::plane_shadow(sliding_peak, cx))
             })
             .overflow_hidden();
 
@@ -3797,14 +3807,7 @@ impl Workspace {
                 .child(footer)
         };
 
-        div()
-            .size_full()
-            .min_w_0()
-            .pr(inset)
-            .pb(inset)
-            .pl(inset * (1. - self.sidebar_shown))
-            .child(sheet)
-            .into_any_element()
+        div().size_full().min_w_0().child(sheet).into_any_element()
     }
 
     fn render_sheet_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3820,7 +3823,8 @@ impl Workspace {
 
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
-            .border_color(theme.border)
+            .border_t_0()
+            .text_color(theme.muted_foreground.opacity(0.78))
             .h_6()
             .text_size(crate::chrome::status_size())
             .py_0()
@@ -3901,19 +3905,21 @@ impl Render for Workspace {
             self.settings.clone().into_any_element()
         } else {
             div()
-                .flex()
-                .flex_col()
+                .relative()
                 .size_full()
-                .child(self.render_title_bar(window, cx))
+                .child(self.render_panes(window, cx))
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.render_panes(window, cx)),
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .child(self.render_title_bar(window, cx)),
                 )
                 .into_any_element()
         };
         let theme = cx.theme();
+        let sunken_bg = crate::chrome::sunken_sidebar_bg(window, cx);
         div()
             .id("workspace")
             .key_context(KEY_CONTEXT)
@@ -4047,9 +4053,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.home_open {
-                    if this.folder.is_some()
-                        || !this.has_blank_only_tab(cx)
-                        || this.showing_diff()
+                    if this.folder.is_some() || !this.has_blank_only_tab(cx) || this.showing_diff()
                     {
                         this.set_home_open(false, window, cx);
                     } else {
@@ -4065,7 +4069,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::quit))
             .relative()
             .size_full()
-            .bg(theme.sidebar)
+            .bg(sunken_bg)
             .text_color(theme.foreground)
             .child(content)
             .when(window.is_fullscreen(), |this| {
@@ -4145,7 +4149,7 @@ fn tree_guides(depth: usize, color: gpui_kit::Hsla) -> impl Iterator<Item = gpui
         div()
             .flex_none()
             .w_4()
-            .h_7()
+            .h(gpui_kit::rems(crate::chrome::SIDEBAR_ROW_HEIGHT_REMS))
             .pl_1p5()
             .child(div().w_px().h_full().bg(color))
     })

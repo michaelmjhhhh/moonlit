@@ -535,12 +535,11 @@ impl Workspace {
             }))
             .child(
                 div()
-                    .px_2()
+                    .px_2p5()
                     .py_1()
                     .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.border)
                     .bg(theme.popover)
+                    .shadow(crate::chrome::floating_surface_shadow(cx))
                     .text_color(theme.popover_foreground)
                     .text_xs()
                     .child("Drop to insert a link at the cursor"),

@@ -734,6 +734,7 @@ impl Workspace {
             .w_0()
             .overflow_hidden()
             .py_1()
+            .pl_2()
             .pr_1()
             .items_center()
             .gap_1()

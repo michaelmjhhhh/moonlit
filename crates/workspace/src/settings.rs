@@ -28,8 +28,7 @@ use crate::theme::{self, Appearance};
 use crate::typography::{Pane, Typography};
 use crate::updater::{self, UpdaterStatus};
 use crate::workspace::{
-    CloseSettings, LayoutMode, SHEET_INSET_REMS, SIDEBAR_MIN_WIDTH_REMS, SIDEBAR_WIDTH_REMS,
-    TITLE_BAR_REMS,
+    CloseSettings, LayoutMode, SIDEBAR_MIN_WIDTH_REMS, SIDEBAR_WIDTH_REMS, TITLE_BAR_REMS,
 };
 
 const INNER_MIN_REMS: f32 = 38.;
@@ -78,10 +77,10 @@ impl SettingsLayout {
         let vp_h = f32::from(viewport.height) / rem;
 
         let raw_sidebar = sidebar_width.map_or(SIDEBAR_WIDTH_REMS, |width| f32::from(width) / rem);
-        let sidebar_cap = (vp_w - SHEET_MIN_REMS - SHEET_INSET_REMS).max(SIDEBAR_MIN_WIDTH_REMS);
+        let sidebar_cap = (vp_w - SHEET_MIN_REMS).max(SIDEBAR_MIN_WIDTH_REMS);
         let sidebar_rems = raw_sidebar.min(sidebar_cap).max(SIDEBAR_MIN_WIDTH_REMS);
 
-        let sheet_rems = (vp_w - sidebar_rems - SHEET_INSET_REMS).max(SHEET_FLOOR_REMS);
+        let sheet_rems = (vp_w - sidebar_rems).max(SHEET_FLOOR_REMS);
         let pad_x_rems = (sheet_rems * PAD_X_SHEET_SHARE).clamp(PAD_X_MIN_REMS, PAD_X_MAX_REMS);
         let avail_inner_rems = (sheet_rems - 2. * pad_x_rems).max(INNER_FLOOR_REMS);
         let inner_rems = (avail_inner_rems * COLUMN_SHEET_SHARE)
@@ -269,8 +268,11 @@ impl SettingsView {
 
     fn refresh_updater(&mut self, cx: &mut Context<Self>) {
         let status = updater::status(cx);
-        let last_checked = status
-            .map(|status| SharedString::from(updater::format_last_checked(status.last_checked_unix_secs())));
+        let last_checked = status.map(|status| {
+            SharedString::from(updater::format_last_checked(
+                status.last_checked_unix_secs(),
+            ))
+        });
         if self.updater_status != status || self.updater_last_checked != last_checked {
             self.updater_status = status;
             self.updater_last_checked = last_checked;
@@ -285,7 +287,9 @@ impl SettingsView {
         }
         self.updater_status = updater::status(cx);
         self.updater_last_checked = self.updater_status.map(|status| {
-            SharedString::from(updater::format_last_checked(status.last_checked_unix_secs()))
+            SharedString::from(updater::format_last_checked(
+                status.last_checked_unix_secs(),
+            ))
         });
         if self.updater_status.is_none() {
             self.updater_poll = None;
@@ -364,17 +368,21 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let sidebar_inset = window.rem_size() * crate::chrome::SIDEBAR_INSET_REMS;
+        let row_height = window.rem_size() * crate::chrome::SIDEBAR_ROW_HEIGHT_REMS;
+        let row_radius = window.rem_size() * crate::chrome::SIDEBAR_ROW_RADIUS_REMS;
+        let title_bar_h = window.rem_size() * TITLE_BAR_REMS;
         let sidebar_item = |section: Section, cx: &mut Context<Self>| {
             let selected = section == self.section;
-            let muted = cx.theme().muted_foreground;
-            let foreground = cx.theme().sidebar_foreground;
+            let icon_color = crate::chrome::sidebar_icon_color(selected, cx);
             Button::new(section.title())
                 .focus_ring(layout.keyboard_focus)
                 .ghost()
                 .small()
                 .w_full()
-                .h_7()
-                .px_1()
+                .h(row_height)
+                .px_2()
+                .rounded(row_radius)
                 .selected(selected)
                 .accessibility_label(section.title())
                 .child(
@@ -384,13 +392,7 @@ impl SettingsView {
                         .items_center()
                         .gap_2()
                         .text_size(crate::chrome::label_size())
-                        .child(
-                            Icon::new(section.icon()).small().text_color(if selected {
-                                foreground
-                            } else {
-                                muted
-                            }),
-                        )
+                        .child(Icon::new(section.icon()).small().text_color(icon_color))
                         .child(
                             div()
                                 .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
@@ -412,14 +414,15 @@ impl SettingsView {
             .flex_none()
             .w(window.rem_size() * layout.sidebar_rems)
             .h_full()
+            .pt(title_bar_h)
             .text_color(sidebar_foreground)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .h_8()
-                    .mx_2()
-                    .pl_1()
+                    .mx(sidebar_inset)
+                    .pl_2()
                     .text_size(crate::chrome::label_size())
                     .font_weight(FontWeight::MEDIUM)
                     .child("Settings"),
@@ -428,9 +431,9 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .gap(gpui_kit::px(1.))
                     .pt_1()
-                    .px_2()
+                    .px(sidebar_inset)
                     .children(
                         Section::PREFERENCES
                             .into_iter()
@@ -465,16 +468,15 @@ impl SettingsView {
                 .px(rems(layout.pad_x_rems))
         };
         let theme = cx.theme();
-        let inset = window.rem_size() * SHEET_INSET_REMS;
-        div().flex_1().min_w_0().h_full().pr(inset).pb(inset).child(
+        let title_bar_h = window.rem_size() * TITLE_BAR_REMS;
+        div().flex_1().min_w_0().h_full().child(
             div()
                 .flex()
                 .flex_col()
                 .size_full()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
+                .pt(title_bar_h)
                 .bg(theme.background)
+                .shadow(crate::chrome::plane_shadow(0., cx))
                 .overflow_hidden()
                 .child(
                     div()
@@ -935,9 +937,8 @@ impl SettingsView {
                             .flex_col()
                             .py_1()
                             .rounded(theme.radius_lg)
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.muted)
+                            .bg(theme.group_box)
+                            .shadow(crate::chrome::card_edge_shadow(cx))
                             .overflow_hidden()
                             .children(rows),
                     )
@@ -1022,8 +1023,8 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
+                .bg(theme.group_box)
+                .shadow(crate::chrome::card_edge_shadow(cx))
                 .overflow_hidden()
                 .child(
                     div()
@@ -1043,7 +1044,7 @@ impl SettingsView {
                     div()
                         .flex()
                         .flex_col()
-                        .bg(theme.muted)
+                        .bg(theme.group_box)
                         .child(row(
                             "Font",
                             Select::new(&font_state)
@@ -1265,9 +1266,8 @@ fn settings_card(rows: Vec<AnyElement>, cx: &App) -> gpui_kit::Div {
         .flex()
         .flex_col()
         .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(border)
-        .bg(theme.muted)
+        .bg(theme.group_box)
+        .shadow(crate::chrome::card_edge_shadow(cx))
         .overflow_hidden()
         .children(rows.into_iter().enumerate().map(|(ix, row)| {
             div()
@@ -1642,39 +1642,39 @@ impl Render for SettingsView {
             .id("settings")
             .key_context(SETTINGS_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
-            .flex()
+            .relative()
             .size_full()
-            .flex_col()
-            .child(
-                TitleBar::new()
-                    .h(window.rem_size() * TITLE_BAR_REMS)
-                    .bg(gpui_kit::transparent_black())
-                    .border_b_0()
-                    .pr(window.rem_size() * SHEET_INSET_REMS)
-                    .child(
-                        div().flex().flex_1().justify_end().child(
-                            Button::new("close-settings")
-                                .focus_ring(layout.keyboard_focus)
-                                .small()
-                                .label("Done")
-                                .tooltip_with_action(
-                                    "Close settings",
-                                    &CloseSettings,
-                                    Some(SETTINGS_KEY_CONTEXT),
-                                )
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(CloseSettings), cx)
-                                }),
-                        ),
-                    ),
-            )
             .child(
                 div()
                     .flex()
-                    .flex_1()
-                    .min_h_0()
+                    .size_full()
                     .child(self.render_sidebar(layout, window, cx))
                     .child(self.render_sheet(layout, window, cx)),
+            )
+            .child(
+                div().absolute().top_0().left_0().right_0().child(
+                    TitleBar::new()
+                        .h(window.rem_size() * TITLE_BAR_REMS)
+                        .bg(gpui_kit::transparent_black())
+                        .border_b_0()
+                        .pr(window.rem_size() * 0.75)
+                        .child(
+                            div().flex().flex_1().justify_end().child(
+                                Button::new("close-settings")
+                                    .focus_ring(layout.keyboard_focus)
+                                    .small()
+                                    .label("Done")
+                                    .tooltip_with_action(
+                                        "Close settings",
+                                        &CloseSettings,
+                                        Some(SETTINGS_KEY_CONTEXT),
+                                    )
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(CloseSettings), cx)
+                                    }),
+                            ),
+                        ),
+                ),
             )
     }
 }
