@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Show each key in Settings shortcuts separately and label the Escape key as Esc.
+
 ### Fixed
 
 - Keep the file you select while a folder is loading.
