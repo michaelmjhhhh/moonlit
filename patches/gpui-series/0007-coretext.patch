@@ -1,0 +1,359 @@
+Cache sized fonts and synthesize italics for fonts without an italic face.
+
+diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.rs
+index 3c0e17d..36ebbed 100644
+--- a/gpui-pre-apple/src/text_system.rs
++++ b/gpui-pre-apple/src/text_system.rs
+@@ -11,14 +11,14 @@ use core_graphics::{
+     base::{CGFloat, CGGlyph, kCGImageAlphaPremultipliedLast},
+     color_space::CGColorSpace,
+     context::{CGContext, CGTextDrawingMode},
+-    geometry::CGPoint,
++    geometry::{CGAffineTransform, CGPoint},
+ };
+ use core_text::{
+     font::CTFont,
+     font_collection::CTFontCollectionRef,
+     font_descriptor::{
+-        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+-        kCTFontWidthTrait,
++        CTFontDescriptor, SymbolicTraitAccessors as _, kCTFontSlantTrait, kCTFontSymbolicTrait,
++        kCTFontWeightTrait, kCTFontWidthTrait,
+     },
+     line::CTLine,
+     string_attributes::kCTFontAttributeName,
+@@ -69,6 +69,9 @@ struct FontKey {
+     font_fallbacks: Option<FontFallbacks>,
+ }
+ 
++const MAX_SIZED_FONTS: usize = 256;
++const OBLIQUE_SKEW: f32 = 0.2493;
++
+ struct AppleTextSystemState {
+     memory_source: MemSource,
+     system_source: SystemSource,
+@@ -77,6 +80,9 @@ struct AppleTextSystemState {
+     font_ids_by_postscript_name: HashMap<String, FontId>,
+     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+     postscript_names_by_font_id: HashMap<FontId, String>,
++    sized_fonts: HashMap<(FontId, u32), CTFont>,
++    oblique: HashSet<FontId>,
++    oblique_twins: HashMap<FontId, FontId>,
+ }
+ 
+ impl AppleTextSystem {
+@@ -90,6 +96,9 @@ impl AppleTextSystem {
+             font_ids_by_postscript_name: HashMap::default(),
+             font_ids_by_font_key: HashMap::default(),
+             postscript_names_by_font_id: HashMap::default(),
++            sized_fonts: HashMap::default(),
++            oblique: HashSet::default(),
++            oblique_twins: HashMap::default(),
+         }))
+     }
+ }
+@@ -173,7 +182,13 @@ impl PlatformTextSystem for AppleTextSystem {
+                 },
+             )?;
+ 
+-            let font_id = candidates[ix];
++            let mut font_id = candidates[ix];
++            if font.style != FontStyle::Normal
++                && candidate_properties[ix].style == FontkitStyle::Normal
++                && !lock.is_emoji(font_id)
++            {
++                font_id = lock.oblique_twin(font_id);
++            }
+             lock.font_selections.insert(font.clone(), font_id);
+             Ok(font_id)
+         }
+@@ -418,6 +433,46 @@ impl AppleTextSystemState {
+         }
+     }
+ 
++    fn oblique_twin(&mut self, font_id: FontId) -> FontId {
++        if self.oblique.contains(&font_id) {
++            return font_id;
++        }
++        if let Some(&twin) = self.oblique_twins.get(&font_id) {
++            return twin;
++        }
++        let twin = FontId(self.fonts.len());
++        self.fonts.push(self.fonts[font_id.0].clone());
++        if let Some(name) = self.postscript_names_by_font_id.get(&font_id).cloned() {
++            self.postscript_names_by_font_id.insert(twin, name);
++        }
++        self.oblique.insert(twin);
++        self.oblique_twins.insert(font_id, twin);
++        twin
++    }
++
++    fn is_italic(&self, font_id: FontId) -> bool {
++        self.oblique.contains(&font_id)
++            || self.fonts[font_id.0]
++                .native_font()
++                .symbolic_traits()
++                .is_italic()
++    }
++
++    fn sized_font(&mut self, font_id: FontId, font_size: Pixels) -> CTFont {
++        let key = (font_id, f32::from(font_size).to_bits());
++        if let Some(font) = self.sized_fonts.get(&key) {
++            return font.clone();
++        }
++        if self.sized_fonts.len() >= MAX_SIZED_FONTS {
++            self.sized_fonts.clear();
++        }
++        let font = self.fonts[font_id.0]
++            .native_font()
++            .clone_with_font_size(font_size.into());
++        self.sized_fonts.insert(key, font.clone());
++        font
++    }
++
+     fn is_emoji(&self, font_id: FontId) -> bool {
+         self.postscript_names_by_font_id
+             .get(&font_id)
+@@ -429,13 +484,25 @@ impl AppleTextSystemState {
+     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+         let font = &self.fonts[params.font_id.0];
+         let scale = Transform2F::from_scale(params.scale_factor);
+-        let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
++        let mut bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
+             params.glyph_id.0,
+             params.font_size.into(),
+             scale,
+             HintingOptions::None,
+             font_kit::canvas::RasterizationOptions::GrayscaleAa,
+         )?);
++        if self.oblique.contains(&params.font_id)
++            && bounds.size.width.0 > 0
++            && bounds.size.height.0 > 0
++        {
++            let y_bottom = -(bounds.origin.y.0 + bounds.size.height.0) as f32;
++            let y_top = -bounds.origin.y.0 as f32;
++            let x0 = (bounds.origin.x.0 as f32 + OBLIQUE_SKEW * y_bottom).floor() as i32;
++            let x1 = ((bounds.origin.x.0 + bounds.size.width.0) as f32 + OBLIQUE_SKEW * y_top)
++                .ceil() as i32;
++            bounds.origin.x = DevicePixels(x0);
++            bounds.size.width = DevicePixels((x1 - x0).max(0));
++        }
+ 
+         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
+         Ok(bounds.dilate(DevicePixels(1)))
+@@ -514,6 +581,16 @@ impl AppleTextSystemState {
+             } else {
+                 cx.set_gray_fill_color(0.0, 1.0);
+             }
++            if self.oblique.contains(&params.font_id) {
++                cx.concat_ctm(CGAffineTransform::new(
++                    1.0,
++                    0.0,
++                    OBLIQUE_SKEW as CGFloat,
++                    1.0,
++                    0.0,
++                    0.0,
++                ));
++            }
+             self.fonts[params.font_id.0]
+                 .native_font()
+                 .clone_with_font_size(f32::from(params.font_size) as CGFloat)
+@@ -538,6 +615,7 @@ impl AppleTextSystemState {
+     }
+ 
+     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
++        let mut italic_ranges: SmallVec<[(isize, isize); 4]> = SmallVec::new();
+         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
+         let mut string = CFMutableAttributedString::new();
+         let mut max_ascent = 0.0f32;
+@@ -557,6 +635,9 @@ impl AppleTextSystemState {
+ 
+                 let length = utf16_end - utf16_start;
+                 let cf_range = CFRange::init(utf16_start, length);
++                if length > 0 && self.is_italic(run.font_id) {
++                    italic_ranges.push((utf16_start, utf16_end));
++                }
+                 let font = &self.fonts[run.font_id.0];
+ 
+                 let font_metrics = font.metrics();
+@@ -569,12 +650,9 @@ impl AppleTextSystemState {
+                 } else {
+                     font_size
+                 };
++                let sized = self.sized_font(run.font_id, font_size);
+                 unsafe {
+-                    string.set_attribute(
+-                        cf_range,
+-                        kCTFontAttributeName,
+-                        &font.native_font().clone_with_font_size(font_size.into()),
+-                    );
++                    string.set_attribute(cf_range, kCTFontAttributeName, &sized);
+                 }
+                 break_ligature = !break_ligature;
+             }
+@@ -592,7 +670,17 @@ impl AppleTextSystemState {
+                     .downcast::<CTFont>()
+                     .unwrap()
+             };
+-            let font_id = self.id_for_native_font(font);
++            let mut font_id = self.id_for_native_font(font);
++            let first16 = run.string_indices().first().copied().unwrap_or(-1);
++            if !self.is_italic(font_id) && !self.is_emoji(font_id) && !italic_ranges.is_empty() {
++                let ix = italic_ranges.partition_point(|&(_, end)| end <= first16);
++                if italic_ranges
++                    .get(ix)
++                    .is_some_and(|&(start, end)| (start..end).contains(&first16))
++                {
++                    font_id = self.oblique_twin(font_id);
++                }
++            }
+ 
+             let glyphs = match runs.last_mut() {
+                 Some(run) if run.font_id == font_id => &mut run.glyphs,
+@@ -933,4 +1021,146 @@ mod tests {
+         assert_eq!(layout.len, 0);
+         assert!(layout.runs.is_empty());
+     }
++
++    #[test]
++    fn test_sized_font_cache_preserves_shaping_and_context_fallbacks() {
++        use gpui::FontWeight;
++
++        let fonts = AppleTextSystem::new();
++        let regular = fonts.font_id(&font("Charter")).unwrap();
++        let mut bold_font = font("Charter");
++        bold_font.weight = FontWeight::BOLD;
++        let bold = fonts.font_id(&bold_font).unwrap();
++
++        let line = "Moonlit 预览中文与 English 混排，标点：逗号、句号。";
++        for font_id in [regular, bold] {
++            let runs = &[FontRun {
++                font_id,
++                len: line.len(),
++            }];
++            let cold = fonts.layout_line(line, px(17.), runs);
++            let warm = fonts.layout_line(line, px(17.), runs);
++
++            assert_eq!(cold.runs.len(), warm.runs.len());
++            assert_eq!(cold.width, warm.width);
++            for (a, b) in cold.runs.iter().zip(&warm.runs) {
++                assert_eq!(a.font_id, b.font_id);
++                assert_eq!(a.glyphs.len(), b.glyphs.len());
++                for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
++                    assert_eq!(ga.id, gb.id);
++                    assert_eq!(ga.index, gb.index);
++                    assert_eq!(ga.position, gb.position);
++                }
++            }
++        }
++        assert!(!fonts.0.read().sized_fonts.is_empty());
++
++        let fresh = AppleTextSystem::new();
++        let fresh_charter = fresh.font_id(&font("Charter")).unwrap();
++        for sample in ["가。", "か\u{3099}", "\u{feff}中😀"] {
++            let cached = fonts.layout_line(
++                sample,
++                px(17.),
++                &[FontRun {
++                    font_id: regular,
++                    len: sample.len(),
++                }],
++            );
++            let baseline = fresh.layout_line(
++                sample,
++                px(17.),
++                &[FontRun {
++                    font_id: fresh_charter,
++                    len: sample.len(),
++                }],
++            );
++            assert_eq!(cached.width, baseline.width);
++            assert_eq!(cached.runs.len(), baseline.runs.len());
++            for (a, b) in cached.runs.iter().zip(&baseline.runs) {
++                assert_eq!(a.glyphs.len(), b.glyphs.len());
++                for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
++                    assert_eq!(ga.id, gb.id);
++                    assert_eq!(ga.position, gb.position);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn test_synthetic_italic_slants_cjk_and_skips_emoji() {
++        use gpui::{FontStyle, RenderGlyphParams, point};
++
++        let fonts = AppleTextSystem::new();
++        let pingfang_upright = fonts.font_id(&font("PingFang SC")).unwrap();
++        let mut pingfang_italic_font = font("PingFang SC");
++        pingfang_italic_font.style = FontStyle::Italic;
++        let pingfang_italic = fonts.font_id(&pingfang_italic_font).unwrap();
++        assert_ne!(pingfang_upright, pingfang_italic);
++        assert!(fonts.0.read().oblique.contains(&pingfang_italic));
++
++        let mut charter_italic_font = font("Charter");
++        charter_italic_font.style = FontStyle::Italic;
++        let charter_italic = fonts.font_id(&charter_italic_font).unwrap();
++        let mixed = "永😀";
++        let layout = fonts.layout_line(
++            mixed,
++            px(32.),
++            &[FontRun {
++                font_id: charter_italic,
++                len: mixed.len(),
++            }],
++        );
++        let cjk_run = layout
++            .runs
++            .iter()
++            .find(|run| run.glyphs.iter().any(|g| g.index == 0))
++            .expect("CJK glyph run");
++        assert!(fonts.0.read().oblique.contains(&cjk_run.font_id));
++
++        let emoji_offset = '永'.len_utf8();
++        let emoji_run = layout
++            .runs
++            .iter()
++            .find(|run| run.glyphs.iter().any(|g| g.index == emoji_offset))
++            .expect("emoji glyph run");
++        assert!(!fonts.0.read().oblique.contains(&emoji_run.font_id));
++
++        let glyph_id = fonts.glyph_for_char(pingfang_upright, '永').unwrap();
++        let slant_delta = |font_id| {
++            let params = RenderGlyphParams {
++                font_id,
++                glyph_id,
++                font_size: px(32.),
++                subpixel_variant: point(0, 0),
++                scale_factor: 2.0,
++                is_emoji: false,
++                subpixel_rendering: false,
++                dilation: 0,
++            };
++            let bounds = fonts.glyph_raster_bounds(&params).unwrap();
++            let (size, pixels) = fonts.rasterize_glyph(&params, bounds).unwrap();
++            let w = size.width.0 as usize;
++            let h = size.height.0 as usize;
++            let band_mean_x = |rows: std::ops::Range<usize>| {
++                let mut sum_x = 0.0f64;
++                let mut sum_w = 0.0f64;
++                for y in rows {
++                    for x in 0..w {
++                        let ink = pixels[y * w + x] as f64;
++                        sum_x += (bounds.origin.x.0 as f64 + x as f64) * ink;
++                        sum_w += ink;
++                    }
++                }
++                sum_x / sum_w
++            };
++            let third = (h / 3).max(1);
++            band_mean_x(0..third) - band_mean_x(h - third..h)
++        };
++        let upright_delta = slant_delta(pingfang_upright);
++        let oblique_delta = slant_delta(pingfang_italic);
++        assert!(
++            oblique_delta - upright_delta > 3.0,
++            "expected synthetic italic top ink to shift right (upright={upright_delta:.2}, oblique={oblique_delta:.2})"
++        );
++    }
+ }

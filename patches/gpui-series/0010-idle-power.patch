@@ -1,0 +1,1080 @@
+Stop idle cursor and display ticks, skip redundant frames and cache thermal state.
+
+diff --git a/gpui-base/src/input/base/blink_cursor.rs b/gpui-base/src/input/base/blink_cursor.rs
+index dc36700..9f99d03 100644
+--- a/gpui-base/src/input/base/blink_cursor.rs
++++ b/gpui-base/src/input/base/blink_cursor.rs
+@@ -3,6 +3,10 @@ use instant::Duration;
+ 
+ static INTERVAL: Duration = Duration::from_millis(500);
+ static PAUSE_DELAY: Duration = Duration::from_millis(300);
++// Stop blinking after 10 seconds of inactivity (20 half-cycles) and keep the
++// cursor steadily visible, matching standard desktop blink timeouts so an open
++// editor does not wake the CPU and GPU twice a second indefinitely.
++const MAX_IDLE_BLINKS: usize = 20;
+ 
+ // On Windows, Linux, we should use integer to avoid blurry cursor.
+ #[cfg(not(target_os = "macos"))]
+@@ -19,6 +23,9 @@ pub(super) const CURSOR_WIDTH: Pixels = px(1.5);
+ pub(crate) struct BlinkCursor {
+     visible: bool,
+     paused: bool,
++    active: bool,
++    suppressed: bool,
++    remaining_blinks: usize,
+     epoch: usize,
+ 
+     _task: Task<()>,
+@@ -29,6 +36,9 @@ impl BlinkCursor {
+         Self {
+             visible: false,
+             paused: false,
++            active: false,
++            suppressed: false,
++            remaining_blinks: 0,
+             epoch: 0,
+             _task: Task::ready(()),
+         }
+@@ -36,17 +46,53 @@ impl BlinkCursor {
+ 
+     /// Start the blinking
+     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
++        self.active = true;
++        self.remaining_blinks = MAX_IDLE_BLINKS;
++        if self.suppressed {
++            return;
++        }
++        // Reset to hidden before toggling so repeated `start` calls (including
++        // after an idle timeout) always show the cursor immediately.
++        self.visible = false;
++        self.paused = false;
+         self.blink(self.epoch, cx);
+     }
+ 
+     /// Stop the blinking and clear the blink state, so the next [`Self::start`]
+     /// begins from a visible cursor instead of resuming a stale pause.
+     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
++        let was_running = self.active || self.epoch != 0 || self.paused || self.visible;
++        self.active = false;
++        self.remaining_blinks = 0;
+         self.epoch = 0;
+         self.paused = false;
+         self.visible = false;
+         self._task = Task::ready(());
+-        cx.notify();
++        if was_running {
++            cx.notify();
++        }
++    }
++
++    /// Suppress blinking while the caret cannot be shown (for example, when hidden
++    /// for a custom block caret or when the input is disabled) without losing the
++    /// focus lifecycle state.
++    pub(crate) fn set_suppressed(&mut self, suppressed: bool, cx: &mut Context<Self>) {
++        if self.suppressed == suppressed {
++            return;
++        }
++        self.suppressed = suppressed;
++        if suppressed {
++            self.epoch = 0;
++            self.paused = false;
++            self.visible = false;
++            self.remaining_blinks = 0;
++            self._task = Task::ready(());
++        } else if self.active {
++            self.visible = false;
++            self.paused = false;
++            self.remaining_blinks = MAX_IDLE_BLINKS;
++            self.blink(self.epoch, cx);
++        }
+     }
+ 
+     fn next_epoch(&mut self) -> usize {
+@@ -56,7 +102,7 @@ impl BlinkCursor {
+ 
+     fn blink(&mut self, epoch: usize, cx: &mut Context<Self>) {
+         // A task from an earlier blink lifecycle must not mutate the current state.
+-        if epoch != self.epoch {
++        if epoch != self.epoch || !self.active || self.suppressed {
+             return;
+         }
+ 
+@@ -65,6 +111,15 @@ impl BlinkCursor {
+             return;
+         }
+ 
++        if self.remaining_blinks == 0 {
++            if !self.visible {
++                self.visible = true;
++                cx.notify();
++            }
++            return;
++        }
++        self.remaining_blinks -= 1;
++
+         self.visible = !self.visible;
+         cx.notify();
+ 
+@@ -80,21 +135,20 @@ impl BlinkCursor {
+ 
+     pub(crate) fn visible(&self) -> bool {
+         // Keep showing the cursor if paused
+-        self.paused || self.visible
++        !self.suppressed && (self.paused || self.visible)
+     }
+ 
+     /// Show the cursor immediately and restart the idle delay before blinking resumes.
+     ///
+-    /// This is a no-op on a cursor that is not blinking. `epoch` is zero only
+-    /// before the first [`Self::start`] and after [`Self::stop`], so a zero
+-    /// epoch means the input is not focused, and there is no cursor on screen
+-    /// to keep visible. Pausing it anyway would start a blink loop that no blur
+-    /// is left to stop, and every blink repaints the view that the input is in.
++    /// This is a no-op on a cursor that is not active (`start` has not been called
++    /// or `stop` has already ended it), so a programmatic update on an unfocused
++    /// input cannot start a blink loop that no blur is left to stop.
+     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+-        if self.epoch == 0 {
++        if !self.active || self.suppressed {
+             return;
+         }
+ 
++        self.remaining_blinks = MAX_IDLE_BLINKS;
+         self.paused = true;
+         self.visible = true;
+         cx.notify();
+diff --git a/gpui-base/src/input/base/state.rs b/gpui-base/src/input/base/state.rs
+index 18f408b..b4c752a 100644
+--- a/gpui-base/src/input/base/state.rs
++++ b/gpui-base/src/input/base/state.rs
+@@ -785,16 +785,12 @@ impl<M: InputModeKind> InputBaseState<M> {
+             }),
+             // Observe the blink cursor to repaint the view when it changes.
+             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
+-            // Blink the cursor when the window is active, pause when it's not.
++            // Blink the cursor when the window is active and visible, stop when it's not.
+             cx.observe_window_activation(window, |input, window, cx| {
+-                if window.is_window_active() {
+-                    let focus_handle = input.focus_handle.clone();
+-                    if focus_handle.is_focused(window) {
+-                        input.blink_cursor.update(cx, |blink_cursor, cx| {
+-                            blink_cursor.start(cx);
+-                        });
+-                    }
+-                }
++                input.sync_blink_cursor(window, cx);
++            }),
++            cx.observe_window_visibility(window, |input, _, window, cx| {
++                input.sync_blink_cursor(window, cx);
+             }),
+             cx.on_focus(&focus_handle, window, Self::on_focus),
+             cx.on_blur(&focus_handle, window, Self::on_blur),
+@@ -1218,6 +1214,10 @@ impl<M: InputModeKind> InputBaseState<M> {
+         }
+ 
+         self.disabled = disabled;
++        let suppressed = self.disabled || self.caret_hidden;
++        self.blink_cursor.update(cx, |cursor, cx| {
++            cursor.set_suppressed(suppressed, cx);
++        });
+         if disabled {
+             M::hide_context_menu(self, cx);
+             M::clear_inline_completion(self, cx);
+@@ -1429,12 +1429,27 @@ impl<M: InputModeKind> InputBaseState<M> {
+         self.focus(window, cx);
+     }
+ 
++    fn window_allows_blink(window: &Window, cx: &App) -> bool {
++        (cx.is_test() || window.is_window_active())
++            && window.visibility() == gpui::WindowVisibility::Visible
++    }
++
++    fn sync_blink_cursor(&self, window: &Window, cx: &mut Context<Self>) {
++        if Self::window_allows_blink(window, cx) && self.focus_handle.is_focused(window) {
++            self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
++        } else {
++            self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
++        }
++    }
++
+     /// Focus the input field.
+     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+         self.focus_handle.focus(window, cx);
+-        self.blink_cursor.update(cx, |cursor, cx| {
+-            cursor.start(cx);
+-        });
++        if Self::window_allows_blink(window, cx) {
++            self.blink_cursor.update(cx, |cursor, cx| {
++                cursor.start(cx);
++            });
++        }
+     }
+ 
+     /// Refresh the input, so the next render re-runs syntax highlighting and
+@@ -3582,10 +3597,12 @@ impl<M: InputModeKind> InputBaseState<M> {
+             && window.is_window_active()
+     }
+ 
+-    fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+-        self.blink_cursor.update(cx, |cursor, cx| {
+-            cursor.start(cx);
+-        });
++    fn on_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++        if Self::window_allows_blink(window, cx) {
++            self.blink_cursor.update(cx, |cursor, cx| {
++                cursor.start(cx);
++            });
++        }
+         cx.emit(InputEvent::Focus);
+     }
+ 
+@@ -11369,6 +11386,10 @@ impl InputBaseState<crate::input::EditorMode> {
+             return;
+         }
+         self.caret_hidden = hidden;
++        let suppressed = self.disabled || self.caret_hidden;
++        self.blink_cursor.update(cx, |cursor, cx| {
++            cursor.set_suppressed(suppressed, cx);
++        });
+         cx.notify();
+     }
+ 
+diff --git a/gpui-base/src/otp_input.rs b/gpui-base/src/otp_input.rs
+index 633ddda..882a321 100644
+--- a/gpui-base/src/otp_input.rs
++++ b/gpui-base/src/otp_input.rs
+@@ -33,9 +33,10 @@ impl OtpState {
+         let subscriptions = vec![
+             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
+             cx.observe_window_activation(window, |this, window, cx| {
+-                if window.is_window_active() && this.focus_handle.is_focused(window) {
+-                    this.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
+-                }
++                this.sync_blink_cursor(window, cx);
++            }),
++            cx.observe_window_visibility(window, |this, _, window, cx| {
++                this.sync_blink_cursor(window, cx);
+             }),
+             cx.on_focus(&focus_handle, window, Self::on_focus),
+             cx.on_blur(&focus_handle, window, Self::on_blur),
+@@ -138,8 +139,23 @@ impl OtpState {
+         cx.notify();
+     }
+ 
+-    fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+-        self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
++    fn window_allows_blink(window: &Window, cx: &App) -> bool {
++        (cx.is_test() || window.is_window_active())
++            && window.visibility() == gpui::WindowVisibility::Visible
++    }
++
++    fn sync_blink_cursor(&self, window: &Window, cx: &mut Context<Self>) {
++        if Self::window_allows_blink(window, cx) && self.focus_handle.is_focused(window) {
++            self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
++        } else {
++            self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
++        }
++    }
++
++    fn on_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++        if Self::window_allows_blink(window, cx) {
++            self.blink_cursor.update(cx, |cursor, cx| cursor.start(cx));
++        }
+         cx.emit(OtpEvent::Focus);
+     }
+     fn on_blur(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+diff --git a/gpui-pre-apple/src/thermal.rs b/gpui-pre-apple/src/thermal.rs
+index 24cc84e..5c7c0c5 100644
+--- a/gpui-pre-apple/src/thermal.rs
++++ b/gpui-pre-apple/src/thermal.rs
+@@ -1,3 +1,8 @@
++use std::sync::{
++    Mutex,
++    atomic::{AtomicU8, AtomicUsize, Ordering},
++};
++
+ use block2::RcBlock;
+ use futures::{StreamExt, channel::mpsc};
+ use gpui::{ForegroundExecutor, Task, ThermalState};
+@@ -7,7 +12,34 @@ use objc2_foundation::{
+     NSProcessInfoThermalState, NSProcessInfoThermalStateDidChangeNotification,
+ };
+ 
+-pub fn thermal_state() -> ThermalState {
++const THERMAL_NOMINAL: u8 = 0;
++const THERMAL_FAIR: u8 = 1;
++const THERMAL_SERIOUS: u8 = 2;
++const THERMAL_CRITICAL: u8 = 3;
++
++static CACHED_THERMAL_STATE: AtomicU8 = AtomicU8::new(THERMAL_NOMINAL);
++static ACTIVE_DEFAULT_OBSERVERS: AtomicUsize = AtomicUsize::new(0);
++static THERMAL_REFRESH_LOCK: Mutex<()> = Mutex::new(());
++
++fn encode_thermal_state(state: ThermalState) -> u8 {
++    match state {
++        ThermalState::Nominal => THERMAL_NOMINAL,
++        ThermalState::Fair => THERMAL_FAIR,
++        ThermalState::Serious => THERMAL_SERIOUS,
++        ThermalState::Critical => THERMAL_CRITICAL,
++    }
++}
++
++fn decode_thermal_state(raw: u8) -> ThermalState {
++    match raw {
++        THERMAL_FAIR => ThermalState::Fair,
++        THERMAL_SERIOUS => ThermalState::Serious,
++        THERMAL_CRITICAL => ThermalState::Critical,
++        _ => ThermalState::Nominal,
++    }
++}
++
++fn read_process_thermal_state() -> ThermalState {
+     match NSProcessInfo::processInfo().thermalState() {
+         NSProcessInfoThermalState::Fair => ThermalState::Fair,
+         NSProcessInfoThermalState::Serious => ThermalState::Serious,
+@@ -16,24 +48,65 @@ pub fn thermal_state() -> ThermalState {
+     }
+ }
+ 
++fn refresh_cached_thermal_state() {
++    let _guard = THERMAL_REFRESH_LOCK
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner());
++    CACHED_THERMAL_STATE.store(
++        encode_thermal_state(read_process_thermal_state()),
++        Ordering::Release,
++    );
++}
++
++pub fn thermal_state() -> ThermalState {
++    if ACTIVE_DEFAULT_OBSERVERS.load(Ordering::Acquire) > 0 {
++        decode_thermal_state(CACHED_THERMAL_STATE.load(Ordering::Acquire))
++    } else {
++        read_process_thermal_state()
++    }
++}
++
+ pub struct ThermalObserver {
+     center: Retained<NSNotificationCenter>,
+     observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
++    tracks_default_cache: bool,
+     _task: Task<()>,
+ }
+ 
+ impl ThermalObserver {
+     pub fn new(executor: &ForegroundExecutor, callback: Box<dyn FnMut()>) -> Self {
+-        Self::with_center(NSNotificationCenter::defaultCenter(), executor, callback)
++        let observer = Self::with_center_tracked(
++            NSNotificationCenter::defaultCenter(),
++            executor,
++            callback,
++            true,
++        );
++        // Sample after installing the observer so no transition can slip into the gap.
++        refresh_cached_thermal_state();
++        ACTIVE_DEFAULT_OBSERVERS.fetch_add(1, Ordering::Release);
++        observer
+     }
+ 
++    #[cfg(test)]
+     fn with_center(
++        center: Retained<NSNotificationCenter>,
++        executor: &ForegroundExecutor,
++        callback: Box<dyn FnMut()>,
++    ) -> Self {
++        Self::with_center_tracked(center, executor, callback, false)
++    }
++
++    fn with_center_tracked(
+         center: Retained<NSNotificationCenter>,
+         executor: &ForegroundExecutor,
+         mut callback: Box<dyn FnMut()>,
++        tracks_default_cache: bool,
+     ) -> Self {
+         let (sender, mut receiver) = mpsc::unbounded();
+         let block = RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
++            if tracks_default_cache {
++                refresh_cached_thermal_state();
++            }
+             // NotificationCenter can call synchronously or off-thread. Never enter
+             // application code here: GPUI may already be borrowed on the main thread.
+             if sender.unbounded_send(()).is_err() {
+@@ -56,6 +129,7 @@ impl ThermalObserver {
+         Self {
+             center,
+             observer,
++            tracks_default_cache,
+             _task: task,
+         }
+     }
+@@ -63,6 +137,9 @@ impl ThermalObserver {
+ 
+ impl Drop for ThermalObserver {
+     fn drop(&mut self) {
++        if self.tracks_default_cache {
++            ACTIVE_DEFAULT_OBSERVERS.fetch_sub(1, Ordering::AcqRel);
++        }
+         unsafe {
+             self.center.removeObserver(self.observer.as_ref());
+         }
+diff --git a/gpui-pre-macos/src/display_link.rs b/gpui-pre-macos/src/display_link.rs
+index 81b1b5e..5471003 100644
+--- a/gpui-pre-macos/src/display_link.rs
++++ b/gpui-pre-macos/src/display_link.rs
+@@ -325,6 +325,17 @@ impl WindowFrameSource {
+         }
+     }
+ 
++    pub fn is_running(&self) -> bool {
++        self.registration.is_some()
++    }
++
++    pub fn wake(&self) {
++        if let Some(now) = PlatformFrameSignal::capture(Instant::now) {
++            self.signal.record(now, FrameRequestSource::LocalSchedule);
++        }
++        self.frame_requests.merge_data(1);
++    }
++
+     pub fn start(&mut self, display_id: CGDirectDisplayID) -> Result<()> {
+         self.stop();
+         let subscriber_id =
+diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
+index 4b32920..e60499c 100644
+--- a/gpui-pre-macos/src/window.rs
++++ b/gpui-pre-macos/src/window.rs
+@@ -78,16 +78,22 @@ use std::{
+         Arc, Once, Weak,
+         atomic::{AtomicBool, Ordering},
+     },
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+ 
+ const WINDOW_STATE_IVAR: &str = "windowState";
++const SUSTAINED_FRAME_WINDOW: Duration = Duration::from_millis(34);
++const IDLE_DISPLAY_LINK_GRACE: Duration = Duration::from_millis(100);
++const DISPLAY_LINK_FALLBACK_DELAY: Duration = Duration::from_millis(16);
+ 
+ static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
+ 
+ static mut WINDOW_CLASS: *const Class = ptr::null();
+ static mut PANEL_CLASS: *const Class = ptr::null();
+ static mut VIEW_CLASS: *const Class = ptr::null();
++static mut WINDOW_STATE_IVAR_OFFSET: isize = 0;
++static mut PANEL_STATE_IVAR_OFFSET: isize = 0;
++static mut VIEW_STATE_IVAR_OFFSET: isize = 0;
+ static mut BLURRED_VIEW_CLASS: *const Class = ptr::null();
+ static mut WINDOW_STATE_ARCHIVER_DELEGATE_CLASS: *const Class = ptr::null();
+ static mut WINDOW_STATE_UNARCHIVER_CLASS: *const Class = ptr::null();
+@@ -128,6 +134,14 @@ unsafe fn build_classes() {
+     unsafe {
+         WINDOW_CLASS = build_window_class("GPUIWindow", class!(NSWindow));
+         PANEL_CLASS = build_window_class("GPUIPanel", class!(NSPanel));
++        WINDOW_STATE_IVAR_OFFSET = (*WINDOW_CLASS)
++            .instance_variable(WINDOW_STATE_IVAR)
++            .unwrap()
++            .offset();
++        PANEL_STATE_IVAR_OFFSET = (*PANEL_CLASS)
++            .instance_variable(WINDOW_STATE_IVAR)
++            .unwrap()
++            .offset();
+         VIEW_CLASS = {
+             let mut decl = ClassDecl::new("GPUIView", class!(NSView)).unwrap();
+             decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
+@@ -297,6 +311,10 @@ unsafe fn build_classes() {
+             );
+             decl.register()
+         };
++        VIEW_STATE_IVAR_OFFSET = (*VIEW_CLASS)
++            .instance_variable(WINDOW_STATE_IVAR)
++            .unwrap()
++            .offset();
+         BLURRED_VIEW_CLASS = {
+             let mut decl = ClassDecl::new("BlurredView", class!(NSVisualEffectView)).unwrap();
+             decl.add_method(
+@@ -658,6 +676,12 @@ struct MacWindowState {
+     cursor_style: CursorStyle,
+     cursor_visible: Arc<AtomicBool>,
+     frame_source: Option<WindowFrameSource>,
++    frame_demand: bool,
++    in_frame_callback: bool,
++    fallback_wake_scheduled: bool,
++    last_frame_at: Option<Instant>,
++    idle_ticks: u32,
++    weak_self: Weak<Mutex<MacWindowState>>,
+     renderer: renderer::Renderer,
+     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
+@@ -774,32 +798,102 @@ impl MacWindowState {
+         })
+     }
+ 
+-    fn start_display_link(&mut self) {
+-        self.stop_display_link();
++    fn is_visible(&self) -> bool {
+         unsafe {
+-            if !self
+-                .native_window
++            self.native_window
+                 .occlusionState()
+                 .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+-            {
+-                return;
+-            }
+         }
+-        let Some(display_id) = display_id_for_screen(unsafe { self.native_window.screen() }) else {
+-            // AppKit can temporarily report no screen while displays are being reconfigured.
+-            return;
+-        };
++    }
++
++    fn ensure_frame_source(&mut self) -> &mut WindowFrameSource {
+         let data = self.native_view.as_ptr() as *mut c_void;
+         self.frame_source
+             .get_or_insert_with(|| WindowFrameSource::new(data, step))
+-            .start(display_id)
+-            .log_err();
++    }
++
++    fn is_display_link_running(&self) -> bool {
++        self.frame_source
++            .as_ref()
++            .is_some_and(WindowFrameSource::is_running)
++    }
++
++    fn request_frame(&mut self) {
++        if self.closed.load(Ordering::Acquire) {
++            return;
++        }
++        self.frame_demand = true;
++        self.idle_ticks = 0;
++        if self.in_frame_callback || self.request_frame_callback.is_none() || !self.is_visible() {
++            return;
++        }
++        if self.is_display_link_running() {
++            return;
++        }
++        let sustained = self
++            .last_frame_at
++            .is_some_and(|at| at.elapsed() < SUSTAINED_FRAME_WINDOW);
++        if sustained {
++            self.start_display_link_or_fallback();
++        } else {
++            self.ensure_frame_source().wake();
++        }
++    }
++
++    fn start_display_link_or_fallback(&mut self) {
++        if !self.start_display_link()
++            && self.frame_demand
++            && !self.closed.load(Ordering::Acquire)
++            && self.is_visible()
++        {
++            self.schedule_display_link_fallback();
++        }
++    }
++
++    fn schedule_display_link_fallback(&mut self) {
++        if self.fallback_wake_scheduled {
++            return;
++        }
++        let weak = self.weak_self.clone();
++        self.fallback_wake_scheduled = true;
++        let bg = self.background_executor.clone();
++        self.foreground_executor
++            .spawn(async move {
++                bg.timer(DISPLAY_LINK_FALLBACK_DELAY).await;
++                if let Some(state) = weak.upgrade() {
++                    let mut lock = state.lock();
++                    lock.fallback_wake_scheduled = false;
++                    if lock.frame_demand
++                        && !lock.closed.load(Ordering::Acquire)
++                        && lock.is_visible()
++                        && !lock.is_display_link_running()
++                    {
++                        lock.ensure_frame_source().wake();
++                    }
++                }
++            })
++            .detach();
++    }
++
++    fn start_display_link(&mut self) -> bool {
++        self.stop_display_link();
++        if !self.is_visible() {
++            return false;
++        }
++        let Some(display_id) = display_id_for_screen(unsafe { self.native_window.screen() }) else {
++            // AppKit can temporarily report no screen while displays are being reconfigured.
++            return false;
++        };
++        self.idle_ticks = 0;
++        self.ensure_frame_source().start(display_id).log_err();
++        self.is_display_link_running()
+     }
+ 
+     fn stop_display_link(&mut self) {
+         if let Some(frame_source) = self.frame_source.as_mut() {
+             frame_source.stop();
+         }
++        self.idle_ticks = 0;
+     }
+ 
+     fn is_maximized(&self) -> bool {
+@@ -1041,6 +1135,12 @@ impl MacWindow {
+                 cursor_style: CursorStyle::Arrow,
+                 cursor_visible,
+                 frame_source: None,
++                frame_demand: true,
++                in_frame_callback: false,
++                fallback_wake_scheduled: false,
++                last_frame_at: None,
++                idle_ticks: 0,
++                weak_self: Weak::new(),
+                 renderer: renderer::new_renderer(
+                     renderer_context,
+                     native_window as *mut _,
+@@ -1088,6 +1188,7 @@ impl MacWindow {
+                 accesskit_adapter: None,
+                 sheet_parent: None,
+             }));
++            state.lock().weak_self = Arc::downgrade(&state);
+             let mut window = Self(state, marker);
+ 
+             (*native_window).set_ivar(
+@@ -1957,8 +2058,25 @@ impl PlatformWindow for MacWindow {
+         }
+     }
+ 
++    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
++        let state = Arc::downgrade(&self.0);
++        Some(Rc::new(move || {
++            if let Some(state) = state.upgrade() {
++                state.lock().request_frame();
++            }
++        }))
++    }
++
++    fn schedule_frame(&self) {
++        self.0.lock().request_frame();
++    }
++
+     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+-        self.0.as_ref().lock().request_frame_callback = Some(callback);
++        let mut lock = self.0.as_ref().lock();
++        lock.request_frame_callback = Some(callback);
++        if lock.frame_demand {
++            lock.request_frame();
++        }
+     }
+ 
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
+@@ -2400,9 +2518,30 @@ unsafe fn is_gpui_window(window: id) -> bool {
+     }
+ }
+ 
++unsafe fn window_state_raw(object: &Object) -> *mut c_void {
++    unsafe {
++        let class = object.class() as *const Class;
++        let offset = if class == VIEW_CLASS {
++            Some(VIEW_STATE_IVAR_OFFSET)
++        } else if class == WINDOW_CLASS {
++            Some(WINDOW_STATE_IVAR_OFFSET)
++        } else if class == PANEL_CLASS {
++            Some(PANEL_STATE_IVAR_OFFSET)
++        } else {
++            None
++        };
++        if let Some(offset) = offset {
++            let ptr = (object as *const Object as *const u8).offset(offset) as *const *mut c_void;
++            *ptr
++        } else {
++            *object.get_ivar(WINDOW_STATE_IVAR)
++        }
++    }
++}
++
+ unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
+     unsafe {
+-        let raw: *mut c_void = *object.get_ivar(WINDOW_STATE_IVAR);
++        let raw = window_state_raw(object);
+         let rc1 = Arc::from_raw(raw as *mut Mutex<MacWindowState>);
+         let rc2 = rc1.clone();
+         mem::forget(rc1);
+@@ -2412,7 +2551,7 @@ unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
+ 
+ unsafe fn drop_window_state(object: &Object) {
+     unsafe {
+-        let raw: *mut c_void = *object.get_ivar(WINDOW_STATE_IVAR);
++        let raw = window_state_raw(object);
+         Arc::from_raw(raw as *mut Mutex<MacWindowState>);
+     }
+ }
+@@ -2932,17 +3071,13 @@ fn report_visibility(window_state: &Arc<Mutex<MacWindowState>>) {
+ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.lock();
+-    unsafe {
+-        if lock
+-            .native_window
+-            .occlusionState()
+-            .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+-        {
+-            lock.move_traffic_light();
+-            lock.start_display_link();
+-        } else {
+-            lock.stop_display_link();
++    if lock.is_visible() {
++        lock.move_traffic_light();
++        if lock.frame_demand {
++            lock.request_frame();
+         }
++    } else {
++        lock.stop_display_link();
+     }
+     drop(lock);
+     // The only visibility source: AppKit posts this for covering, minimizing,
+@@ -3054,7 +3189,9 @@ fn update_window_scale_factor(window_state: &Arc<Mutex<MacWindowState>>) {
+ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.as_ref().lock();
+-    lock.start_display_link();
++    if lock.is_display_link_running() || lock.frame_demand {
++        lock.start_display_link_or_fallback();
++    }
+     drop(lock);
+     update_window_scale_factor(&window_state);
+     report_display_change(&window_state);
+@@ -3132,6 +3269,9 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id)
+             if let Some(mut callback) = lock.request_frame_callback.take() {
+                 lock.renderer.set_presents_with_transaction(true);
+                 lock.stop_display_link();
++                lock.frame_demand = false;
++                lock.in_frame_callback = true;
++                lock.last_frame_at = Some(Instant::now());
+                 drop(lock);
+                 callback(RequestFrameOptions {
+                     signal_at,
+@@ -3141,8 +3281,11 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id)
+ 
+                 let mut lock = window_state.lock();
+                 lock.request_frame_callback = Some(callback);
++                lock.in_frame_callback = false;
+                 lock.renderer.set_presents_with_transaction(false);
+-                lock.start_display_link();
++                if lock.frame_demand && !lock.closed.load(Ordering::Acquire) && lock.is_visible() {
++                    lock.start_display_link_or_fallback();
++                }
+             }
+         } else {
+             lock.activated_least_once = true;
+@@ -3258,6 +3401,9 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
+     if let Some(mut callback) = lock.request_frame_callback.take() {
+         lock.renderer.set_presents_with_transaction(true);
+         lock.stop_display_link();
++        lock.frame_demand = false;
++        lock.in_frame_callback = true;
++        lock.last_frame_at = Some(Instant::now());
+         drop(lock);
+         callback(RequestFrameOptions {
+             signal_at,
+@@ -3267,8 +3413,11 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
+ 
+         let mut lock = window_state.lock();
+         lock.request_frame_callback = Some(callback);
++        lock.in_frame_callback = false;
+         lock.renderer.set_presents_with_transaction(false);
+-        lock.start_display_link();
++        if lock.frame_demand && !lock.closed.load(Ordering::Acquire) && lock.is_visible() {
++            lock.start_display_link_or_fallback();
++        }
+     }
+ }
+ 
+@@ -3277,6 +3426,27 @@ extern "C" fn step(view: *mut c_void) {
+     let window_state = unsafe { get_window_state(&*view) };
+     let mut lock = window_state.lock();
+ 
++    if lock.closed.load(Ordering::Acquire) || !lock.is_visible() {
++        lock.stop_display_link();
++        return;
++    }
++
++    if !lock.frame_demand {
++        if let Some(source) = lock.frame_source.as_ref() {
++            source.take_signal();
++        }
++        if lock.is_display_link_running() {
++            lock.idle_ticks = lock.idle_ticks.saturating_add(1);
++            let grace_elapsed = lock
++                .last_frame_at
++                .is_none_or(|at| at.elapsed() >= IDLE_DISPLAY_LINK_GRACE);
++            if lock.idle_ticks >= 2 && grace_elapsed {
++                lock.stop_display_link();
++            }
++        }
++        return;
++    }
++
+     if let Some(mut callback) = lock.request_frame_callback.take() {
+         let (signal_at, signal_source) = lock
+             .frame_source
+@@ -3286,13 +3456,26 @@ extern "C" fn step(view: *mut c_void) {
+                 (None, FrameRequestSource::NativeCallback),
+                 |(at, source)| (Some(at), source),
+             );
++        lock.frame_demand = false;
++        lock.idle_ticks = 0;
++        lock.in_frame_callback = true;
++        lock.last_frame_at = Some(Instant::now());
+         drop(lock);
+         callback(RequestFrameOptions {
+             signal_at,
+             signal_source,
+             ..Default::default()
+         });
+-        window_state.lock().request_frame_callback = Some(callback);
++        let mut lock = window_state.lock();
++        lock.request_frame_callback = Some(callback);
++        lock.in_frame_callback = false;
++        if lock.frame_demand
++            && !lock.closed.load(Ordering::Acquire)
++            && lock.is_visible()
++            && !lock.is_display_link_running()
++        {
++            lock.start_display_link_or_fallback();
++        }
+     }
+ }
+ 
+diff --git a/gpui-pre/src/app.rs b/gpui-pre/src/app.rs
+index cdbd559..16dd9ec 100644
+--- a/gpui-pre/src/app.rs
++++ b/gpui-pre/src/app.rs
+@@ -2048,9 +2048,10 @@ impl App {
+ 
+                 if self.pending_effects.is_empty() {
+                     for window in self.windows.values().filter_map(|window| window.as_deref()) {
+-                        if window.invalidator.is_dirty()
+-                            || window.needs_present.get()
+-                            || !window.next_frame_callbacks.borrow().is_empty()
++                        if !window.invalidator.is_platform_wake_suppressed()
++                            && (window.invalidator.is_dirty()
++                                || window.needs_present.get()
++                                || !window.next_frame_callbacks.borrow().is_empty())
+                         {
+                             window.platform_window.schedule_frame();
+                         }
+diff --git a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
+index 1214b03..a444877 100644
+--- a/gpui-pre/src/window.rs
++++ b/gpui-pre/src/window.rs
+@@ -130,6 +130,7 @@ struct WindowInvalidatorInner {
+     #[cfg(feature = "profiler")]
+     pub frame_dirty: FrameDirtyAccumulator,
+     pub platform_waker: Option<Rc<dyn Fn()>>,
++    pub suppress_platform_wake: bool,
+ }
+ 
+ /// Per-frame invalidation bookkeeping, drained at draw time and emitted to the
+@@ -171,6 +172,7 @@ impl WindowInvalidator {
+                 #[cfg(feature = "profiler")]
+                 frame_dirty: FrameDirtyAccumulator::default(),
+                 platform_waker: None,
++                suppress_platform_wake: false,
+             })),
+         }
+     }
+@@ -184,7 +186,9 @@ impl WindowInvalidator {
+             let dirty_at = Self::record_frame_dirty(&mut inner);
+             let became_dirty = !inner.dirty;
+             inner.dirty = true;
+-            let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
++            let waker = (became_dirty && !inner.suppress_platform_wake)
++                .then(|| inner.platform_waker.clone())
++                .flatten();
+             #[cfg(feature = "profiler")]
+             let window_id = inner.window_id;
+             drop(inner);
+@@ -215,7 +219,9 @@ impl WindowInvalidator {
+         }
+         #[cfg(feature = "profiler")]
+         let dirty_at = dirty.then(|| Self::record_frame_dirty(&mut inner));
+-        let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
++        let waker = (became_dirty && !inner.suppress_platform_wake)
++            .then(|| inner.platform_waker.clone())
++            .flatten();
+         #[cfg(feature = "profiler")]
+         let window_id = inner.window_id;
+         drop(inner);
+@@ -242,12 +248,29 @@ impl WindowInvalidator {
+     /// delivered even if the platform stops requesting frames for idle
+     /// windows. No-op on platforms without a frame waker.
+     pub fn wake_platform(&self) {
+-        let waker = self.inner.borrow().platform_waker.clone();
++        let inner = self.inner.borrow();
++        if inner.suppress_platform_wake {
++            return;
++        }
++        let waker = inner.platform_waker.clone();
++        drop(inner);
+         if let Some(waker) = waker {
+             waker();
+         }
+     }
+ 
++    pub fn is_platform_wake_suppressed(&self) -> bool {
++        self.inner.borrow().suppress_platform_wake
++    }
++
++    pub fn suppress_platform_wake(&self) -> PlatformWakeSuppressGuard {
++        let previous = mem::replace(&mut self.inner.borrow_mut().suppress_platform_wake, true);
++        PlatformWakeSuppressGuard {
++            invalidator: self.clone(),
++            previous,
++        }
++    }
++
+     pub fn set_phase(&self, phase: DrawPhase) {
+         self.inner.borrow_mut().draw_phase = phase
+     }
+@@ -308,6 +331,17 @@ impl WindowInvalidator {
+     }
+ }
+ 
++pub(crate) struct PlatformWakeSuppressGuard {
++    invalidator: WindowInvalidator,
++    previous: bool,
++}
++
++impl Drop for PlatformWakeSuppressGuard {
++    fn drop(&mut self) {
++        self.invalidator.inner.borrow_mut().suppress_platform_wake = self.previous;
++    }
++}
++
+ type AnyObserver = Box<dyn FnMut(&mut Window, &mut App) -> bool + 'static>;
+ 
+ pub(crate) type AnyWindowFocusListener =
+@@ -1312,7 +1346,7 @@ struct ModifierState {
+ }
+ 
+ /// Tracks input event timestamps to determine if input is arriving at a high rate.
+-/// Used for selective VRR (Variable Refresh Rate) optimization.
++/// Used to bypass inactive-window frame-rate throttling while high-rate input is active.
+ #[derive(Clone, Debug)]
+ pub(crate) struct InputRateTracker {
+     timestamps: Vec<Instant>,
+@@ -1758,6 +1792,7 @@ impl Window {
+             }
+         }));
+         platform_window.on_request_frame(Box::new({
++            let platform = cx.platform.clone();
+             let mut cx = cx.to_async();
+             let invalidator = invalidator.clone();
+             let active = active.clone();
+@@ -1806,10 +1841,6 @@ impl Window {
+                 let force_render =
+                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
+ 
+-                let thermal_state = handle
+-                    .update(&mut cx, |_, _, cx| cx.thermal_state())
+-                    .log_err();
+-
+                 // Throttle frame rate based on conditions:
+                 // - Thermal pressure (Serious/Critical): cap to ~60fps
+                 // - Inactive window (not focused): cap to ~30fps to save energy
+@@ -1820,7 +1851,10 @@ impl Window {
+                     None
+                 } else if !active.get() && !input_rate_tracker.borrow_mut().is_high_rate() {
+                     inactive_frame_interval.map(|interval| (interval, FrameRateLimit::Inactive))
+-                } else if let Some(ThermalState::Critical | ThermalState::Serious) = thermal_state {
++                } else if matches!(
++                    platform.thermal_state(),
++                    ThermalState::Critical | ThermalState::Serious
++                ) {
+                     Some((Duration::from_micros(16667), FrameRateLimit::Thermal))
+                 } else {
+                     None
+@@ -1863,6 +1897,7 @@ impl Window {
+                 }
+                 last_frame_time.set(Some(now));
+ 
++                let suppress_wake = invalidator.suppress_platform_wake();
+                 let pending_next_frame_callbacks = next_frame_callbacks.take();
+                 if !pending_next_frame_callbacks.is_empty() {
+                     handle
+@@ -1874,12 +1909,8 @@ impl Window {
+                         .log_err();
+                 }
+ 
+-                // Keep presenting if input was recently arriving at a high rate (>= 60fps).
+-                // Once high-rate input is detected, we sustain presentation for 1 second
+-                // to prevent display underclocking during active input.
+-                let needs_present = request_frame_options.require_presentation
+-                    || needs_present.get()
+-                    || input_rate_tracker.borrow_mut().is_high_rate();
++                let should_present =
++                    request_frame_options.require_presentation || needs_present.get();
+ 
+                 let should_draw = invalidator.is_dirty() || force_render;
+                 if should_draw {
+@@ -1901,29 +1932,40 @@ impl Window {
+                             })
+                             .log_err();
+                     })
+-                } else if needs_present {
++                } else if should_present {
+                     handle
+                         .update(&mut cx, |_, window, _| window.present())
+                         .log_err();
+                 }
+ 
+-                handle
+-                    .update(&mut cx, |_, window, _| {
+-                        if window.invalidator.is_dirty()
+-                            || !window.next_frame_callbacks.borrow().is_empty()
+-                        {
+-                            window.platform_window.schedule_frame();
+-                        }
+-                    })
+-                    .log_err();
++                drop(suppress_wake);
++
++                if invalidator.is_dirty()
++                    || needs_present.get()
++                    || !next_frame_callbacks.borrow().is_empty()
++                {
++                    handle
++                        .update(&mut cx, |_, window, _| {
++                            if window.invalidator.is_dirty()
++                                || window.needs_present.get()
++                                || !window.next_frame_callbacks.borrow().is_empty()
++                            {
++                                window.platform_window.schedule_frame();
++                            }
++                        })
++                        .log_err();
+ 
+-                // Platforms that stop requesting frames for idle windows only
+-                // deliver another request after a wakeup. If demand remains
+-                // after this frame (the window was re-invalidated mid-draw, or
+-                // animations scheduled next-frame callbacks), re-arm the frame
+-                // source explicitly.
+-                if invalidator.is_dirty() || !next_frame_callbacks.borrow().is_empty() {
+-                    invalidator.wake_platform();
++                    // Platforms that stop requesting frames for idle windows only
++                    // deliver another request after a wakeup. If demand remains
++                    // after this frame (the window was re-invalidated mid-draw, or
++                    // animations scheduled next-frame callbacks), re-arm the frame
++                    // source explicitly.
++                    if invalidator.is_dirty()
++                        || needs_present.get()
++                        || !next_frame_callbacks.borrow().is_empty()
++                    {
++                        invalidator.wake_platform();
++                    }
+                 }
+                 #[cfg(feature = "profiler")]
+                 if !should_draw {

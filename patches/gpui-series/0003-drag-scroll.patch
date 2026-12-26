@@ -1,0 +1,18 @@
+Keep Visual mode drag scrolling from snapping back.
+
+diff --git a/gpui-base/src/input/base/state.rs b/gpui-base/src/input/base/state.rs
+index 330ccff..c74bc58 100644
+--- a/gpui-base/src/input/base/state.rs
++++ b/gpui-base/src/input/base/state.rs
+@@ -3139,6 +3139,11 @@ impl<M: InputModeKind> InputBaseState<M> {
+         (*self.selections.active()).into()
+     }
+ 
++    /// Whether there is only one cursor or selection, the active one.
++    pub fn has_single_selection(&self) -> bool {
++        self.selections.is_single()
++    }
++
+     pub fn select_all(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+         self.undo_manager.break_transaction_coalescing();
+         self.selections.remove_all_but_active();

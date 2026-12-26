@@ -1,0 +1,1098 @@
+Reduce repeated work when wrapping, painting and searching large documents.
+
+diff --git a/gpui-base/src/input/base/element.rs b/gpui-base/src/input/base/element.rs
+index ea0cc03..6474655 100644
+--- a/gpui-base/src/input/base/element.rs
++++ b/gpui-base/src/input/base/element.rs
+@@ -756,13 +756,31 @@ impl<M: InputModeKind> TextElement<M> {
+             return None;
+         }
+ 
+-        let mut y = last_layout.visible_top;
++        let offsets = &last_layout.visible_line_byte_offsets;
++        let lines = &last_layout.lines;
++        let has_tops = last_layout.visible_line_tops.len() == lines.len()
++            && offsets.len() == lines.len();
++        let start_vi = if has_tops {
++            offsets
++                .partition_point(|&line_offset| line_offset <= range.start)
++                .saturating_sub(1)
++        } else {
++            0
++        };
++        let mut y = if has_tops {
++            last_layout
++                .visible_line_tops
++                .get(start_vi)
++                .copied()
++                .unwrap_or(last_layout.visible_top)
++        } else {
++            last_layout.visible_top
++        };
+         let mut corners = Vec::new();
+-        for (&line_offset, line) in last_layout
+-            .visible_line_byte_offsets
+-            .iter()
+-            .zip(last_layout.lines.iter())
+-        {
++        for (&line_offset, line) in offsets[start_vi..].iter().zip(lines[start_vi..].iter()) {
++            if line_offset > range.end {
++                break;
++            }
+             let mut offset = line_offset;
+             let alignment = last_layout.alignment_offset(line.longest_width);
+             for (row, shaped) in line.wrapped_lines.iter().enumerate() {
+@@ -1100,8 +1118,14 @@ impl<M: InputModeKind> TextElement<M> {
+         let line_number_len = line_number_len(total_lines);
+ 
+         let mut line_number_width = if state.mode.line_number() {
++            const PLUSES: &str = "++++++++";
++            let sample: SharedString = if line_number_len <= PLUSES.len() {
++                SharedString::new_static(&PLUSES[..line_number_len])
++            } else {
++                "+".repeat(line_number_len).into()
++            };
+             let empty_line_number = window.text_system().shape_line(
+-                "+".repeat(line_number_len).into(),
++                sample,
+                 font_size,
+                 &[TextRun {
+                     len: line_number_len,
+@@ -2073,21 +2097,38 @@ impl<M: InputModeKind> TextElement<M> {
+         // This is separate from the visible_text offset because runs from highlight_lines
+         // only cover visible (non-folded) lines.
+         let mut run_offset = 0;
++        let mut run_index = 0usize;
++        let mut run_byte_cursor = 0usize;
+ 
+         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
+             let line_text: String = display_text.slice_line(buffer_line).into();
++            let line_len = line_text.len();
+             let line_item = state
+                 .display_map
+                 .line(buffer_line)
+                 .expect("line should exists in wrapper");
+ 
+-            debug_assert_eq!(line_item.len(), line_text.len());
++            debug_assert_eq!(line_item.len(), line_len);
+ 
+-            let mut wrapped_lines: SmallVec<[ShapedLine; 1]> = SmallVec::with_capacity(1);
++            let mut wrapped_lines: SmallVec<[ShapedLine; 1]> =
++                SmallVec::with_capacity(line_item.wrapped_lines.len());
+             let mut line_has_background = false;
++            let single_full = line_item.wrapped_lines.len() == 1
++                && line_item.wrapped_lines[0] == (0..line_len);
++            let (mut owned_line, borrowed_line) = if single_full {
++                (Some(line_text), String::new())
++            } else {
++                (None, line_text)
++            };
+ 
+             for range in &line_item.wrapped_lines {
+-                let line_runs = runs_for_range(runs, run_offset, &range);
++                let line_runs = runs_for_range_cursor(
++                    runs,
++                    &mut run_index,
++                    &mut run_byte_cursor,
++                    run_offset,
++                    range,
++                );
+                 let line_runs = if bg_segments.is_empty() {
+                     line_runs
+                 } else {
+@@ -2098,7 +2139,11 @@ impl<M: InputModeKind> TextElement<M> {
+                     )
+                 };
+ 
+-                let sub_line: SharedString = line_text[range.clone()].to_string().into();
++                let sub_line: SharedString = if let Some(whole) = owned_line.take() {
++                    whole.into()
++                } else {
++                    borrowed_line[range.clone()].to_string().into()
++                };
+                 let line_runs =
+                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
+                 let shaped_line = window
+@@ -2111,11 +2156,11 @@ impl<M: InputModeKind> TextElement<M> {
+ 
+             // Use the first visual line's indentation width for continuation lines.
+             let wrap_indent = if line_item.indent > 0 && wrapped_lines.len() > 1 {
+-                let indent_byte_len = line_text
++                let indent_byte_len = borrowed_line
+                     .char_indices()
+                     .nth(line_item.indent as usize)
+                     .map(|(ix, _)| ix)
+-                    .unwrap_or(line_text.len());
++                    .unwrap_or(borrowed_line.len());
+                 wrapped_lines[0].x_for_index(indent_byte_len)
+             } else {
+                 px(0.)
+@@ -2129,7 +2174,7 @@ impl<M: InputModeKind> TextElement<M> {
+             lines.push(line_layout);
+ 
+             // +1 for the `\n`
+-            run_offset += line_text.len() + 1;
++            run_offset += line_len + 1;
+         }
+ 
+         lines
+@@ -2543,11 +2588,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             window.text_system().layout_width(font_id, text_size, ' ')
+         };
+ 
+-        self.state.update(cx, |state, cx| {
+-            state.display_map.set_font(font, text_size, cx);
+-            state.display_map.ensure_text_prepared(&state.text, cx);
+-        });
+-
+         let state = self.state.read(cx);
+         let multi_line = state.is_multi_line();
+         let text = state.text.clone();
+@@ -2584,24 +2624,16 @@ impl<M: InputModeKind> Element for TextElement<M> {
+         };
+ 
+         let wrapping_indent = state.wrapping_indent;
+-        let wrap_width_changed = state
+-            .last_layout
+-            .as_ref()
+-            .map(|l| l.wrap_width != wrap_width)
+-            .unwrap_or(true);
+-
+-        let wrapping_indent_changed = state
+-            .last_layout
+-            .as_ref()
+-            .map(|l| l.wrapping_indent != wrapping_indent)
+-            .unwrap_or(true);
+-
+-        if wrap_width_changed || wrapping_indent_changed {
+-            self.state.update(cx, |state, cx| {
+-                state.display_map.on_layout_changed(wrap_width, cx);
+-                state.display_map.set_wrapping_indent(wrapping_indent, cx);
+-            });
+-        }
++        self.state.update(cx, |state, cx| {
++            state.display_map.configure(
++                font,
++                text_size,
++                wrap_width,
++                wrapping_indent,
++                &text,
++                cx,
++            );
++        });
+ 
+         let line_height = window.line_height();
+         let token_elements = self.measure_tokens(
+@@ -2655,6 +2687,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             visible_range,
+             visible_buffer_lines,
+             visible_line_byte_offsets,
++            visible_line_tops: Vec::new(),
+             visible_top,
+             visible_range_offset,
+             line_height,
+@@ -2795,6 +2828,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
+                     .map_or(px(0.), |cache| cache.unwrapped_width)
+             };
+         }
++        let mut visible_line_tops = Vec::with_capacity(lines.len());
++        let mut y_cursor = last_layout.visible_top;
++        for line in &lines {
++            visible_line_tops.push(y_cursor);
++            y_cursor += line.size(line_height).height;
++        }
++        last_layout.visible_line_tops = visible_line_tops;
+         last_layout.lines = Rc::new(lines);
+ 
+         let (ghost_first_line, ghost_lines) = Self::layout_inline_completion(
+@@ -3412,6 +3452,51 @@ fn placeholder_line_runs<'a>(
+     result
+ }
+ 
++fn runs_for_range_cursor(
++    runs: &[TextRun],
++    run_index: &mut usize,
++    run_byte_cursor: &mut usize,
++    line_offset: usize,
++    range: &Range<usize>,
++) -> Vec<TextRun> {
++    let mut result = Vec::new();
++    let range = (line_offset + range.start)..(line_offset + range.end);
++    while *run_index < runs.len() {
++        let run_end = *run_byte_cursor + runs[*run_index].len;
++        if run_end <= range.start {
++            *run_byte_cursor = run_end;
++            *run_index += 1;
++        } else {
++            break;
++        }
++    }
++    let mut ix = *run_index;
++    let mut cursor = *run_byte_cursor;
++    while ix < runs.len() {
++        let run = &runs[ix];
++        let run_start = cursor;
++        let run_end = cursor + run.len;
++        if run_start >= range.end {
++            break;
++        }
++        let start = range.start.max(run_start) - run_start;
++        let end = range.end.min(run_end) - run_start;
++        let len = end - start;
++        if len > 0 {
++            result.push(TextRun { len, ..run.clone() });
++        }
++        if run_end <= range.end {
++            cursor = run_end;
++            ix += 1;
++            *run_index = ix;
++            *run_byte_cursor = cursor;
++        } else {
++            break;
++        }
++    }
++    result
++}
++
+ /// Get the runs for the given range.
+ ///
+ /// The range is the byte range of the wrapped line.
+diff --git a/gpui-base/src/input/base/layout.rs b/gpui-base/src/input/base/layout.rs
+index 779b1f2..9312611 100644
+--- a/gpui-base/src/input/base/layout.rs
++++ b/gpui-base/src/input/base/layout.rs
+@@ -15,11 +15,13 @@ pub(super) struct LastLayout {
+     pub(super) visible_range: Range<usize>,
+     pub(super) visible_buffer_lines: Vec<usize>,
+     pub(super) visible_line_byte_offsets: Vec<usize>,
++    pub(super) visible_line_tops: Vec<Pixels>,
+     pub(super) visible_top: Pixels,
+     pub(super) visible_range_offset: Range<usize>,
+     pub(super) lines: Rc<Vec<LineLayout>>,
+     pub(super) line_height: Pixels,
+     pub(super) wrap_width: Option<Pixels>,
++    #[allow(dead_code)]
+     pub(super) wrapping_indent: WrappingIndent,
+     pub(super) line_number_width: Pixels,
+     /// Width of one space in the editor font.
+diff --git a/gpui-base/src/input/base/rope_ext.rs b/gpui-base/src/input/base/rope_ext.rs
+index 38ded5b..8799fa6 100644
+--- a/gpui-base/src/input/base/rope_ext.rs
++++ b/gpui-base/src/input/base/rope_ext.rs
+@@ -338,7 +338,7 @@ impl RopeExt for Rope {
+         let point = self.offset_to_point(offset);
+         let line = self.slice_line(point.row);
+         let offset = line.utf16_to_byte_idx(line.byte_to_utf16_idx(point.column));
+-        let character = line.slice(..offset).chars().count();
++        let character = line.byte_to_char_idx(offset);
+         Position::new(point.row as u32, character as u32)
+     }
+ 
+@@ -367,23 +367,26 @@ impl RopeExt for Rope {
+             return None;
+         }
+ 
+-        let mut left = String::new();
+         let offset = self.clip_offset(offset, Bias::Left);
++        let mut left_bytes = 0usize;
+         for c in self.chars_at(offset).reversed() {
+             if c.is_alphanumeric() || c == '_' {
+-                left.insert(0, c);
++                left_bytes += c.len_utf8();
+             } else {
+                 break;
+             }
+         }
+-        let start = offset.saturating_sub(left.len());
++        let start = offset.saturating_sub(left_bytes);
+ 
+-        let right = self
+-            .chars_at(offset)
+-            .take_while(|c| c.is_alphanumeric() || *c == '_')
+-            .collect::<String>();
+-
+-        let end = offset + right.len();
++        let mut right_bytes = 0usize;
++        for c in self.chars_at(offset) {
++            if c.is_alphanumeric() || c == '_' {
++                right_bytes += c.len_utf8();
++            } else {
++                break;
++            }
++        }
++        let end = offset + right_bytes;
+ 
+         if start == end { None } else { Some(start..end) }
+     }
+@@ -438,12 +441,12 @@ impl RopeExt for Rope {
+     }
+ 
+     fn char_index_to_offset(&self, char_offset: usize) -> usize {
+-        self.chars().take(char_offset).map(|c| c.len_utf8()).sum()
++        self.char_to_byte_idx(char_offset.min(self.len_chars()))
+     }
+ 
+     fn offset_to_char_index(&self, offset: usize) -> usize {
+         let offset = self.clip_offset(offset, Bias::Right);
+-        self.slice(..offset).chars().count()
++        self.byte_to_char_idx(offset)
+     }
+ }
+ 
+diff --git a/gpui-base/src/input/base/state.rs b/gpui-base/src/input/base/state.rs
+index c74bc58..18f408b 100644
+--- a/gpui-base/src/input/base/state.rs
++++ b/gpui-base/src/input/base/state.rs
+@@ -473,6 +473,7 @@ pub struct InputBaseState<M: InputModeKind> {
+     pub(crate) text_align: TextAlign,
+     pub(super) masked: bool,
+     pub(super) clean_on_escape: bool,
++    pub(super) last_alt_modifier: bool,
+     pub(super) submit_on_enter: bool,
+     pub(super) show_whitespaces: bool,
+     /// This flag tells the renderer to prefer the end of the current visual line.
+@@ -840,6 +841,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+             text_align: TextAlign::Left,
+             masked: false,
+             clean_on_escape: false,
++            last_alt_modifier: false,
+             submit_on_enter: false,
+             show_whitespaces: false,
+             loading: false,
+@@ -1014,12 +1016,35 @@ impl<M: InputModeKind> InputBaseState<M> {
+             return (0, 0, None);
+         };
+         let line_height = last_layout.line_height;
++        let offsets = &last_layout.visible_line_byte_offsets;
++        let lines = &last_layout.lines;
++        if lines.is_empty() {
++            return (0, 0, None);
++        }
++        if offsets.len() == lines.len() && last_layout.visible_line_tops.len() == lines.len() {
++            if offset < offsets[0] {
++                return (0, 0, None);
++            }
++            let vi = offsets
++                .partition_point(|&start| start <= offset)
++                .saturating_sub(1);
++            let local_offset = offset - offsets[vi];
++            if let Some(pos) = lines[vi].position_for_index(local_offset, last_layout, false) {
++                let sub_line_index = (pos.y / line_height) as usize;
++                let y_offset = last_layout.visible_line_tops[vi];
++                let adjusted_pos =
++                    point(pos.x + last_layout.line_number_width, pos.y + y_offset);
++                return (vi, sub_line_index, Some(adjusted_pos));
++            }
++            return (0, 0, None);
++        }
+ 
+         let mut y_offset = last_layout.visible_top;
+-        for (vi, line) in last_layout.lines.iter().enumerate() {
+-            let prev_lines_offset = last_layout.visible_line_byte_offsets[vi];
+-            let local_offset = offset.saturating_sub(prev_lines_offset);
+-            if let Some(pos) = line.position_for_index(local_offset, last_layout, false) {
++        for (vi, line) in lines.iter().enumerate() {
++            let prev_lines_offset = offsets[vi];
++            if let Some(local_offset) = offset.checked_sub(prev_lines_offset)
++                && let Some(pos) = line.position_for_index(local_offset, last_layout, false)
++            {
+                 let sub_line_index = (pos.y / line_height) as usize;
+                 let adjusted_pos = point(pos.x + last_layout.line_number_width, pos.y + y_offset);
+                 return (vi, sub_line_index, Some(adjusted_pos));
+@@ -1141,9 +1166,9 @@ impl<M: InputModeKind> InputBaseState<M> {
+         let text: SharedString = text.into();
+         self.with_edits_allowed(|this| {
+             this.undo_manager.set_pending_intent(EditIntent::Atomic);
+-            let range = 0..this.text.chars().map(|c| c.len_utf16()).sum();
+-            this.replace_text_in_range_silent(Some(range), &text, window, cx);
+             this.reset_highlighter(cx);
++            let range = 0..this.text.len_utf16();
++            this.replace_text_in_range_silent(Some(range), &text, window, cx);
+         });
+     }
+ 
+@@ -3799,6 +3824,33 @@ impl<M: InputModeKind> InputBaseState<M> {
+         self.text.slice(range)
+     }
+ 
++    pub fn document_revision(&self) -> u64 {
++        self.document_revision
++    }
++
++    pub fn laid_out_row_bounds(&self) -> impl Iterator<Item = (usize, Pixels, Pixels)> + '_ {
++        self.last_layout.as_ref().into_iter().flat_map(|layout| {
++            let line_height = layout.line_height;
++            let count = layout
++                .visible_buffer_lines
++                .len()
++                .min(layout.visible_line_tops.len())
++                .min(layout.lines.len());
++            (0..count).map(move |vi| {
++                let row = layout.visible_buffer_lines[vi];
++                let top = layout.visible_line_tops[vi];
++                let bottom = top + layout.lines[vi].size(line_height).height;
++                (row, top, bottom)
++            })
++        })
++    }
++
++    pub fn offset_origin(&self, offset: usize) -> Option<Point<Pixels>> {
++        let bounds = self.last_bounds?;
++        let (_, _, pos) = self.line_and_position_for_offset(offset);
++        pos.map(|pos| bounds.origin + pos)
++    }
++
+     /// Return the rendered bounds for a UTF-8 byte range in the current input contents.
+     ///
+     /// Returns `None` when the requested range is not currently laid out or visible.
+@@ -4525,40 +4577,16 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
+         let line_number_width = last_layout.line_number_width;
+         let range = self.range_from_utf16(&range_utf16);
+ 
+-        let mut start_origin = None;
+-        let mut end_origin = None;
+         let line_number_origin = point(line_number_width, px(0.));
+-        let mut y_offset = last_layout.visible_top;
+-
+-        for (vi, line) in last_layout.lines.iter().enumerate() {
+-            if start_origin.is_some() && end_origin.is_some() {
+-                break;
+-            }
+-
+-            let index_offset = last_layout.visible_line_byte_offsets[vi];
+-
+-            if start_origin.is_none() {
+-                if let Some(p) = line.position_for_index(
+-                    range.start.saturating_sub(index_offset),
+-                    last_layout,
+-                    false,
+-                ) {
+-                    start_origin = Some(p + point(px(0.), y_offset));
+-                }
+-            }
+-
+-            if end_origin.is_none() {
+-                if let Some(p) = line.position_for_index(
+-                    range.end.saturating_sub(index_offset),
+-                    last_layout,
+-                    false,
+-                ) {
+-                    end_origin = Some(p + point(px(0.), y_offset));
+-                }
+-            }
+-
+-            y_offset += line.size(line_height).height;
+-        }
++        let (_, _, start_origin) = self.line_and_position_for_offset(range.start);
++        let start_origin = start_origin.map(|origin| origin - line_number_origin);
++        let end_origin = if range.start == range.end {
++            start_origin
++        } else {
++            self.line_and_position_for_offset(range.end)
++                .2
++                .map(|origin| origin - line_number_origin)
++        };
+ 
+         let start_origin = start_origin.or_else(|| {
+             let offset = self.last_cursor.or(Some(self.cursor()))?;
+@@ -4628,6 +4656,8 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
+             self._pending_update = false;
+         }
+ 
++        self.last_alt_modifier = window.modifiers().alt;
++
+         let element = div()
+             .id("input-state")
+             .key_context(CONTEXT)
+@@ -4729,7 +4759,12 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
+             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
+             .on_scroll_wheel(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
+             .when(self.is_multi_line() && !self.disabled, |this| {
+-                this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
++                this.on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| {
++                    if this.last_alt_modifier != event.modifiers.alt {
++                        this.last_alt_modifier = event.modifiers.alt;
++                        cx.notify();
++                    }
++                }))
+             })
+             .when(!self.disabled, |this| {
+                 if self.is_multi_line() && window.modifiers().alt {
+diff --git a/gpui-base/src/input/editor/display_map/display_map.rs b/gpui-base/src/input/editor/display_map/display_map.rs
+index 10fd44a..ede3bcb 100644
+--- a/gpui-base/src/input/editor/display_map/display_map.rs
++++ b/gpui-base/src/input/editor/display_map/display_map.rs
+@@ -260,6 +260,23 @@ impl DisplayMap {
+         self.rebuild_fold_projection();
+     }
+ 
++    pub(crate) fn configure(
++        &mut self,
++        font: Font,
++        font_size: Pixels,
++        wrap_width: Option<Pixels>,
++        wrapping_indent: WrappingIndent,
++        text: &Rope,
++        cx: &mut App,
++    ) {
++        if self
++            .wrap_map
++            .configure(font, font_size, wrap_width, wrapping_indent, text, cx)
++        {
++            self.rebuild_fold_projection();
++        }
++    }
++
+     /// Ensure text is prepared (initializes wrapper if needed)
+     pub fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) {
+         let did_initialize = self.wrap_map.ensure_text_prepared(text, cx);
+diff --git a/gpui-base/src/input/editor/display_map/fold_map.rs b/gpui-base/src/input/editor/display_map/fold_map.rs
+index 9adb51b..c2a0d1c 100644
+--- a/gpui-base/src/input/editor/display_map/fold_map.rs
++++ b/gpui-base/src/input/editor/display_map/fold_map.rs
+@@ -169,8 +169,8 @@ impl FoldMap {
+         // Remove any folded ranges that are no longer in candidates
+         self.folded.retain(|fold| {
+             self.candidates
+-                .iter()
+-                .any(|c| c.start_line == fold.start_line)
++                .binary_search_by_key(&fold.start_line, |c| c.start_line)
++                .is_ok()
+         });
+     }
+ 
+@@ -198,18 +198,24 @@ impl FoldMap {
+     /// Set a fold at the given start_line (must be in candidates)
+     pub(super) fn set_folded(&mut self, start_line: usize, folded: bool) {
+         if folded {
+-            // Find the candidate range for this start_line
+-            if let Some(candidate) = self.candidates.iter().find(|c| c.start_line == start_line) {
+-                // Add to folded if not already present
+-                if !self.folded.iter().any(|f| f.start_line == start_line) {
+-                    self.folded.push(*candidate);
+-                    self.folded.sort_by_key(|r| r.start_line);
++            if let Ok(ix) = self
++                .candidates
++                .binary_search_by_key(&start_line, |c| c.start_line)
++            {
++                let candidate = self.candidates[ix];
++                if let Err(insert_at) = self
++                    .folded
++                    .binary_search_by_key(&start_line, |f| f.start_line)
++                {
++                    self.folded.insert(insert_at, candidate);
+                     self.needs_rebuild = true;
+                 }
+             }
+-        } else {
+-            // Remove from folded
+-            self.folded.retain(|f| f.start_line != start_line);
++        } else if let Ok(ix) = self
++            .folded
++            .binary_search_by_key(&start_line, |f| f.start_line)
++        {
++            self.folded.remove(ix);
+             self.needs_rebuild = true;
+         }
+     }
+@@ -222,12 +228,16 @@ impl FoldMap {
+ 
+     /// Check if a line is currently folded
+     pub(super) fn is_folded_at(&self, start_line: usize) -> bool {
+-        self.folded.iter().any(|f| f.start_line == start_line)
++        self.folded
++            .binary_search_by_key(&start_line, |f| f.start_line)
++            .is_ok()
+     }
+ 
+     /// Check if a line is a fold candidate
+     pub(super) fn is_fold_candidate(&self, start_line: usize) -> bool {
+-        self.candidates.iter().any(|c| c.start_line == start_line)
++        self.candidates
++            .binary_search_by_key(&start_line, |c| c.start_line)
++            .is_ok()
+     }
+ 
+     /// Get all fold candidates
+diff --git a/gpui-base/src/input/editor/display_map/text_wrapper.rs b/gpui-base/src/input/editor/display_map/text_wrapper.rs
+index 4c59bf2..427ba79 100644
+--- a/gpui-base/src/input/editor/display_map/text_wrapper.rs
++++ b/gpui-base/src/input/editor/display_map/text_wrapper.rs
+@@ -33,8 +33,22 @@ fn measured_wrap_boundaries(
+     text: &str,
+     width: Pixels,
+     wrapping_indent: WrappingIndent,
++    max_ascii_width: Option<Pixels>,
+     mut measure: impl FnMut(&str) -> Pixels,
+ ) -> Vec<gpui::Boundary> {
++    if text.is_empty() {
++        return Vec::new();
++    }
++    if let Some(max_ascii) = max_ascii_width
++        && max_ascii > px(0.)
++        && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
++        && max_ascii * (text.len() as f32) <= width
++    {
++        return Vec::new();
++    }
++    if text.len() <= 512 && measure(text) <= width {
++        return Vec::new();
++    }
+     let indent = if wrapping_indent == WrappingIndent::Same {
+         text.chars()
+             .take_while(|&c| c == ' ')
+@@ -43,15 +57,16 @@ fn measured_wrap_boundaries(
+     } else {
+         0
+     };
+-    let indent_width = measure(&text[..indent]);
++    let indent_width = if indent == 0 {
++        px(0.)
++    } else {
++        measure(&text[..indent])
++    };
+     let ends: Vec<usize> = text
+         .grapheme_indices(true)
+         .map(|(ix, grapheme)| ix + grapheme.len())
+         .collect();
+-    let opportunities: Vec<usize> = unicode_linebreak::linebreaks(text)
+-        .map(|(ix, _)| ix)
+-        .filter(|ix| ends.binary_search(ix).is_ok())
+-        .collect();
++    let mut opportunities: Option<Vec<usize>> = None;
+     let mut result = Vec::new();
+     let mut first = 0;
+     let mut start = 0;
+@@ -86,6 +101,12 @@ fn measured_wrap_boundaries(
+         if fitting_end == text.len() {
+             break;
+         }
++        let opportunities = opportunities.get_or_insert_with(|| {
++            unicode_linebreak::linebreaks(text)
++                .map(|(ix, _)| ix)
++                .filter(|ix| ends.binary_search(ix).is_ok())
++                .collect()
++        });
+         let candidate = opportunities.partition_point(|&ix| ix <= fitting_end);
+         let end = candidate
+             .checked_sub(1)
+@@ -228,6 +249,7 @@ pub(crate) struct TextWrapper {
+     pub(crate) lines: SumTree<LineItem>,
+ 
+     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
++    max_ascii_width: Option<Pixels>,
+     _initialized: bool,
+ }
+ 
+@@ -242,6 +264,7 @@ impl TextWrapper {
+             wrapping_indent: WrappingIndent::default(),
+             lines: SumTree::new(&()),
+             inline_metrics: Rc::from([]),
++            max_ascii_width: None,
+             _initialized: false,
+         }
+     }
+@@ -341,9 +364,46 @@ impl TextWrapper {
+ 
+         self.font = font;
+         self.font_size = font_size;
++        self.max_ascii_width = None;
+         self.update_all(&self.text.clone(), cx);
+     }
+ 
++    pub(crate) fn configure(
++        &mut self,
++        font: Font,
++        font_size: Pixels,
++        wrap_width: Option<Pixels>,
++        wrapping_indent: WrappingIndent,
++        text: &Rope,
++        cx: &mut App,
++    ) -> bool {
++        let font_changed = !self.font.eq(&font) || self.font_size != font_size;
++        let wrap_changed = self.wrap_width != wrap_width;
++        let indent_changed = self.wrapping_indent != wrapping_indent;
++        let needs_init = !self._initialized;
++        if font_changed {
++            self.font = font;
++            self.font_size = font_size;
++            self.max_ascii_width = None;
++        }
++        self.wrap_width = wrap_width;
++        self.wrapping_indent = wrapping_indent;
++        if needs_init {
++            self._initialized = true;
++        }
++        if needs_init || font_changed || wrap_changed || indent_changed {
++            let source = if needs_init {
++                text.clone()
++            } else {
++                self.text.clone()
++            };
++            self.update_all(&source, cx);
++            true
++        } else {
++            false
++        }
++    }
++
+     pub(crate) fn prepare_if_need(&mut self, text: &Rope, cx: &mut App) -> bool {
+         if self._initialized {
+             return false;
+@@ -353,6 +413,24 @@ impl TextWrapper {
+         true
+     }
+ 
++    fn ensure_ascii_width_bound(&mut self, cx: &App) -> Pixels {
++        if let Some(width) = self.max_ascii_width {
++            return width;
++        }
++        let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
++        let font_id = text_system.resolve_font(&self.font);
++        let mut max_width = px(0.);
++        for byte in b' '..=b'~' {
++            let w = text_system.layout_width(font_id, self.font_size, byte as char);
++            if w > max_width {
++                max_width = w;
++            }
++        }
++        let bound = max_width * 1.15;
++        self.max_ascii_width = Some(bound);
++        bound
++    }
++
+     /// Update the text wrapper and recalculate the wrapped lines.
+     ///
+     /// If the `text` is the same as the current text, do nothing.
+@@ -373,10 +451,17 @@ impl TextWrapper {
+             .text_system()
+             .line_wrapper(self.font.clone(), self.font_size);
+         let metrics = self.inline_metrics.clone();
+-        let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
++        let max_ascii_width = self.wrap_width.map(|_| self.ensure_ascii_width_bound(cx));
++        let base_text_system = cx.text_system().clone();
++        let mut text_system: Option<gpui::WindowTextSystem> = None;
+         let font = self.font.clone();
+         let font_size = self.font_size;
+         let wrapping_indent = self.wrapping_indent;
++        let indent_adjustment = if wrapping_indent == WrappingIndent::None {
++            gpui::IndentAdjustment::NoIndent
++        } else {
++            gpui::IndentAdjustment::SameIndent
++        };
+         self._update(
+             changed_text,
+             range,
+@@ -409,22 +494,25 @@ impl TextWrapper {
+                         line_str,
+                         wrap_width,
+                         wrapping_indent,
++                        max_ascii_width,
+                         |text| {
+-                            text_system
+-                                .layout_line(
+-                                    text,
+-                                    font_size,
+-                                    &[gpui::TextRun {
+-                                        len: text.len(),
+-                                        font: font.clone(),
+-                                        color: gpui::black(),
+-                                        background_color: None,
+-                                        underline: None,
+-                                        strikethrough: None,
+-                                    }],
+-                                    None,
+-                                )
+-                                .width
++                            let ts = text_system.get_or_insert_with(|| {
++                                gpui::WindowTextSystem::new(base_text_system.clone())
++                            });
++                            ts.layout_line(
++                                text,
++                                font_size,
++                                &[gpui::TextRun {
++                                    len: text.len(),
++                                    font: font.clone(),
++                                    color: gpui::black(),
++                                    background_color: None,
++                                    underline: None,
++                                    strikethrough: None,
++                                }],
++                                None,
++                            )
++                            .width
+                         },
+                     );
+                 }
+@@ -432,7 +520,7 @@ impl TextWrapper {
+                     fragments.push(LineFragment::text(&line_str[offset..]));
+                 }
+                 line_wrapper
+-                    .wrap_line(&fragments, wrap_width, gpui::IndentAdjustment::SameIndent)
++                    .wrap_line(&fragments, wrap_width, indent_adjustment)
+                     .collect()
+             },
+         );
+@@ -564,11 +652,10 @@ impl TextWrapper {
+                         }
+                     }
+                     WrappingIndent::None => {
+-                        // The first visual line keeps the line's leading indentation, so it is
+-                        // wrapped as is.
+                         let boundaries =
+                             wrap_line(&line_str, wrap_width, changed_text.line_start_offset(row));
+-                        if let Some(first_ix) = boundaries.first().map(|b| b.ix) {
++                        if boundaries.iter().any(|b| b.next_indent > 0) {
++                            let first_ix = boundaries[0].ix;
+                             wrapped_lines.push(prev_boundary_ix..first_ix);
+                             prev_boundary_ix = first_ix;
+ 
+@@ -581,6 +668,11 @@ impl TextWrapper {
+                                 wrapped_lines.push(prev_boundary_ix..ix);
+                                 prev_boundary_ix = ix;
+                             }
++                        } else {
++                            for boundary in boundaries {
++                                wrapped_lines.push(prev_boundary_ix..boundary.ix);
++                                prev_boundary_ix = boundary.ix;
++                            }
+                         }
+                     }
+                 }
+@@ -619,7 +711,8 @@ impl TextWrapper {
+     ///
+     /// If the `text` is the same as the current text, do nothing.
+     fn update_all(&mut self, text: &Rope, cx: &mut App) {
+-        self.update(text, &(0..text.len()), &text, cx);
++        let old_len = self.text.len();
++        self.update(text, &(0..old_len), text, cx);
+     }
+ 
+     /// Return display point (with soft wrap) from the given byte offset in the text.
+@@ -1214,7 +1307,7 @@ mod tests {
+                 &(start..previous.len()),
+                 &inserted,
+                 &mut |line, width, _| {
+-                    measured_wrap_boundaries(line, width, WrappingIndent::None, measure)
++                    measured_wrap_boundaries(line, width, WrappingIndent::None, None, measure)
+                 },
+             );
+             let expected = if value.ends_with('s') {
+@@ -1232,7 +1325,7 @@ mod tests {
+     #[test]
+     fn measured_wrap_preserves_words_graphemes_and_indentation() {
+         let wrap = |text: &str, width, indent| {
+-            measured_wrap_boundaries(text, px(width), indent, |s| {
++            measured_wrap_boundaries(text, px(width), indent, None, |s| {
+                 px(s.graphemes(true).count() as f32)
+             })
+             .into_iter()
+@@ -1602,6 +1695,7 @@ mod tests {
+             visible_range: 0..1,
+             visible_buffer_lines: vec![0],
+             visible_line_byte_offsets: vec![0],
++            visible_line_tops: vec![px(0.)],
+             visible_top: px(0.),
+             visible_range_offset: 0..0,
+             lines: Rc::new(vec![]),
+@@ -1903,6 +1997,7 @@ mod tests {
+             visible_range: 0..1,
+             visible_buffer_lines: vec![0],
+             visible_line_byte_offsets: vec![0],
++            visible_line_tops: vec![px(0.)],
+             visible_top: px(0.),
+             visible_range_offset: 0..0,
+             lines: Rc::new(vec![]),
+diff --git a/gpui-base/src/input/editor/display_map/wrap_map.rs b/gpui-base/src/input/editor/display_map/wrap_map.rs
+index 0cbb3d0..d0181a1 100644
+--- a/gpui-base/src/input/editor/display_map/wrap_map.rs
++++ b/gpui-base/src/input/editor/display_map/wrap_map.rs
+@@ -134,6 +134,19 @@ impl WrapMap {
+         self.wrapper.set_font(font, font_size, cx);
+     }
+ 
++    pub(super) fn configure(
++        &mut self,
++        font: Font,
++        font_size: Pixels,
++        wrap_width: Option<Pixels>,
++        wrapping_indent: WrappingIndent,
++        text: &Rope,
++        cx: &mut App,
++    ) -> bool {
++        self.wrapper
++            .configure(font, font_size, wrap_width, wrapping_indent, text, cx)
++    }
++
+     /// Ensure text is prepared (initializes wrapper if needed)
+     pub(super) fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) -> bool {
+         self.wrapper.prepare_if_need(text, cx)
+diff --git a/gpui-base/src/input/editor/search.rs b/gpui-base/src/input/editor/search.rs
+index c4f1c97..7f02a4d 100644
+--- a/gpui-base/src/input/editor/search.rs
++++ b/gpui-base/src/input/editor/search.rs
+@@ -12,6 +12,7 @@ use super::{
+ #[derive(Debug, Clone)]
+ pub struct SearchMatcher {
+     text: Rope,
++    text_revision: Option<u64>,
+     pub query: Option<AhoCorasick>,
+     matched_ranges: Rc<Vec<Range<usize>>>,
+     current_match_ix: usize,
+@@ -126,7 +127,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+         };
+         let case_insensitive = self.search_session.case_insensitive;
+         self.search_session.update_query(query, case_insensitive);
+-        self.search_session.matcher.update(&self.text);
++        self.sync_search_matcher();
+         if query_changed && let Some(anchor) = self.search_session.anchor_offset {
+             self.search_session.matcher.update_cursor_by_offset(anchor);
+         }
+@@ -177,7 +178,7 @@ impl<M: InputModeKind> InputBaseState<M> {
+     ) {
+         self.search_session.activate();
+         self.search_session.update_query(query, case_insensitive);
+-        self.search_session.matcher.update(&self.text);
++        self.sync_search_matcher();
+         cx.notify();
+     }
+ 
+@@ -278,7 +279,9 @@ impl<M: InputModeKind> InputBaseState<M> {
+ 
+     /// Recompute the matches if the text changed since the last scan.
+     fn sync_search_matcher(&mut self) {
+-        self.search_session.matcher.update(&self.text);
++        self.search_session
++            .matcher
++            .update_with_revision(&self.text, self.document_revision);
+     }
+ 
+     /// An input that is not `searchable` leaves the shortcut to its
+@@ -315,6 +318,7 @@ impl SearchMatcher {
+     pub fn new() -> Self {
+         Self {
+             text: "".into(),
++            text_revision: None,
+             query: None,
+             matched_ranges: Rc::new(Vec::new()),
+             current_match_ix: 0,
+@@ -329,6 +333,22 @@ impl SearchMatcher {
+             return;
+         }
+         self.text = text.clone();
++        self.text_revision = None;
++        self.update_matches();
++    }
++
++    pub(super) fn update_with_revision(&mut self, text: &Rope, revision: u64) {
++        if self.text_revision == Some(revision) {
++            self.replacing = false;
++            return;
++        }
++        let unchanged = self.text_revision.is_none() && self.text.eq(text);
++        self.text_revision = Some(revision);
++        if unchanged {
++            self.replacing = false;
++            return;
++        }
++        self.text = text.clone();
+         self.update_matches();
+     }
+ 
+@@ -382,12 +402,13 @@ impl SearchMatcher {
+     }
+ 
+     pub fn update_cursor_by_offset(&mut self, offset: usize) {
+-        for (ix, range) in self.matched_ranges.iter().enumerate() {
+-            self.current_match_ix = ix;
+-            if range.contains(&offset) || range.end >= offset {
+-                return;
+-            }
++        if self.matched_ranges.is_empty() {
++            return;
+         }
++        let ix = self
++            .matched_ranges
++            .partition_point(|range| range.end < offset);
++        self.current_match_ix = ix.min(self.matched_ranges.len() - 1);
+     }
+ 
+     /// Preserve the current logical match while a replacement mutates text.
+@@ -410,12 +431,35 @@ impl SearchMatcher {
+     }
+ 
+     fn update_matches(&mut self) {
++        struct RopeReader<'a> {
++            chunks: ropey::iter::Chunks<'a>,
++            current: &'a [u8],
++        }
++
++        impl<'a> std::io::Read for RopeReader<'a> {
++            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++                while self.current.is_empty() {
++                    let Some(next) = self.chunks.next() else {
++                        return Ok(0);
++                    };
++                    self.current = next.as_bytes();
++                }
++                let n = self.current.len().min(buf.len());
++                buf[..n].copy_from_slice(&self.current[..n]);
++                self.current = &self.current[n..];
++                Ok(n)
++            }
++        }
++
+         let mut ranges = Vec::new();
+         if let Some(query) = &self.query {
+-            let text = self.text.to_string();
++            let reader = RopeReader {
++                chunks: self.text.chunks(),
++                current: &[],
++            };
+             ranges.extend(
+                 query
+-                    .stream_find_iter(text.as_bytes())
++                    .stream_find_iter(reader)
+                     .map(|result| result.expect("input search match").range()),
+             );
+         }
+@@ -554,4 +598,39 @@ mod tests {
+         assert_eq!(matcher.current_match_index(), 1);
+         assert_eq!(matcher.label(), "2/2");
+     }
++
++    #[test]
++    fn streaming_rope_search_finds_matches_across_chunk_boundaries() {
++        let mut text = String::new();
++        for ix in 0..400 {
++            text.push_str(&format!("line {ix:04} alpha beta gamma delta\n"));
++        }
++        let rope = Rope::from(text.as_str());
++        assert!(rope.chunks().count() > 1, "expected multi-chunk rope");
++
++        let mut chunk_boundary = 0;
++        let first_chunk_len = rope.chunks().next().unwrap().len();
++        chunk_boundary += first_chunk_len;
++        let span_start = chunk_boundary.saturating_sub(6);
++        let span_end = (chunk_boundary + 6).min(text.len());
++        let mut cross_chunk_needle = String::new();
++        for ch in text[span_start..span_end].chars() {
++            cross_chunk_needle.push(ch);
++        }
++        assert!(!cross_chunk_needle.is_empty());
++
++        let expected: Vec<Range<usize>> = text
++            .match_indices(&cross_chunk_needle)
++            .map(|(ix, s)| ix..ix + s.len())
++            .collect();
++        assert!(!expected.is_empty());
++
++        let mut matcher = SearchMatcher::new();
++        matcher.update(&rope);
++        matcher.update_query(&cross_chunk_needle, false);
++        assert_eq!(&*matcher.matched_ranges(), expected.as_slice());
++
++        matcher.update_query(&cross_chunk_needle.to_uppercase(), true);
++        assert_eq!(&*matcher.matched_ranges(), expected.as_slice());
++    }
+ }

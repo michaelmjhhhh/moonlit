@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Replay, verify or extend Moonlit's GPUI patch series."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+PATCHES = ROOT / "patches"
+SERIES = PATCHES / "gpui-series"
+CACHE = ROOT / "target" / "gpui-patches"
+OMIT = {"Cargo.lock", "Cargo.toml.orig", ".cargo_vcs_info.json", "benches", "tests", "examples", "docs"}
+
+
+def unpack(work, name, version, checksum):
+    package = f"{name}-{version}"
+    archive = CACHE / f"{package}.crate"
+    if not archive.exists():
+        url = f"https://static.crates.io/crates/{name}/{archive.name}"
+        download = work / archive.name
+        subprocess.run(["curl", "-fsSL", "--retry", "3", url, "-o", download], check=True)
+        download.replace(archive)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != checksum:
+        raise SystemExit(f"Checksum mismatch for {archive}. Verify upstream.txt and remove the stale archive.")
+    with tarfile.open(archive) as source:
+        for item in source:
+            path = Path(item.name).relative_to(package)
+            if not path.parts or path.parts[0] in OMIT or item.isdir():
+                continue
+            if ".." in path.parts or not item.isfile():
+                raise SystemExit(f"Unexpected archive entry: {item.name}")
+            dest = work / name / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with source.extractfile(item) as data:
+                dest.write_bytes(data.read())
+
+
+def copy_sources(work, names):
+    files = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *names],
+        cwd=PATCHES,
+    )
+    for name in names:
+        shutil.rmtree(work / name)
+        (work / name).mkdir()
+    for raw in files.split(b"\0"):
+        if not raw:
+            continue
+        path = Path(os.fsdecode(raw))
+        source = PATCHES / path
+        if source.is_symlink() or source.is_file():
+            dest = work / path
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copy2(source, dest, follow_symlinks=False)
+
+
+class ReplayConflict(Exception):
+    pass
+
+
+def run(args, work):
+    def git(*cmd):
+        return subprocess.check_output(["git", *cmd], cwd=work)
+
+    def tree():
+        return git("write-tree").decode().strip()
+
+    def apply(patch):
+        before = tree()
+        try:
+            git("apply", "--index", str(patch))
+        except subprocess.CalledProcessError:
+            subprocess.run(["git", "apply", "--reject", str(patch)], cwd=work)
+            raise ReplayConflict(f"{patch.name} failed. Resolve rejected hunks against tree {before}.")
+
+    def update(target, before, after, later_patches, diff):
+        actual = tree()
+        git("read-tree", "--reset", "-u", after)
+        try:
+            subprocess.run(["git", "apply", "--3way", "--index", "-"],
+                           cwd=work, input=diff, check=True)
+        except subprocess.CalledProcessError:
+            raise ReplayConflict(f"Cannot fold edits into {target.name}. Base tree: {before}.")
+        replacement = git("diff", "--cached", "--binary", before)
+        if not replacement:
+            raise SystemExit(f"Edits cancel {target.name}. Remove it explicitly.")
+        message = target.read_bytes().split(b"\ndiff --git ", 1)[0] + b"\n"
+        candidate = work / target.name
+        candidate.write_bytes(message + replacement)
+        git("read-tree", "--reset", "-u", before)
+        apply(candidate)
+        for later in later_patches:
+            apply(later)
+        if tree() != actual:
+            raise ReplayConflict("Later patches changed the result. Original series preserved.")
+        candidate.replace(target)
+        print(target.relative_to(ROOT))
+
+    sources = [line.split() for line in (SERIES / "upstream.txt").read_text().splitlines()]
+    names = [name for name, _, _ in sources]
+    if set(names) != {"gpui-base", "gpui-pre", "gpui-pre-apple", "gpui-pre-macos"}:
+        raise SystemExit("Expected the four GPUI crates from Cargo.toml in upstream.txt.")
+    git("init", "-q")
+    for name, version, checksum in sources:
+        unpack(work, name, version, checksum)
+    git("add", "-f", "--", *names)
+    number = -1
+    patches = sorted(SERIES.glob("*.patch"))
+    target = before = after = None
+    for patch in patches:
+        match = re.fullmatch(r"(\d{4})-([a-z0-9-]+)\.patch", patch.name)
+        if not match or int(match[1]) <= number:
+            raise SystemExit(f"Invalid or duplicate patch number: {patch.name}")
+        number = int(match[1])
+        if args.command == "update" and args.number == match[1]:
+            target = patch
+            before = tree()
+        apply(patch)
+        if patch == target:
+            after = tree()
+
+    if args.command == "update" and not target:
+        raise SystemExit(f"No patch numbered {args.number}.")
+    expected = tree()
+    copy_sources(work, names)
+    git("add", "-A", "-f", "--", *names)
+    diff = git("diff", "--binary", "--no-ext-diff", "--cached", expected, "--", *names)
+    if args.command == "sync":
+        if not diff:
+            return
+        dirty = subprocess.check_output(
+            ["git", "status", "--porcelain", "--ignored", "--", *names], cwd=PATCHES
+        )
+        if dirty:
+            raise SystemExit("Save local changes before syncing:\n" + dirty.decode())
+        subprocess.run(
+            ["git", "apply", "--reverse", "--directory=patches", "-"],
+            cwd=ROOT, input=diff, check=True,
+        )
+    elif args.command == "check":
+        if diff:
+            raise SystemExit("Unrecorded GPUI changes:\n" + git("diff", "--stat", "--cached", expected).decode())
+        print(f"GPUI sources match through patch {number:04}.")
+    else:
+        if not diff:
+            raise SystemExit("No GPUI changes to save.")
+        if target:
+            update(target, before, after, patches[patches.index(target) + 1:], diff)
+            return
+        patch = SERIES / f"{number + 1:04}-{args.name}.patch"
+        with patch.open("xb") as output:
+            output.write(args.message.encode() + b"\n\n" + diff)
+        print(patch.relative_to(ROOT))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="compare checked-in crates with the replayed series")
+    commands.add_parser("sync", help="rebuild clean checked-in crates from the series")
+    save = commands.add_parser("save", help="append the current changes as a numbered patch")
+    save.add_argument("name")
+    save.add_argument("-m", "--message", required=True)
+    update = commands.add_parser("update", help="fold source edits into an existing patch")
+    update.add_argument("number", help="four-digit patch number, e.g. 0009")
+    args = parser.parse_args()
+    if args.command == "save" and not re.fullmatch(r"[a-z0-9-]+", args.name):
+        parser.error("Use lowercase letters, digits and hyphens for the patch name.")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=CACHE))
+    retain = False
+    try:
+        run(args, work)
+    except ReplayConflict as error:
+        retain = True
+        raise SystemExit(f"{error}\nReplay directory retained at {work}") from error
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(str(error)) from error
+    finally:
+        if not retain:
+            shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    main()
