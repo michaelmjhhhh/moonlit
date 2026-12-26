@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Add a screenshot of Moonlit’s Split view to the README.
+
 ### Changed
 
 - Show each key in Settings shortcuts separately and label the Escape key as Esc.
