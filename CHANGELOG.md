@@ -21,6 +21,8 @@ How to use it:
 
 Groups, in this order:
 
+- **Highlights** (optional) for up to three short, plain-language bullets shown
+  in Settings → Updates. Without this group, Moonlit selects from the other groups.
 - **Added** for new features.
 - **Changed** for changes to existing behavior.
 - **Deprecated** for features that will be removed.
@@ -31,8 +33,15 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Highlights
+
+- Read what’s new in the last three releases without leaving Settings.
+- See each key in a shortcut separately, including a clearer Esc label.
+- Return to the last note you opened when switching folders.
+
 ### Added
 
+- Fetch recent release notes from GitHub in Settings → Updates and reuse them for 10 minutes.
 - Add a screenshot of Moonlit’s Split view to the README.
 
 ### Changed
