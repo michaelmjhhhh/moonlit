@@ -10,8 +10,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use gpui_kit::{
     AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, relative,
+    IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, fill,
+    point, prelude::FluentBuilder as _, px, relative,
 };
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
@@ -717,7 +718,8 @@ impl Workspace {
                     .position(|entry| entry.contains(&self.active_tab))
             })
             .flatten();
-        let tab_divider = crate::chrome::divider_color(cx);
+        let tab_divider = theme.input;
+        let curve = rem * 0.375;
         let home = home_dir();
         let can_reopen = !self.closed_tabs.is_empty();
         let workspace = cx.weak_entity();
@@ -887,19 +889,25 @@ impl Workspace {
                 .h(rem * crate::chrome::TAB_HEIGHT_REMS)
                 .min_w(rem * if is_split { 12. } else { 6. })
                 .max_w(rem * if is_split { 24. } else { 14. })
-                .pl_2p5()
-                .pr_1()
-                .rounded(theme.radius)
+                .pl_3()
+                .pr_1p5()
+                .when(count > 1, |tab| {
+                    tab.w(rem * if is_split { 18. } else { 11.5 })
+                        .min_w(rem * if is_split { 12. } else { 6.75 })
+                        .pl_4()
+                        .pr_3()
+                        .pb_0p5()
+                })
                 .text_size(crate::chrome::label_size())
                 .line_height(relative(1.4))
-                .text_color(theme.muted_foreground)
+                .text_color(theme.tab_foreground)
                 .when(show_leading_divider, |this| {
                     this.child(
                         div()
                             .absolute()
-                            .left(-gpui_kit::px(1.5))
-                            .top_1p5()
-                            .bottom_1p5()
+                            .left(-px(1.5))
+                            .top_2()
+                            .bottom_2p5()
                             .w_px()
                             .bg(tab_divider)
                             .group_hover(group.clone(), |style| style.opacity(0.)),
@@ -907,13 +915,22 @@ impl Workspace {
                 })
                 .map(|this| {
                     if quiet_single {
-                        this.text_color(theme.tab_active_foreground)
+                        this.rounded(theme.radius)
+                            .text_color(theme.tab_active_foreground)
                             .hover(|style| style.bg(theme.list_hover))
                     } else if is_active {
-                        this.bg(theme.tab_active)
-                            .text_color(theme.tab_active_foreground)
+                        this.text_color(theme.tab_active_foreground)
+                            .child(active_tab_outline(curve))
                     } else {
-                        this.hover(|style| style.bg(theme.list_hover).text_color(theme.foreground))
+                        this.hover(|style| style.text_color(theme.foreground))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .bottom_1()
+                                    .rounded(theme.radius)
+                                    .group_hover(group.clone(), |style| style.bg(theme.list_hover)),
+                            )
                     }
                 })
                 .when(!locations.is_empty(), |this| {
@@ -1033,8 +1050,8 @@ impl Workspace {
             .flex_grow(1.)
             .w_0()
             .overflow_hidden()
-            .py_1()
-            .pl_2()
+            .h(rem * super::TITLE_BAR_REMS)
+            .pl_1()
             .pr_1()
             .items_center()
             .gap_1()
@@ -1044,6 +1061,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_0p5()
+                    .when(count > 1, |tabs| tabs.self_end())
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
@@ -1059,6 +1077,7 @@ impl Workspace {
                         false,
                         cx,
                     )
+                    .when(count > 1, |button| button.mt_1())
                     .disabled(self.is_busy())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1068,6 +1087,39 @@ impl Workspace {
                 )
             })
     }
+}
+
+fn active_tab_outline(curve: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let half = px(0.5);
+            let top = bounds.top() + half;
+            let bottom = bounds.bottom() - half;
+            let left = bounds.left() + curve;
+            let right = bounds.right() - curve;
+            let radius = window.rem_size() * 0.625;
+
+            let mut line = PathBuilder::stroke(px(1.));
+            line.move_to(point(bounds.left(), bottom));
+            line.curve_to(point(left, bottom - curve), point(left, bottom));
+            line.line_to(point(left, top + radius));
+            line.curve_to(point(left + radius, top), point(left, top));
+            line.line_to(point(right - radius, top));
+            line.curve_to(point(right, top + radius), point(right, top));
+            line.line_to(point(right, bottom - curve));
+            line.curve_to(point(bounds.right(), bottom), point(right, bottom));
+            if let Ok(path) = line.build() {
+                let mut base = bounds;
+                base.origin.y = bounds.bottom() - px(1.);
+                base.size.height = px(1.);
+                window.paint_quad(fill(base, cx.theme().tab_active));
+                window.paint_path(path, crate::chrome::tab_outline(cx));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 #[cfg(test)]

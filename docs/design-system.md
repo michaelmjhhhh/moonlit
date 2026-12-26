@@ -22,7 +22,7 @@ This document is the normative reference for Moonlit's visual language, design t
 1. **Neutral surfaces, purple accent.** Both light and dark themes use low-saturation neutral grays for chrome and canvas. Moonlit purple (`#7638a4` light / `#ce9bf8` dark) is reserved for primary actions, caret, links, selection tints, task checkboxes, drag/drop feedback, and unsaved tab indicators.
 2. **Sunken translucent sidebar beside a full-bleed plane.** On macOS, windows enable `WindowBackgroundAppearance::Blurred` at creation (`lib.rs`); outside full screen, `chrome::sunken_sidebar_bg` paints `sidebar` at `0.78` (light) / `0.80` (dark) opacity and falls back to opaque `sidebar` in full screen. The main canvas (document, Home, or Settings) is an opaque `background` surface flush with the top, right, and bottom window edges — no outer gutter, border, or inset card — separated from the sidebar only by `chrome::plane_shadow`.
 3. **Hairline ring shadows instead of double borders.** Floating panels and resting cards use a crisp `0.5px` ring shadow layered over a soft drop shadow (`chrome::floating_surface_shadow`, `chrome::card_edge_shadow`) rather than combining a `1px` border with a blur shadow.
-4. **Quiet chrome until needed.** A single open tab has no filled pill background until hovered or joined by a second tab. The document workspace status bar is transparent with no top divider (Diff and Commit footers keep `StatusBar`'s `1px` `border` top rule). Global focus rings are disabled (`theme.focus_ring = false`); interactive controls rely on explicit hover, active, selected, and keyboard-focus treatments.
+4. **Quiet chrome until needed.** A single document tab stays transparent until hovered. With multiple tabs, the active tab joins the document surface and covers the title bar’s bottom rule. The document workspace status bar is transparent with no top divider (Diff and Commit footers keep `StatusBar`'s `1px` `border` top rule). Global focus rings are disabled (`theme.focus_ring = false`); interactive controls rely on explicit hover, active, selected, and keyboard-focus treatments.
 
 ## 2. Color Tokens
 
@@ -99,7 +99,8 @@ Quote callouts (`CalloutTone::Quote`) use `muted_foreground`. Vim status badges 
 | `list.hover.background` | `#0000000a` | `#ffffff0b` | Hovered list, tree, and tab rows |
 | `list.active.background` | `#00000012` | `#ffffff14` | Selected list, tree, and Slash menu rows |
 | `tab.foreground` / `tab.active.foreground` | `#6e6f75` / `#161618` | `#a0a0a6` / `#ededef` | Inactive and active tab labels |
-| `tab.active.background` | `#0000000d` | `#ffffff14` | Active multi-tab pill |
+| `tab_bar.background` | `#ffffff` | `#1c1c1e` | Multi-tab strip matches the document surface. The 1px bottom rule uses `chrome::tab_outline` (`input.border` at 65% opacity). |
+| `tab.active.background` | `#ffffff` | `#1c1c1e` | Masks the bottom rule under the active tab. A continuous 1px stroke in `chrome::tab_outline` joins the rule with 6px outward curves and 10px upper corners at the default scale. |
 | `tab_bar.segmented.background` | `#f2f2f3` | `#252528` | Layout mode segmented track |
 | `status_bar.background` / `.border` | `#ffffff` / `#0000000c` | `#1c1c1e` / `#ffffff10` | Footer defaults (workspace sheet uses transparent + borderless) |
 
@@ -124,7 +125,7 @@ Quote callouts (`CalloutTone::Quote`) use `muted_foreground`. Vim status badges 
 
 Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex values:
 
-- `chrome::divider_color`: `muted_foreground` at `0.22` opacity (tab dividers, sidebar switch dividers).
+- `chrome::divider_color`: `muted_foreground` at `0.22` opacity for sidebar switch dividers. Adjacent inactive tabs use a short vertical `input.border` separator.
 - `chrome::sidebar_icon_color`: `foreground` when selected, `sidebar_foreground` at `0.68` opacity otherwise.
 - On translucent sidebars, folder search and the Git commit box use `sidebar_accent` with a transparent resting border and a `ring` focus border. Inline rename keeps its input surface and adds a focused `ring` shadow at 16% opacity with 3px blur and 2px spread.
 - New File, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
@@ -149,7 +150,7 @@ Base radii are set in `moonlit.json` and exposed as `theme.radius` and `theme.ra
 | `px(4.)` | `4px` | Inline code chips, Vim mode badge |
 | `px(5.)` | `5px` | Preview task checkboxes |
 | `theme.radius - 0.125rem` | `5px` (at 16px rem) | Buttons inside the segmented layout control |
-| `theme.radius` | `7px` | Buttons, inputs, tabs, Slash menu rows, drag/drop chips, Mermaid hover pills |
+| `theme.radius` | `7px` | Buttons, inputs, tab hover fills, Slash menu rows, drag/drop chips, Mermaid hover pills |
 | `chrome::SIDEBAR_ROW_RADIUS_REMS` | `0.5rem` (`8px`) | Sidebar navigation and Home/Settings sidebar rows |
 | `theme.radius_lg` | `12px` | Floating panels (Find bar, Slash menu), Settings cards, code blocks, callouts, tables, Mermaid cards |
 | `rounded_full()` | Pill | Unsaved dirty dot, blockquote vertical bar, Git ref pills |
@@ -182,7 +183,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | `SIDEBAR_INSET_REMS` | `12/16 rem` (`12px`) | `chrome.rs` | Sidebar horizontal inset |
 | `SIDEBAR_ROW_HEIGHT_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Sidebar row height (Files, Home, Settings) |
 | `PANE_HEADER_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Split-document pane header, Diff header, and Commit diff header (sidebar headers use `h_8` = `2rem`) |
-| `TAB_HEIGHT_REMS` | `27/16 rem` (`27px`) | `chrome.rs` | Document tab height (width `6..14rem`; split tab `12..24rem`) |
+| `TAB_HEIGHT_REMS` | `35/16 rem` (`35px`) | `chrome.rs` | Multi-tab rows align to the bottom of the 40px title bar. Document tabs prefer `11.5rem` (minimum `6.75rem`), split tabs `18rem` (minimum `12rem`). Single tabs size to content up to `14rem` or `24rem` for a split. |
 | `SPLIT_PANE_MIN_REMS` | `20rem` | `workspace.rs` | Minimum width per paired document pane (`SplitLeft`/`SplitRight`); each inner Editor/Preview column inside a paired split pane gets `SPLIT_PANE_MIN_REMS / 2` (`10rem`) |
 | `SINGLE_PANE_MIN_COLUMN_REMS` | `16rem` | `workspace.rs` | Minimum Editor/Preview column width in `LayoutMode::Split` when a single document pane is open |
 | `EDITOR_MEASURE_CHARS` | `80` | `workspace.rs` | Readable line-length target in Editor |

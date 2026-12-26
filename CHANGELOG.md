@@ -46,6 +46,7 @@ Groups, in this order:
 
 ### Changed
 
+- Spot the active tab by its curved outline and scan short titles in evenly sized tabs.
 - Show each key in Settings shortcuts separately and label the Escape key as Esc.
 
 ### Fixed

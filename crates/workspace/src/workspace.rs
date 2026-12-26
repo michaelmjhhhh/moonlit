@@ -3813,6 +3813,19 @@ impl Workspace {
             .size_full()
             .pt(title_bar_h)
             .bg(theme.background)
+            .when(self.tabs.len() > self.splits.len() + 1, |sheet| {
+                sheet.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(title_bar_h)
+                        .bg(theme.tab_bar)
+                        .border_b_1()
+                        .border_color(crate::chrome::tab_outline(cx)),
+                )
+            })
             .when(self.sidebar_shown > 0., |this| {
                 this.shadow(crate::chrome::plane_shadow(sliding_peak, cx))
             })
