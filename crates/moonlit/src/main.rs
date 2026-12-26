@@ -20,7 +20,7 @@ use gpui_kit::{
 use workspace::LatencyBench;
 use workspace::{
     CheckForUpdates, ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf,
-    FixLintIssues, FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open,
+    FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, NewFile, NewFolder, NewTab, NextTab, Open,
     OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder,
     ReopenClosedTab, ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles, ShowHistory,
     ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder,
@@ -417,6 +417,10 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("Italic", ToggleItalic),
             MenuItem::separator(),
             MenuItem::action("Fix Lint Issues", FixLintIssues),
+        ]),
+        Menu::new("Go").items([
+            MenuItem::action("Back", GoBack),
+            MenuItem::action("Forward", GoForward),
         ]),
         Menu::new("View").items([
             MenuItem::action("Editor", ShowEditor),

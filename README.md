@@ -92,6 +92,7 @@ gh attestation verify Moonlit-*-macos-$(uname -m).dmg --repo michaelmjhhhh/moonl
 | Open folder | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>O</kbd> | Bigger / smaller / default text | <kbd>⌘</kbd> <kbd>=</kbd> / <kbd>⌘</kbd> <kbd>-</kbd> / <kbd>⌘</kbd> <kbd>0</kbd> |
 | Save | <kbd>⌘</kbd> <kbd>S</kbd> | **Editing** | |
 | Save As | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>S</kbd> | Bold / Italic | <kbd>⌘</kbd> <kbd>B</kbd> / <kbd>⌘</kbd> <kbd>I</kbd> |
+| Back / forward in note history | <kbd>⌘</kbd> <kbd>[</kbd> / <kbd>⌘</kbd> <kbd>]</kbd> | | |
 | Next / previous tab | <kbd>⌃</kbd> <kbd>Tab</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>Tab</kbd> | Find | <kbd>⌘</kbd> <kbd>F</kbd> |
 | Close tab | <kbd>⌘</kbd> <kbd>W</kbd> | Find and replace | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
 | Close window | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>W</kbd> | Indent / outdent list item | <kbd>Tab</kbd> / <kbd>⇧</kbd> <kbd>Tab</kbd> |

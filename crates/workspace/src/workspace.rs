@@ -66,6 +66,7 @@ pub(crate) mod folder_switcher;
 mod history;
 pub(crate) mod home;
 mod lint;
+mod navigation;
 mod outline;
 pub(crate) mod palette;
 mod panes;
@@ -96,6 +97,8 @@ gpui_kit::actions!(
         NewTab,
         ReopenClosedTab,
         CloseTab,
+        GoBack,
+        GoForward,
         NextTab,
         PreviousTab,
         SplitRight,
@@ -270,6 +273,7 @@ pub struct Workspace {
     next_tab_id: u64,
     tab_scroll: ScrollHandle,
     closed_tabs: tabs::ClosedTabs,
+    navigation: navigation::Navigation,
     folder: Option<PathBuf>,
     tree: Entity<TreeState>,
     folder_task: Option<Task<()>>,
@@ -506,6 +510,7 @@ impl Workspace {
             next_tab_id: 0,
             tab_scroll: ScrollHandle::new(),
             closed_tabs: tabs::ClosedTabs::default(),
+            navigation: navigation::Navigation::default(),
             folder: None,
             tree,
             folder_task: None,
@@ -828,7 +833,13 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.pending_heading = None;
-                        if error.kind() == std::io::ErrorKind::NotFound {
+                        let missing = error.kind() == std::io::ErrorKind::NotFound;
+                        if let Some(direction) = this.navigation.failed(missing) {
+                            this.navigate(direction, window, cx);
+                            cx.notify();
+                            return;
+                        }
+                        if missing {
                             this.recent_files.retain(|p| p != &path);
                             crate::session_file::forget_file(&path, cx);
                             this.refresh_folder(&RefreshFolder, window, cx);
@@ -919,6 +930,7 @@ impl Workspace {
         tab.text_version += 1;
         self.watch_open_files(window, cx);
         self.lint_visible_tabs(cx);
+        self.record_visit();
         self.remember_session(cx);
         self.sync_tree_selection(cx);
         self.update_window_title(window);
@@ -1417,6 +1429,7 @@ impl Workspace {
                             this.remove_tab(ix, window, cx);
                         }
                         this.watch_open_files(window, cx);
+                        this.record_visit();
                         this.remember_session(cx);
                         this.update_window_title(window);
                         if same_existing_path {
@@ -2229,6 +2242,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let moved = |path: &Path| renamed_path(path, from, &to);
+        self.navigation.rename(from, &to);
         for recent in &mut self.recent_files {
             if let Some(new) = moved(recent) {
                 *recent = new;
@@ -4028,6 +4042,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                this.navigate(navigation::Direction::Back, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| {
+                this.navigate(navigation::Direction::Forward, window, cx)
+            }))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::split_right))

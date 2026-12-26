@@ -56,7 +56,7 @@ pub use updater::{
 pub use workspace::MemoryBench;
 pub use workspace::{
     ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExportDocx,
-    ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, LayoutMode, NewFile,
+    ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, LayoutMode, NewFile,
     NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
     QuickOpen, Quit, RefreshFolder, ReopenClosedTab, ResetZoom, Save, SaveAs, ShowEditor,
     ShowPreview, ShowSplit, SplitLeft,
@@ -290,6 +290,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-t", ReopenClosedTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-w", CloseWindow, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-[", GoBack, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-]", GoForward, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-[", GoBack, Some(INPUT_KEY_CONTEXT)),
+        KeyBinding::new("secondary-]", GoForward, Some(INPUT_KEY_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-}", NextTab, Some(KEY_CONTEXT)),

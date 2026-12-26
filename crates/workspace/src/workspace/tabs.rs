@@ -389,6 +389,7 @@ impl Workspace {
         {
             self.tab_scroll.scroll_to_item(entry);
         }
+        self.record_visit();
         self.remember_session(cx);
         self.sync_tree_selection(cx);
         self.update_window_title(window);

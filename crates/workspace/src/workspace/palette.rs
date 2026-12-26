@@ -85,6 +85,12 @@ fn commands(is_dark: bool) -> Vec<Entry> {
         command("Reopen Closed Tab", "恢复关闭的标签 重新打开", || {
             Box::new(ReopenClosedTab)
         }),
+        command("Go Back", "navigation history 后退 返回", || {
+            Box::new(super::GoBack)
+        }),
+        command("Go Forward", "navigation history 前进", || {
+            Box::new(super::GoForward)
+        }),
         command("New File", "新建文件", || Box::new(NewFile)),
         command("Home", "folders library 首页 主页 文件夹", || {
             Box::new(ToggleHome)
