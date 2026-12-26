@@ -10,7 +10,7 @@ use markdown_preview::{
 use crate::workspace::folder_switcher::{OpenInNewWindow, RemoveFromList, TogglePinned};
 use crate::workspace::{
     CloseSettings, CloseTab, CloseWindow, CopyEntry, CopyEntryPath, FixLintIssues,
-    FocusLeftPane, FocusRightPane, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
+    FocusLeftPane, FocusRightPane, GoBack, GoForward, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
     OpenSettings, PasteEntry, PreviousTab, Push, QuickOpen, Quit, RenameEntry, ReopenClosedTab,
     ResetZoom, RevealEntry, Save,
     SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges, ShowEditor, ShowFiles, ShowOutline,
@@ -126,6 +126,8 @@ fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
             description: None,
             rows: vec![
                 row("Reopen closed tab", &[&ReopenClosedTab]),
+                row("Go back", &[&GoBack]),
+                row("Go forward", &[&GoForward]),
                 row("Show next tab", &[&NextTab]),
                 row("Show previous tab", &[&PreviousTab]),
                 row("New pane on right", &[&SplitRight]),
