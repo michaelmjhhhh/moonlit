@@ -90,10 +90,26 @@ mod memory_bench;
 #[cfg(feature = "memory-bench")]
 pub use memory_bench::MemoryBench;
 
+struct Guide {
+    name: &'static str,
+    text: &'static str,
+}
+
+const MARKDOWN_BASICS: Guide = Guide {
+    name: "Markdown Basics.md",
+    text: include_str!("../../../assets/guides/Markdown Basics.md"),
+};
+const USING_MOONLIT: Guide = Guide {
+    name: "Using Moonlit.md",
+    text: include_str!("../../../assets/guides/Using Moonlit.md"),
+};
+
 gpui_kit::actions!(
     workspace,
     [
         NewFile,
+        MarkdownBasics,
+        UsingMoonlit,
         NewTab,
         ReopenClosedTab,
         CloseTab,
@@ -699,6 +715,12 @@ impl Workspace {
     pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Session { folder, file } = crate::session_file::saved(cx);
         if folder.is_none() && file.is_none() {
+            if crate::session_file::first_launch(cx) {
+                self.show_guide(MARKDOWN_BASICS, window, cx);
+                self.show_guide(USING_MOONLIT, window, cx);
+                self.activate_tab(0, window, cx);
+                return;
+            }
             self.home_open = true;
             self.home.update(cx, |home, cx| home.set_active(true, cx));
             return;
@@ -1143,6 +1165,33 @@ impl Workspace {
         }));
     }
 
+    fn open_guide(&mut self, guide: Guide, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() || window.has_active_dialog(cx) {
+            return;
+        }
+        self.set_settings_open(false, window, cx);
+        self.show_guide(guide, window, cx);
+    }
+
+    fn show_guide(&mut self, guide: Guide, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_layout(LayoutMode::Split, window, cx);
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.document.draft_name() == Some(guide.name))
+        {
+            self.activate_tab(ix, window, cx);
+            self.focus_content(window, cx);
+            return;
+        }
+        if !self.has_blank_only_tab(cx) {
+            let ix = self.push_tab(window, cx);
+            self.tabs[ix].document = DocumentFile::named_draft(guide.name);
+            self.activate_tab(ix, window, cx);
+        }
+        self.show_document(DocumentFile::named_draft(guide.name), guide.text, window, cx);
+    }
+
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_some() {
             self.close_home_quietly(cx);
@@ -1215,7 +1264,12 @@ impl Workspace {
         let directory = self.default_directory();
         let suggested_name = match self.tab().document.path() {
             Some(_) => self.tab().document.display_name(),
-            None => "Untitled.md".to_string(),
+            None => self
+                .tab()
+                .document
+                .draft_name()
+                .unwrap_or("Untitled.md")
+                .to_string(),
         };
         let tab_id = self.tab().id;
         let path = cx.prompt_for_new_path(&directory, Some(&suggested_name));
@@ -1485,6 +1539,11 @@ impl Workspace {
 
     fn remember_session(&mut self, cx: &mut Context<Self>) {
         if self.load_task.is_some() || self.folder_task.is_some() {
+            return;
+        }
+        if self.tab().document.draft_name().is_some()
+            && (self.folder.is_none() || self.folder == crate::session_file::saved(cx).folder)
+        {
             return;
         }
         let session = Session {
@@ -4037,6 +4096,12 @@ impl Render for Workspace {
                 } else {
                     this.continue_list(window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &MarkdownBasics, window, cx| {
+                this.open_guide(MARKDOWN_BASICS, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &UsingMoonlit, window, cx| {
+                this.open_guide(USING_MOONLIT, window, cx);
             }))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::new_tab))

@@ -1,0 +1,33 @@
+# Using Moonlit
+
+## Insert with a slash
+
+Click the blank line below this paragraph in the editor. Type `/` to see the menu, then type `todo` and press **Return**. Moonlit inserts a checklist.
+
+
+Try these on an empty line, then press **Return**.
+
+- `/bullet` or `/numbered` starts a list.
+- `/table 3x2` creates three columns and two rows below the headings.
+- `/link` or `/image` inserts a template.
+- `/code` adds a code block.
+
+In a list, press **Return** for another item or **Return** twice to finish. **Tab** indents an item. **Shift+Tab** moves it back.
+
+## Write and preview
+
+Use the buttons at the top right or hold Command (⌘) and press a number.
+
+- **⌘1** shows just the editor.
+- **⌘2** shows the editor and live preview together.
+- **⌘3** shows the finished page.
+
+Select a word and press **⌘B** for bold or **⌘I** for italics. Undo with **⌘Z**.
+
+## Save and find notes
+
+Press **⌘T** for a blank tab and **⌘S** to save. Once saved, paste a screenshot into the editor to add it to the note.
+
+Choose **File → Open Folder…**, then press **⌘K** to find a note by name. Type `#` to find a heading or `>` to search commands.
+
+For a copy to share, choose **File → Export → PDF…**.

@@ -41,6 +41,7 @@ Groups, in this order:
 
 ### Added
 
+- Open Markdown Basics and Using Moonlit in two tabs in the same window on first launch. Reopen either guide from Help.
 - Go back with ⌘[ and forward with ⌘] through the notes you visited in this window. Use Tab and Shift+Tab to indent and outdent lists.
 - Fetch recent release notes from GitHub in Settings → Updates and reuse them for 10 minutes.
 - Add a screenshot of Moonlit’s Split view to the README.
