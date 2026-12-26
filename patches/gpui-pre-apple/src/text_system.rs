@@ -92,6 +92,31 @@ struct Comparison {
     upright: Option<FontId>,
 }
 
+fn blank_glyph(font: &FontKitFont, ch: char) -> bool {
+    font.glyph_for_char(ch)
+        .and_then(|id| font.typographic_bounds(id).ok())
+        .is_some_and(|bounds| bounds.width() == 0.0 && bounds.height() == 0.0)
+}
+
+// A medium face used as regular can already fall back to a bold face.
+// Compare the actual fallback instead of inferring it from its weight.
+fn shares_fallback(regular: &FontKitFont, resolved: &FontKitFont, ch: char) -> bool {
+    let mut string = CFMutableAttributedString::new();
+    string.replace_str(&CFString::new(&ch.to_string()), CFRange::init(0, 0));
+    let range = CFRange::init(0, string.char_len());
+    unsafe { string.set_attribute(range, kCTFontAttributeName, &regular.native_font()) };
+    let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
+    let runs = line.glyph_runs();
+    let Some(run) = runs.get(0) else { return false };
+    let Some(attrs) = run.attributes() else {
+        return false;
+    };
+    attrs
+        .find(unsafe { kCTFontAttributeName })
+        .and_then(|v| v.downcast::<CTFont>())
+        .is_some_and(|f| Some(f.postscript_name()) == resolved.postscript_name())
+}
+
 fn same_outline(font: &FontKitFont, glyph: u32, other: &FontKitFont, ch: char) -> bool {
     let Some(regular) = other.glyph_for_char(ch) else {
         return false;
@@ -118,6 +143,7 @@ struct Face {
     metrics: Metrics,
     properties: Option<Properties>,
     emoji: bool,
+    check_blank_han: bool,
     base: FontId,
     emphasis: Emphasis,
     compare: Option<Comparison>,
@@ -126,6 +152,37 @@ struct Face {
 }
 
 impl Face {
+    fn replace_blank_han(
+        &self,
+        string: &mut CFMutableAttributedString,
+        range: CFRange,
+        text: &str,
+        font_size: Pixels,
+    ) {
+        // CoreText can discard a BOM. Never write outside this run.
+        if range.length as usize != text.encode_utf16().count() {
+            return;
+        }
+        let mut fallback = None;
+        let mut offset = range.location;
+        for ch in text.chars() {
+            if matches!(ch as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff) && blank_glyph(&self.font, ch)
+            {
+                let system = fallback.get_or_insert_with(|| {
+                    core_text::font::new_ui_font_for_language(
+                        core_text::font::kCTFontSystemFontType,
+                        font_size.into(),
+                        None,
+                    )
+                });
+                unsafe {
+                    string.set_attribute(CFRange::init(offset, 1), kCTFontAttributeName, system)
+                };
+            }
+            offset += ch.len_utf16() as isize;
+        }
+    }
+
     fn apply(&mut self, emphasis: Emphasis) {
         self.emphasis = emphasis;
         let Some(properties) = self.properties else {
@@ -186,7 +243,7 @@ struct AppleTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     variants: HashMap<(FontId, Emphasis), FontId>,
-    glyph_variants: HashMap<(FontId, CGGlyph, char), FontId>,
+    glyph_variants: HashMap<(FontId, FontId, CGGlyph, char), FontId>,
     sized_fonts: HashMap<(FontId, u32), CTFont>,
 }
 
@@ -544,6 +601,9 @@ impl AppleTextSystemState {
         let emoji = matches!(name.as_str(), "AppleColorEmoji" | ".AppleColorEmojiUI");
         self.font_ids_by_postscript_name.insert(name, base);
         self.fonts.push(Face {
+            // Some fonts map Han characters to empty, nonzero-advance glyphs.
+            // Probe once so normal fonts never need a per-character bounds check.
+            check_blank_han: blank_glyph(&font, '一'),
             metrics: font.metrics(),
             font,
             properties,
@@ -570,9 +630,36 @@ impl AppleTextSystemState {
         })
     }
 
+    fn resolve_emphasis(
+        &mut self,
+        resolved: FontId,
+        requested: FontId,
+    ) -> (FontId, Option<Comparison>) {
+        let face = &self.fonts[requested.0];
+        if face.base == resolved {
+            return (requested, face.compare);
+        }
+        // A medium face used as regular can trigger the same fallback as
+        // bold. Avoid shaping a second time for ordinary regular faces.
+        let regular = face.compare.and_then(|pair| pair.unbold).filter(|id| {
+            self.fonts[id.0]
+                .properties
+                .is_some_and(|p| p.weight.0 > FontWeight::NORMAL.0)
+        });
+        let variant = self.variant(resolved, face.emphasis);
+        let compare = regular
+            .filter(|_| self.fonts[variant.0].stroke == 0.)
+            .map(|id| Comparison {
+                unbold: Some(id),
+                upright: None,
+            });
+        (variant, compare)
+    }
+
     fn glyph_variant(
         &mut self,
         id: FontId,
+        source: FontId,
         glyph: CGGlyph,
         compare: Comparison,
         text: &str,
@@ -581,7 +668,7 @@ impl AppleTextSystemState {
             return id;
         };
         // Ligatures and alternate forms can share a glyph across characters.
-        let key = (id, glyph, ch);
+        let key = (id, source, glyph, ch);
         if let Some(&cached) = self.glyph_variants.get(&key) {
             return cached;
         }
@@ -589,7 +676,12 @@ impl AppleTextSystemState {
         let mut emphasis = face.emphasis;
         if !ch.is_whitespace() && face.font.glyph_for_char(ch) == Some(glyph.into()) {
             let identical = |other: FontId| {
-                same_outline(&face.font, glyph.into(), &self.fonts[other.0].font, ch)
+                let peer = &self.fonts[other.0].font;
+                if source != id {
+                    shares_fallback(peer, &face.font, ch)
+                } else {
+                    same_outline(&face.font, glyph.into(), peer, ch)
+                }
             };
             emphasis.same_weight_face |= compare.unbold.is_some_and(identical);
             emphasis.same_style_face |= compare.upright.is_some_and(identical);
@@ -808,6 +900,10 @@ impl AppleTextSystemState {
                 unsafe {
                     string.set_attribute(cf_range, kCTFontAttributeName, &sized);
                 }
+                let face = &self.fonts[run.font_id.0];
+                if face.check_blank_han {
+                    face.replace_blank_han(&mut string, cf_range, text_run, font_size);
+                }
                 break_ligature = !break_ligature;
             }
         }
@@ -826,22 +922,19 @@ impl AppleTextSystemState {
             };
             let mut font_id = self.id_for_native_font(font);
             let is_emoji = self.fonts[font_id.0].emoji;
+            let mut source = font_id;
+            let mut compare = None;
             if !styled.is_empty() && !is_emoji {
                 let first = run.string_indices().first().copied().unwrap_or(-1);
                 let ix = styled.partition_point(|&(_, end, _)| end <= first);
                 if let Some(&(start, _, requested)) = styled.get(ix)
                     && start <= first
                 {
-                    let face = &self.fonts[requested.0];
-                    font_id = if face.base == font_id {
-                        requested
-                    } else {
-                        self.variant(font_id, face.emphasis)
-                    };
+                    source = requested;
+                    (font_id, compare) = self.resolve_emphasis(font_id, requested);
                 }
             }
 
-            let compare = self.fonts[font_id.0].compare;
             let mut active = font_id;
             let mut glyphs = match runs.last_mut() {
                 Some(previous) if previous.font_id == active => &mut previous.glyphs,
@@ -866,8 +959,13 @@ impl AppleTextSystemState {
                 }
                 ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
                 if let Some(pair) = compare {
-                    let next =
-                        self.glyph_variant(font_id, glyph_id, pair, &text[ix_converter.utf8_ix..]);
+                    let next = self.glyph_variant(
+                        font_id,
+                        source,
+                        glyph_id,
+                        pair,
+                        &text[ix_converter.utf8_ix..],
+                    );
                     if next != active {
                         active = next;
                         if glyphs.is_empty() {

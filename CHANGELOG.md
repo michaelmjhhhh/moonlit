@@ -38,6 +38,7 @@ Groups, in this order:
 ### Fixed
 
 - Show bold, italic and combined emphasis in the macOS preview when the font uses the same face for regular and styled text, including Weibei and Xingkai.
+- Use a system fallback for blank Chinese characters in fonts such as BM Kirang Haerang.
 - Soften search and commit fields, highlight inline rename, and remove idle button outlines in the translucent macOS sidebar.
 
 ## [0.36.2] - 2026-12-25

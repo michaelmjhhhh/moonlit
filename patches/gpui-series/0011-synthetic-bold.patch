@@ -28,7 +28,7 @@ index 0000000..234cc23
 +OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 +SOFTWARE.
 diff --git a/gpui-pre-apple/src/text_system.rs b/gpui-pre-apple/src/text_system.rs
-index 36ebbed..d875b13 100644
+index 36ebbed..b013738 100644
 --- a/gpui-pre-apple/src/text_system.rs
 +++ b/gpui-pre-apple/src/text_system.rs
 @@ -10,15 +10,15 @@ use core_foundation::{
@@ -60,7 +60,7 @@ index 36ebbed..d875b13 100644
      source::SystemSource,
      sources::mem::MemSource,
  };
-@@ -70,19 +71,123 @@ struct FontKey {
+@@ -70,19 +71,180 @@ struct FontKey {
  }
  
  const MAX_SIZED_FONTS: usize = 256;
@@ -83,6 +83,31 @@ index 36ebbed..d875b13 100644
 +struct Comparison {
 +    unbold: Option<FontId>,
 +    upright: Option<FontId>,
++}
++
++fn blank_glyph(font: &FontKitFont, ch: char) -> bool {
++    font.glyph_for_char(ch)
++        .and_then(|id| font.typographic_bounds(id).ok())
++        .is_some_and(|bounds| bounds.width() == 0.0 && bounds.height() == 0.0)
++}
++
++// A medium face used as regular can already fall back to a bold face.
++// Compare the actual fallback instead of inferring it from its weight.
++fn shares_fallback(regular: &FontKitFont, resolved: &FontKitFont, ch: char) -> bool {
++    let mut string = CFMutableAttributedString::new();
++    string.replace_str(&CFString::new(&ch.to_string()), CFRange::init(0, 0));
++    let range = CFRange::init(0, string.char_len());
++    unsafe { string.set_attribute(range, kCTFontAttributeName, &regular.native_font()) };
++    let line = CTLine::new_with_attributed_string(string.as_concrete_TypeRef());
++    let runs = line.glyph_runs();
++    let Some(run) = runs.get(0) else { return false };
++    let Some(attrs) = run.attributes() else {
++        return false;
++    };
++    attrs
++        .find(unsafe { kCTFontAttributeName })
++        .and_then(|v| v.downcast::<CTFont>())
++        .is_some_and(|f| Some(f.postscript_name()) == resolved.postscript_name())
 +}
 +
 +fn same_outline(font: &FontKitFont, glyph: u32, other: &FontKitFont, ch: char) -> bool {
@@ -111,6 +136,7 @@ index 36ebbed..d875b13 100644
 +    metrics: Metrics,
 +    properties: Option<Properties>,
 +    emoji: bool,
++    check_blank_han: bool,
 +    base: FontId,
 +    emphasis: Emphasis,
 +    compare: Option<Comparison>,
@@ -119,6 +145,37 @@ index 36ebbed..d875b13 100644
 +}
 +
 +impl Face {
++    fn replace_blank_han(
++        &self,
++        string: &mut CFMutableAttributedString,
++        range: CFRange,
++        text: &str,
++        font_size: Pixels,
++    ) {
++        // CoreText can discard a BOM. Never write outside this run.
++        if range.length as usize != text.encode_utf16().count() {
++            return;
++        }
++        let mut fallback = None;
++        let mut offset = range.location;
++        for ch in text.chars() {
++            if matches!(ch as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff) && blank_glyph(&self.font, ch)
++            {
++                let system = fallback.get_or_insert_with(|| {
++                    core_text::font::new_ui_font_for_language(
++                        core_text::font::kCTFontSystemFontType,
++                        font_size.into(),
++                        None,
++                    )
++                });
++                unsafe {
++                    string.set_attribute(CFRange::init(offset, 1), kCTFontAttributeName, system)
++                };
++            }
++            offset += ch.len_utf16() as isize;
++        }
++    }
++
 +    fn apply(&mut self, emphasis: Emphasis) {
 +        self.emphasis = emphasis;
 +        let Some(properties) = self.properties else {
@@ -181,14 +238,14 @@ index 36ebbed..d875b13 100644
      font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
 -    postscript_names_by_font_id: HashMap<FontId, String>,
 +    variants: HashMap<(FontId, Emphasis), FontId>,
-+    glyph_variants: HashMap<(FontId, CGGlyph, char), FontId>,
++    glyph_variants: HashMap<(FontId, FontId, CGGlyph, char), FontId>,
      sized_fonts: HashMap<(FontId, u32), CTFont>,
 -    oblique: HashSet<FontId>,
 -    oblique_twins: HashMap<FontId, FontId>,
  }
  
  impl AppleTextSystem {
-@@ -95,10 +200,9 @@ impl AppleTextSystem {
+@@ -95,10 +257,9 @@ impl AppleTextSystem {
              font_selections: HashMap::default(),
              font_ids_by_postscript_name: HashMap::default(),
              font_ids_by_font_key: HashMap::default(),
@@ -201,7 +258,7 @@ index 36ebbed..d875b13 100644
          }))
      }
  }
-@@ -170,24 +274,53 @@ impl PlatformTextSystem for AppleTextSystem {
+@@ -170,24 +331,53 @@ impl PlatformTextSystem for AppleTextSystem {
  
              let candidate_properties = candidates
                  .iter()
@@ -270,7 +327,7 @@ index 36ebbed..d875b13 100644
              }
              lock.font_selections.insert(font.clone(), font_id);
              Ok(font_id)
-@@ -195,12 +328,14 @@ impl PlatformTextSystem for AppleTextSystem {
+@@ -195,12 +385,14 @@ impl PlatformTextSystem for AppleTextSystem {
      }
  
      fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -287,7 +344,7 @@ index 36ebbed..d875b13 100644
          ))
      }
  
-@@ -341,35 +476,14 @@ impl AppleTextSystemState {
+@@ -341,35 +533,14 @@ impl AppleTextSystemState {
                  }
              }
  
@@ -325,7 +382,7 @@ index 36ebbed..d875b13 100644
  
              let Some(postscript_name) = font.postscript_name() else {
                  log::warn!(
-@@ -394,25 +508,19 @@ impl AppleTextSystemState {
+@@ -394,25 +565,19 @@ impl AppleTextSystemState {
                  );
                  continue;
              }
@@ -354,7 +411,7 @@ index 36ebbed..d875b13 100644
      }
  
      fn id_for_native_font(&mut self, requested_font: CTFont) -> FontId {
-@@ -420,45 +528,86 @@ impl AppleTextSystemState {
+@@ -420,45 +585,121 @@ impl AppleTextSystemState {
          if let Some(font_id) = self.font_ids_by_postscript_name.get(&postscript_name) {
              *font_id
          } else {
@@ -380,11 +437,6 @@ index 36ebbed..d875b13 100644
 -        }
 -        if let Some(&twin) = self.oblique_twins.get(&font_id) {
 -            return twin;
--        }
--        let twin = FontId(self.fonts.len());
--        self.fonts.push(self.fonts[font_id.0].clone());
--        if let Some(name) = self.postscript_names_by_font_id.get(&font_id).cloned() {
--            self.postscript_names_by_font_id.insert(twin, name);
 +    fn register_face(
 +        &mut self,
 +        font: FontKitFont,
@@ -395,6 +447,9 @@ index 36ebbed..d875b13 100644
 +        let emoji = matches!(name.as_str(), "AppleColorEmoji" | ".AppleColorEmojiUI");
 +        self.font_ids_by_postscript_name.insert(name, base);
 +        self.fonts.push(Face {
++            // Some fonts map Han characters to empty, nonzero-advance glyphs.
++            // Probe once so normal fonts never need a per-character bounds check.
++            check_blank_han: blank_glyph(&font, '一'),
 +            metrics: font.metrics(),
 +            font,
 +            properties,
@@ -412,9 +467,10 @@ index 36ebbed..d875b13 100644
 +        if emphasis == Emphasis::default() || self.fonts[base.0].emoji {
 +            return base;
          }
--        self.oblique.insert(twin);
--        self.oblique_twins.insert(font_id, twin);
--        twin
+-        let twin = FontId(self.fonts.len());
+-        self.fonts.push(self.fonts[font_id.0].clone());
+-        if let Some(name) = self.postscript_names_by_font_id.get(&font_id).cloned() {
+-            self.postscript_names_by_font_id.insert(twin, name);
 +        *self.variants.entry((base, emphasis)).or_insert_with(|| {
 +            let mut face = self.fonts[base.0].clone();
 +            face.apply(emphasis);
@@ -422,6 +478,35 @@ index 36ebbed..d875b13 100644
 +            self.fonts.push(face);
 +            id
 +        })
++    }
++
++    fn resolve_emphasis(
++        &mut self,
++        resolved: FontId,
++        requested: FontId,
++    ) -> (FontId, Option<Comparison>) {
++        let face = &self.fonts[requested.0];
++        if face.base == resolved {
++            return (requested, face.compare);
+         }
+-        self.oblique.insert(twin);
+-        self.oblique_twins.insert(font_id, twin);
+-        twin
++        // A medium face used as regular can trigger the same fallback as
++        // bold. Avoid shaping a second time for ordinary regular faces.
++        let regular = face.compare.and_then(|pair| pair.unbold).filter(|id| {
++            self.fonts[id.0]
++                .properties
++                .is_some_and(|p| p.weight.0 > FontWeight::NORMAL.0)
++        });
++        let variant = self.variant(resolved, face.emphasis);
++        let compare = regular
++            .filter(|_| self.fonts[variant.0].stroke == 0.)
++            .map(|id| Comparison {
++                unbold: Some(id),
++                upright: None,
++            });
++        (variant, compare)
      }
  
 -    fn is_italic(&self, font_id: FontId) -> bool {
@@ -433,6 +518,7 @@ index 36ebbed..d875b13 100644
 +    fn glyph_variant(
 +        &mut self,
 +        id: FontId,
++        source: FontId,
 +        glyph: CGGlyph,
 +        compare: Comparison,
 +        text: &str,
@@ -441,7 +527,7 @@ index 36ebbed..d875b13 100644
 +            return id;
 +        };
 +        // Ligatures and alternate forms can share a glyph across characters.
-+        let key = (id, glyph, ch);
++        let key = (id, source, glyph, ch);
 +        if let Some(&cached) = self.glyph_variants.get(&key) {
 +            return cached;
 +        }
@@ -449,7 +535,12 @@ index 36ebbed..d875b13 100644
 +        let mut emphasis = face.emphasis;
 +        if !ch.is_whitespace() && face.font.glyph_for_char(ch) == Some(glyph.into()) {
 +            let identical = |other: FontId| {
-+                same_outline(&face.font, glyph.into(), &self.fonts[other.0].font, ch)
++                let peer = &self.fonts[other.0].font;
++                if source != id {
++                    shares_fallback(peer, &face.font, ch)
++                } else {
++                    same_outline(&face.font, glyph.into(), peer, ch)
++                }
 +            };
 +            emphasis.same_weight_face |= compare.unbold.is_some_and(identical);
 +            emphasis.same_style_face |= compare.upright.is_some_and(identical);
@@ -471,7 +562,7 @@ index 36ebbed..d875b13 100644
          let key = (font_id, f32::from(font_size).to_bits());
          if let Some(font) = self.sized_fonts.get(&key) {
              return font.clone();
-@@ -467,22 +616,16 @@ impl AppleTextSystemState {
+@@ -467,22 +708,16 @@ impl AppleTextSystemState {
              self.sized_fonts.clear();
          }
          let font = self.fonts[font_id.0]
@@ -497,7 +588,7 @@ index 36ebbed..d875b13 100644
          let scale = Transform2F::from_scale(params.scale_factor);
          let mut bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
              params.glyph_id.0,
-@@ -491,19 +634,24 @@ impl AppleTextSystemState {
+@@ -491,19 +726,24 @@ impl AppleTextSystemState {
              HintingOptions::None,
              font_kit::canvas::RasterizationOptions::GrayscaleAa,
          )?);
@@ -529,7 +620,7 @@ index 36ebbed..d875b13 100644
          // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
          Ok(bounds.dilate(DevicePixels(1)))
      }
-@@ -581,17 +729,24 @@ impl AppleTextSystemState {
+@@ -581,17 +821,24 @@ impl AppleTextSystemState {
              } else {
                  cx.set_gray_fill_color(0.0, 1.0);
              }
@@ -557,7 +648,7 @@ index 36ebbed..d875b13 100644
                  .native_font()
                  .clone_with_font_size(f32::from(params.font_size) as CGFloat)
                  .draw_glyphs(
-@@ -615,7 +770,7 @@ impl AppleTextSystemState {
+@@ -615,7 +862,7 @@ impl AppleTextSystemState {
      }
  
      fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
@@ -566,7 +657,7 @@ index 36ebbed..d875b13 100644
          // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
          let mut string = CFMutableAttributedString::new();
          let mut max_ascent = 0.0f32;
-@@ -635,12 +790,11 @@ impl AppleTextSystemState {
+@@ -635,12 +882,11 @@ impl AppleTextSystemState {
  
                  let length = utf16_end - utf16_start;
                  let cf_range = CFRange::init(utf16_start, length);
@@ -583,7 +674,18 @@ index 36ebbed..d875b13 100644
                  let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
                  max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
                  max_descent = max_descent.max(-font_metrics.descent * font_scale);
-@@ -671,22 +825,29 @@ impl AppleTextSystemState {
+@@ -654,6 +900,10 @@ impl AppleTextSystemState {
+                 unsafe {
+                     string.set_attribute(cf_range, kCTFontAttributeName, &sized);
+                 }
++                let face = &self.fonts[run.font_id.0];
++                if face.check_blank_han {
++                    face.replace_blank_han(&mut string, cf_range, text_run, font_size);
++                }
+                 break_ligature = !break_ligature;
+             }
+         }
+@@ -671,22 +921,26 @@ impl AppleTextSystemState {
                      .unwrap()
              };
              let mut font_id = self.id_for_native_font(font);
@@ -594,6 +696,8 @@ index 36ebbed..d875b13 100644
 -                    .get(ix)
 -                    .is_some_and(|&(start, end)| (start..end).contains(&first16))
 +            let is_emoji = self.fonts[font_id.0].emoji;
++            let mut source = font_id;
++            let mut compare = None;
 +            if !styled.is_empty() && !is_emoji {
 +                let first = run.string_indices().first().copied().unwrap_or(-1);
 +                let ix = styled.partition_point(|&(_, end, _)| end <= first);
@@ -601,18 +705,13 @@ index 36ebbed..d875b13 100644
 +                    && start <= first
                  {
 -                    font_id = self.oblique_twin(font_id);
-+                    let face = &self.fonts[requested.0];
-+                    font_id = if face.base == font_id {
-+                        requested
-+                    } else {
-+                        self.variant(font_id, face.emphasis)
-+                    };
++                    source = requested;
++                    (font_id, compare) = self.resolve_emphasis(font_id, requested);
                  }
              }
  
 -            let glyphs = match runs.last_mut() {
 -                Some(run) if run.font_id == font_id => &mut run.glyphs,
-+            let compare = self.fonts[font_id.0].compare;
 +            let mut active = font_id;
 +            let mut glyphs = match runs.last_mut() {
 +                Some(previous) if previous.font_id == active => &mut previous.glyphs,
@@ -623,13 +722,18 @@ index 36ebbed..d875b13 100644
                          glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
                      });
                      &mut runs.last_mut().unwrap().glyphs
-@@ -704,11 +865,27 @@ impl AppleTextSystemState {
+@@ -704,11 +958,32 @@ impl AppleTextSystemState {
                      ix_converter = StringIndexConverter::new(text);
                  }
                  ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
 +                if let Some(pair) = compare {
-+                    let next =
-+                        self.glyph_variant(font_id, glyph_id, pair, &text[ix_converter.utf8_ix..]);
++                    let next = self.glyph_variant(
++                        font_id,
++                        source,
++                        glyph_id,
++                        pair,
++                        &text[ix_converter.utf8_ix..],
++                    );
 +                    if next != active {
 +                        active = next;
 +                        if glyphs.is_empty() {
@@ -652,7 +756,7 @@ index 36ebbed..d875b13 100644
                  });
              }
          }
-@@ -1096,7 +1273,7 @@ mod tests {
+@@ -1096,7 +1371,7 @@ mod tests {
          pingfang_italic_font.style = FontStyle::Italic;
          let pingfang_italic = fonts.font_id(&pingfang_italic_font).unwrap();
          assert_ne!(pingfang_upright, pingfang_italic);
@@ -661,7 +765,7 @@ index 36ebbed..d875b13 100644
  
          let mut charter_italic_font = font("Charter");
          charter_italic_font.style = FontStyle::Italic;
-@@ -1115,7 +1292,7 @@ mod tests {
+@@ -1115,7 +1390,7 @@ mod tests {
              .iter()
              .find(|run| run.glyphs.iter().any(|g| g.index == 0))
              .expect("CJK glyph run");
@@ -670,7 +774,7 @@ index 36ebbed..d875b13 100644
  
          let emoji_offset = '永'.len_utf8();
          let emoji_run = layout
-@@ -1123,7 +1300,7 @@ mod tests {
+@@ -1123,7 +1398,7 @@ mod tests {
              .iter()
              .find(|run| run.glyphs.iter().any(|g| g.index == emoji_offset))
              .expect("emoji glyph run");
