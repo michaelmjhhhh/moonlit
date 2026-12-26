@@ -97,7 +97,13 @@ pub fn create_new(path: &Path) -> io::Result<Option<DiskStamp>> {
         .write(true)
         .create_new(true)
         .open(path)?;
-    Ok(DiskStamp::new(&file.metadata()?, b""))
+    let initial = if board::is_board(path) {
+        board::EMPTY
+    } else {
+        ""
+    };
+    (&file).write_all(initial.as_bytes())?;
+    Ok(DiskStamp::new(&file.metadata()?, initial.as_bytes()))
 }
 
 pub fn write_unless_changed(

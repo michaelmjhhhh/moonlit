@@ -304,7 +304,7 @@ impl Workspace {
         let active = self.tab().id;
         let other = self.other_pane_tab().map(|tab| tab.id);
         for tab in &self.tabs {
-            let on = shown && (tab.id == active || Some(tab.id) == other);
+            let on = shown && tab.board.is_none() && (tab.id == active || Some(tab.id) == other);
             tab.preview.update(cx, |preview, cx| {
                 if on {
                     preview.set_compact(split, cx);

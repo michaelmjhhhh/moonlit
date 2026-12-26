@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+board = { path = "../board" }
 anyhow.workspace = true
 foldhash.workspace = true
 gpui-kit.workspace = true

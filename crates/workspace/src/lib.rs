@@ -57,11 +57,12 @@ pub use workspace::MemoryBench;
 pub use workspace::{
     ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExportDocx, ExportHtml,
     ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, LayoutMode,
-    MarkdownBasics, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder,
-    OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder, ReopenClosedTab, ResetZoom, Save,
-    SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
-    ToggleHome, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar,
-    ToggleTheme, ToggleVimMode, UsingMoonlit, Workspace, ZoomIn, ZoomOut,
+    MarkdownBasics, NewBoard, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
+    OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder, ReopenClosedTab,
+    ResetZoom, Save, SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft, SplitRight,
+    SwitchFolder, ToggleBold, ToggleHome, ToggleItalic, ToggleLineNumbers,
+    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, UsingMoonlit, Workspace,
+    ZoomIn, ZoomOut,
 };
 pub use workspace::{
     Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, ShowSearch, StageAll, UnstageAll,
@@ -75,6 +76,16 @@ const TREE_OUTSIDE_INPUT_KEY_CONTEXT: &str = "(Workspace > Tree) && !Input";
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        MousePointer2,
+        Hand,
+        Diamond,
+        Circle,
+        ArrowUpRight,
+        Pencil,
+        Type,
+        Trash,
+        Undo2,
+        Redo2,
         CircleQuestionMark,
         Columns2,
         FilePlus,
@@ -166,6 +177,16 @@ pub fn init(cx: &mut App) {
     .detach();
     markdown_preview::init(cx);
     cx.bind_keys([
+        KeyBinding::new(
+            "secondary-z",
+            gpui_kit::component::input::Undo,
+            Some("Drawing"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-z",
+            gpui_kit::component::input::Redo,
+            Some("Drawing"),
+        ),
         KeyBinding::new("secondary-n", NewFile, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-n", NewFolder, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-c", workspace::CopyEntry, Some(TREE_KEY_CONTEXT)),

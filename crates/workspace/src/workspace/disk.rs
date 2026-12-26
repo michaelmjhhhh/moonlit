@@ -200,6 +200,44 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tab = &mut self.tabs[ix];
+        if let Some(view) = tab.board.clone() {
+            let (version, id) = (tab.text_version, tab.id);
+            let load = cx.background_spawn(async move { board::Drawing::parse(&text) });
+            tab.take_in = Some(cx.spawn_in(window, async move |this, cx| {
+                let result = load.await;
+                this.update_in(cx, |this, window, cx| {
+                    let Some(tab) = this.tabs.iter_mut().find(|t| t.id == id) else {
+                        return;
+                    };
+                    tab.take_in = None;
+                    if tab.text_version != version
+                        || tab.board.as_ref() != Some(&view)
+                        || (tab.document.is_dirty() && !discard_edits)
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(d) => {
+                            view.update(cx, |v, cx| v.reload(d, cx));
+                            tab.text_version += 1;
+                            tab.document.set_disk_stamp(stamp);
+                            tab.noticed_change = None;
+                            tab.document
+                                .record_saved_revision(tab.document.edit_revision());
+                            this.refresh_boards(cx);
+                            this.update_window_title(window);
+                            cx.notify();
+                        }
+                        Err(e) => window.push_notification(
+                            Notification::error(format!("Couldn’t reload drawing. {e}")),
+                            cx,
+                        ),
+                    }
+                })
+                .ok();
+            }));
+            return;
+        }
         let (id, version) = (tab.id, tab.text_version);
         let source = tab.editor.read(cx).text().clone();
         let diff = cx.background_spawn(async move {

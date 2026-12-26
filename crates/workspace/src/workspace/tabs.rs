@@ -59,6 +59,7 @@ impl ClosedTabs {
 pub(super) struct DocumentTab {
     pub(super) id: u64,
     pub(super) document: DocumentFile,
+    pub(super) board: Option<Entity<super::drawing::BoardView>>,
     pub(super) editor: Entity<EditorState>,
     pub(super) editor_pane: Entity<EditorPane>,
     pub(super) preview: Entity<MarkdownPreview>,
@@ -174,6 +175,7 @@ impl DocumentTab {
         Self {
             id,
             document: DocumentFile::default(),
+            board: None,
             editor,
             editor_pane,
             preview,

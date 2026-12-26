@@ -30,6 +30,13 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 
 ## Features
 
+**Drawings**
+
+- Open an `.excalidraw` file or choose **File → New Drawing**. Use the toolbar to draw shapes, arrows, lines, freehand strokes and text. Double-click text to edit it. Press **⌘S** to save the drawing in place.
+- Pan with two fingers, pinch to zoom and press **0** to fit. Select a shape to move it or drag its lower-right handle to resize it.
+- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
+- Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
+
 **Writing**
 
 - **Markdown highlighting** in the editor, with line numbers you can hide or count from the cursor, as Vim's `relativenumber`.
@@ -145,10 +152,11 @@ If the Metal compiler is missing, run `xcodebuild -downloadComponent MetalToolch
 | --- | --- |
 | `crates/moonlit` | App entry point, menus and windows |
 | `crates/workspace` | Document window: editor, tabs, sidebar, status bar, file handling |
+| `crates/board` | Drawing model, Excalidraw file handling and rendering |
 | `crates/markdown_preview` | Virtualized, incrementally updated preview |
 | `crates/markdown` | Markdown parsing into blocks, with source ranges |
 | `crates/export` | HTML, PDF and Word export |
 
 ## License
 
-[Apache-2.0](Cargo.toml).
+[Apache-2.0](Cargo.toml). The drawing engine adapts [s1dashu’s Quiet MD](https://github.com/s1dashu/quiet-md) Rust port of [Excalidraw](https://github.com/excalidraw/excalidraw). See the [MIT notices and credits](patches/quiet-board/NOTICE.md) and [font licenses](patches/quiet-board/OFL.txt).

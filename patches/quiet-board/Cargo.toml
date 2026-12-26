@@ -1,0 +1,13 @@
+[package]
+name="quiet_board"
+version="0.1.0"
+edition="2024"
+license = "MIT"
+[dependencies]
+base64 = "0.22"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+regex = "1.13"
+rustc-hash = "2.1"
+web-time = { version = "1", features = ["serde"] }
+unicode-normalization = "0.1"
