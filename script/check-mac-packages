@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/script" "$work/assets/icon"
+cp script/{appcast,bundle-mac,fetch-sparkle,release-notes} "$work/script/"
+cp assets/icon/Moonlit.icns "$work/assets/icon/"
+cd "$work"
+printf 'version = "1.2.3"\n' > Cargo.toml
+printf '## [1.2.3]\n\n- Test update.\n' > CHANGELOG.md
+
+for pair in arm64:aarch64 x86_64:x86_64; do
+    dir="target/${pair#*:}-apple-darwin/release"
+    mkdir -p "$dir"
+    echo 'int main(void) { return 0; }' | clang -arch "${pair%:*}" -x c - -o "$dir/moonlit"
+done
+
+unset NEON_SIGNING_IDENTITY NEON_NOTARY_PROFILE NEON_NOTARY_KEY NEON_APPCAST_DOWNLOAD_BASE_URL
+swift - > keys <<'SWIFT'
+import CryptoKit
+import Foundation
+let key = Curve25519.Signing.PrivateKey()
+print(key.rawRepresentation.base64EncodedString())
+print(key.publicKey.rawRepresentation.base64EncodedString())
+SWIFT
+NEON_SPARKLE_PUBLIC_KEY=$(tail -1 keys) script/bundle-mac --prebuilt
+SPARKLE_ED_PRIVATE_KEY=$(head -1 keys) script/appcast
+
+python3 - <<'PY'
+from pathlib import Path
+import subprocess
+import xml.etree.ElementTree as ET
+
+items = ET.parse("dist/appcast.xml").findall("./channel/item")
+assert len(items) == 2
+for arch, item in zip(("arm64", "x86_64"), items):
+    requirement = item.findtext("{*}hardwareRequirements")
+    assert requirement == ("arm64" if arch == "arm64" else None)
+    assert item.findtext("{*}version") == "1.2.3"
+    stem = f"Moonlit-1.2.3-macos-{arch}"
+    archive = Path(f"dist/{stem}.zip")
+    enclosure = item.find("enclosure")
+    assert enclosure.get("url") == f"https://github.com/michaelmjhhhh/moonlit/releases/download/v1.2.3/{archive.name}"
+    assert int(enclosure.get("length")) == archive.stat().st_size
+    subprocess.run(["hdiutil", "verify", f"dist/{stem}.dmg"], check=True)
+    subprocess.run(["ditto", "-x", "-k", archive, arch], check=True)
+    app = Path(arch) / "Moonlit.app"
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    binary = app / "Contents/MacOS/moonlit"
+    assert subprocess.check_output(["lipo", "-archs", binary], text=True).strip() == arch
+PY

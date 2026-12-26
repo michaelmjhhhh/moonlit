@@ -1,0 +1,28 @@
+name: macOS packaging
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/package-check.yml"
+      - ".github/workflows/release.yml"
+      - "script/appcast"
+      - "script/bundle-mac"
+      - "script/check-mac-packages"
+      - "script/fetch-sparkle"
+      - "script/release-notes"
+      - "assets/icon/Moonlit.icns"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Check both macOS packages and update feed
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: script/check-mac-packages
