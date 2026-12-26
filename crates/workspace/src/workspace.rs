@@ -834,15 +834,15 @@ impl Workspace {
                     Err(error) => {
                         this.pending_heading = None;
                         let missing = error.kind() == std::io::ErrorKind::NotFound;
-                        if let Some(direction) = this.navigation.failed(missing) {
-                            this.navigate(direction, window, cx);
-                            cx.notify();
-                            return;
-                        }
                         if missing {
                             this.recent_files.retain(|p| p != &path);
                             crate::session_file::forget_file(&path, cx);
                             this.refresh_folder(&RefreshFolder, window, cx);
+                        }
+                        if let Some(direction) = this.navigation.failed(missing) {
+                            this.navigate(direction, window, cx);
+                            cx.notify();
+                            return;
                         }
                         this.sync_tree_selection(cx);
                         this.remember_session(cx);
