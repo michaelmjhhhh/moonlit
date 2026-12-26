@@ -1,0 +1,227 @@
+Preserve window button positions through fullscreen transitions.
+
+diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
+index b042825..4b32920 100644
+--- a/gpui-pre-macos/src/window.rs
++++ b/gpui-pre-macos/src/window.rs
+@@ -553,14 +553,6 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
+     }
+ }
+ 
+-#[derive(Clone, Copy)]
+-struct TrafficLightFrames {
+-    titlebar: Objc2NSRect,
+-    close: Objc2NSRect,
+-    minimize: Objc2NSRect,
+-    zoom: Objc2NSRect,
+-}
+-
+ struct TrafficLightButtons {
+     close: Retained<Objc2NSButton>,
+     minimize: Retained<Objc2NSButton>,
+@@ -685,8 +677,6 @@ struct MacWindowState {
+     last_left_mouse_down_event: Option<Retained<Objc2Object>>,
+     synthetic_drag_counter: usize,
+     traffic_light_position: Option<Point<Pixels>>,
+-    traffic_light_frames: Option<TrafficLightFrames>,
+-    pre_fullscreen_traffic_light_frames: Option<TrafficLightFrames>,
+     transparent_titlebar: bool,
+     previous_modifiers_changed_event: Option<PlatformInput>,
+     keystroke_for_do_command: Option<Keystroke>,
+@@ -716,75 +706,56 @@ struct MacWindowState {
+ 
+ impl MacWindowState {
+     fn move_traffic_light(&mut self) {
+-        if let Some(traffic_light_position) = self.traffic_light_position {
+-            if self.is_fullscreen() && !self.is_exiting_fullscreen {
+-                self.restore_traffic_light();
+-                return;
+-            }
+-
+-            if self.traffic_light_frames.is_none() {
+-                self.traffic_light_frames = self.capture_traffic_light_frames();
+-            }
++        let Some(traffic_light_position) = self.traffic_light_position else {
++            return;
++        };
++        // AppKit owns the titlebar layout while the window is fullscreen.
++        if self.is_fullscreen() && !self.is_exiting_fullscreen {
++            return;
++        }
+ 
+-            let window_height = Pixels::from(self.native_window().frame().size.height);
+-            if self.traffic_light_frames.is_some() {
+-                // AppKit can recreate standard buttons, so fetch the live views for each layout pass.
+-                let Some(buttons) = self.traffic_light_buttons() else {
+-                    return;
+-                };
+-                let Some(titlebar_container) = Self::titlebar_container(&buttons.close) else {
+-                    return;
+-                };
++        // AppKit can recreate standard buttons, so fetch the live views for each layout pass.
++        let Some(buttons) = self.traffic_light_buttons() else {
++            return;
++        };
++        // SAFETY: `buttons.close` comes from AppKit's `standardWindowButton(_:)`.
++        // Although `superview` is unsafe, objc2 returns the result as a retained NSView.
++        let Some(button_container) = (unsafe { buttons.close.superview() }) else {
++            return;
++        };
+ 
+-                let close_frame = buttons.close.frame();
+-                let minimize_frame = buttons.minimize.frame();
+-                let button_width = Pixels::from(close_frame.size.width);
+-                let button_height = Pixels::from(close_frame.size.height);
+-                let button_padding = Pixels::from(
+-                    minimize_frame.origin.x - close_frame.origin.x - close_frame.size.width,
+-                );
+-                let container_height =
+-                    button_height + traffic_light_position.y + traffic_light_position.y;
+-
+-                let mut titlebar_frame = titlebar_container.frame();
+-                titlebar_frame.size.height = container_height.to_f64();
+-                titlebar_frame.origin.y = (window_height - container_height).to_f64();
+-
+-                let minimize_x = traffic_light_position.x + button_width + button_padding;
+-                let zoom_x = minimize_x + button_width + button_padding;
+-
+-                titlebar_container.setFrame(titlebar_frame);
+-                buttons.close.setFrameOrigin(Objc2NSPoint::new(
+-                    traffic_light_position.x.to_f64(),
+-                    traffic_light_position.y.to_f64(),
+-                ));
+-                buttons.minimize.setFrameOrigin(Objc2NSPoint::new(
+-                    minimize_x.to_f64(),
+-                    traffic_light_position.y.to_f64(),
+-                ));
+-                buttons.zoom.setFrameOrigin(Objc2NSPoint::new(
+-                    zoom_x.to_f64(),
+-                    traffic_light_position.y.to_f64(),
+-                ));
+-
+-                titlebar_container.updateTrackingAreas();
+-                buttons.close.updateTrackingAreas();
+-                buttons.minimize.updateTrackingAreas();
+-                buttons.zoom.updateTrackingAreas();
+-            }
+-        }
+-    }
+-
+-    fn capture_traffic_light_frames(&self) -> Option<TrafficLightFrames> {
+-        let buttons = self.traffic_light_buttons()?;
+-        let titlebar_container = Self::titlebar_container(&buttons.close)?;
+-
+-        Some(TrafficLightFrames {
+-            titlebar: titlebar_container.frame(),
+-            close: buttons.close.frame(),
+-            minimize: buttons.minimize.frame(),
+-            zoom: buttons.zoom.frame(),
+-        })
++        let close_frame = buttons.close.frame();
++        let minimize_frame = buttons.minimize.frame();
++        let button_width = Pixels::from(close_frame.size.width);
++        let button_height = Pixels::from(close_frame.size.height);
++        let button_padding =
++            Pixels::from(minimize_frame.origin.x - close_frame.origin.x - close_frame.size.width);
++        // Button frames use the container's bottom-left origin. Derive the vertical
++        // offset from the container's current height so AppKit can relayout the
++        // titlebar (for example during fullscreen transitions) without shifting the
++        // buttons relative to the window's top edge.
++        let container_height = Pixels::from(button_container.frame().size.height);
++        let button_y =
++            (container_height - button_height - traffic_light_position.y).max(Pixels::ZERO);
++        let minimize_x = traffic_light_position.x + button_width + button_padding;
++        let zoom_x = minimize_x + button_width + button_padding;
++
++        buttons.close.setFrameOrigin(Objc2NSPoint::new(
++            traffic_light_position.x.to_f64(),
++            button_y.to_f64(),
++        ));
++        buttons.minimize.setFrameOrigin(Objc2NSPoint::new(
++            minimize_x.to_f64(),
++            button_y.to_f64(),
++        ));
++        buttons.zoom.setFrameOrigin(Objc2NSPoint::new(
++            zoom_x.to_f64(),
++            button_y.to_f64(),
++        ));
++
++        buttons.close.updateTrackingAreas();
++        buttons.minimize.updateTrackingAreas();
++        buttons.zoom.updateTrackingAreas();
+     }
+ 
+     fn native_window(&self) -> &Objc2NSWindow {
+@@ -803,36 +774,6 @@ impl MacWindowState {
+         })
+     }
+ 
+-    fn titlebar_container(close_button: &Objc2NSButton) -> Option<Retained<Objc2NSView>> {
+-        // SAFETY: `close_button` comes from AppKit's `standardWindowButton(_:)`.
+-        // Although `superview` is unsafe, objc2 returns each result as `Retained<NSView>`.
+-        unsafe {
+-            let button_container = close_button.superview()?;
+-            button_container.superview()
+-        }
+-    }
+-
+-    fn restore_traffic_light(&mut self) {
+-        if let Some(frames) = self.traffic_light_frames.take() {
+-            let Some(buttons) = self.traffic_light_buttons() else {
+-                return;
+-            };
+-            let Some(titlebar_container) = Self::titlebar_container(&buttons.close) else {
+-                return;
+-            };
+-
+-            buttons.close.setFrame(frames.close);
+-            buttons.minimize.setFrame(frames.minimize);
+-            buttons.zoom.setFrame(frames.zoom);
+-            titlebar_container.setFrame(frames.titlebar);
+-
+-            titlebar_container.updateTrackingAreas();
+-            buttons.close.updateTrackingAreas();
+-            buttons.minimize.updateTrackingAreas();
+-            buttons.zoom.updateTrackingAreas();
+-        }
+-    }
+-
+     fn start_display_link(&mut self) {
+         self.stop_display_link();
+         unsafe {
+@@ -1125,8 +1066,6 @@ impl MacWindow {
+                 traffic_light_position: titlebar
+                     .as_ref()
+                     .and_then(|titlebar| titlebar.traffic_light_position),
+-                traffic_light_frames: None,
+-                pre_fullscreen_traffic_light_frames: None,
+                 transparent_titlebar: titlebar
+                     .as_ref()
+                     .is_none_or(|titlebar| titlebar.appears_transparent),
+@@ -3021,8 +2960,6 @@ extern "C" fn window_will_enter_fullscreen(this: &Object, _: Sel, _: id) {
+     let mut lock = window_state.as_ref().lock();
+     lock.fullscreen_restore_bounds = lock.bounds();
+     lock.is_exiting_fullscreen = false;
+-    lock.pre_fullscreen_traffic_light_frames = lock.traffic_light_frames;
+-    lock.restore_traffic_light();
+ 
+     let min_version = NSOperatingSystemVersion::new(15, 3, 0);
+ 
+@@ -3053,7 +2990,6 @@ extern "C" fn window_did_fail_to_exit_fullscreen(this: &Object, _: Sel, _: id) {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.as_ref().lock();
+     lock.is_exiting_fullscreen = false;
+-    lock.restore_traffic_light();
+ }
+ 
+ extern "C" fn window_did_exit_fullscreen(this: &Object, _: Sel, _: id) {
+@@ -3062,9 +2998,6 @@ extern "C" fn window_did_exit_fullscreen(this: &Object, _: Sel, _: id) {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.as_ref().lock();
+     lock.is_exiting_fullscreen = false;
+-    // Moving the buttons during the transition captures their fullscreen frames.
+-    // Keep using the native windowed frames when restoring them on the next entry.
+-    lock.traffic_light_frames = lock.pre_fullscreen_traffic_light_frames.take();
+     lock.move_traffic_light();
+ }
+ 

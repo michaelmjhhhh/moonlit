@@ -26,3 +26,11 @@ jobs:
 
       - name: Lint comments
         run: script/lint-comments
+
+  gpui:
+    name: Verify GPUI patches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: script/gpui-patches check

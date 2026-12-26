@@ -132,6 +132,8 @@ script/bundle-mac                # universal binary for Apple Silicon and Intel
 
 `cargo run` omits the updater. `script/bundle-mac` embeds Sparkle, and `script/appcast` writes the signed update feed. Keep the original bundle ID and signing keys for compatibility with Neon installations.
 
+The patched GPUI sources are checked in. See [Maintaining GPUI patches](patches/gpui-series/README.md) to change or upgrade them.
+
 If the Metal compiler is missing, run `xcodebuild -downloadComponent MetalToolchain`.
 
 | Crate | Purpose |

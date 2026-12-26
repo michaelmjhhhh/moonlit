@@ -31,6 +31,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Make local GPUI changes reproducible from pinned releases and numbered patches when building from source.
+
 ## [0.36.2] - 2026-12-25
 
 ### Performance

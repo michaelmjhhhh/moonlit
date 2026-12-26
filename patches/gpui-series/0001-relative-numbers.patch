@@ -1,0 +1,283 @@
+Show distances from the current line in Vim mode.
+
+diff --git a/gpui-base/Cargo.toml b/gpui-base/Cargo.toml
+index 8210db1..da06d26 100644
+--- a/gpui-base/Cargo.toml
++++ b/gpui-base/Cargo.toml
+@@ -53,20 +53,6 @@ name = "gpui_base"
+ path = "src/lib.rs"
+ doctest = false
+ 
+-[[test]]
+-name = "element_ext"
+-path = "tests/element_ext.rs"
+-
+-[[bench]]
+-name = "motion"
+-path = "benches/motion.rs"
+-harness = false
+-
+-[[bench]]
+-name = "text_view_scroll"
+-path = "benches/text_view_scroll.rs"
+-harness = false
+-
+ [dependencies.aho-corasick]
+ version = "1.1.3"
+ 
+diff --git a/gpui-base/src/input/base/element.rs b/gpui-base/src/input/base/element.rs
+index 2e23301..ad6247f 100644
+--- a/gpui-base/src/input/base/element.rs
++++ b/gpui-base/src/input/base/element.rs
+@@ -2924,19 +2924,36 @@ impl<M: InputModeKind> Element for TextElement<M> {
+             }];
+ 
+             // build line numbers
++            let relative = state.mode.relative_line_number();
++            // The line relative numbers count from, which keeps its own
++            // number and the bright color.
++            let origin = if relative {
++                state.mode.relative_line_origin().or(current_row)
++            } else {
++                current_row
++            };
+             for (line, &buffer_line) in last_layout
+                 .lines
+                 .iter()
+                 .zip(last_layout.visible_buffer_lines.iter())
+             {
++                // Relative numbers keep the cursor's line absolute, as Vim's
++                // `number` with `relativenumber` does. A distance is never
++                // more than the line count, so the column needs no widening.
++                let number = match origin {
++                    Some(row) if relative && row != buffer_line => {
++                        state.display_map.unfolded_line_distance(row, buffer_line)
++                    }
++                    _ => buffer_line + 1,
++                };
+                 let line_no: SharedString = format!(
+                     "{:>width$}",
+-                    displayed_line_number(buffer_line + 1),
++                    displayed_line_number(number),
+                     width = line_number_len
+                 )
+                 .into();
+ 
+-                let runs = if current_row == Some(buffer_line) {
++                let runs = if origin == Some(buffer_line) {
+                     &current_line_runs
+                 } else {
+                     &other_line_runs
+diff --git a/gpui-base/src/input/base/mode.rs b/gpui-base/src/input/base/mode.rs
+index 28ce22b..88c59ec 100644
+--- a/gpui-base/src/input/base/mode.rs
++++ b/gpui-base/src/input/base/mode.rs
+@@ -41,6 +41,11 @@ pub(crate) enum LayoutMode {
+         rows: usize,
+         /// Show line number
+         line_number: bool,
++        /// Number other lines by their distance from the cursor's line.
++        relative_line_number: bool,
++        /// The buffer line relative numbers count from instead of the
++        /// cursor's, as a Vim selection's moving end.
++        relative_line_origin: Option<usize>,
+         language: Box<EditorLanguage>,
+         indent_guides: bool,
+         folding: bool,
+@@ -81,6 +86,8 @@ impl LayoutMode {
+             highlighter: Rc::new(RefCell::new(None)),
+             highlighter_factory: None,
+             line_number: true,
++            relative_line_number: false,
++            relative_line_origin: None,
+             indent_guides: true,
+             folding: true,
+             diagnostics: DiagnosticSet::new(&Rope::new()),
+@@ -269,6 +276,30 @@ impl LayoutMode {
+         }
+     }
+ 
++    /// Return true if line numbers count from the cursor's line.
++    #[inline]
++    pub(super) fn relative_line_number(&self) -> bool {
++        match self {
++            LayoutMode::CodeEditor {
++                relative_line_number,
++                ..
++            } => *relative_line_number,
++            _ => false,
++        }
++    }
++
++    /// The buffer line relative numbers count from, if not the cursor's.
++    #[inline]
++    pub(super) fn relative_line_origin(&self) -> Option<usize> {
++        match self {
++            LayoutMode::CodeEditor {
++                relative_line_origin,
++                ..
++            } => *relative_line_origin,
++            _ => None,
++        }
++    }
++
+     /// Update the syntax highlighter with new text.
+     ///
+     pub(crate) fn update_highlighter<M: InputModeKind>(
+@@ -448,6 +479,8 @@ mod tests {
+ 
+         let mode = LayoutMode::CodeEditor {
+             line_number: false,
++            relative_line_number: false,
++            relative_line_origin: None,
+             indent_guides: false,
+             folding: false,
+             rows: 0,
+diff --git a/gpui-base/src/input/base/state.rs b/gpui-base/src/input/base/state.rs
+index d35f083..f1a49b0 100644
+--- a/gpui-base/src/input/base/state.rs
++++ b/gpui-base/src/input/base/state.rs
+@@ -11300,6 +11300,42 @@ impl InputBaseState<crate::input::EditorMode> {
+         cx.notify();
+     }
+ 
++    /// Set whether line numbers count from the cursor's line, as Vim's
++    /// `relativenumber` does: the cursor's line keeps its own number and
++    /// every other line shows how many lines away it is. Folded lines are
++    /// not counted, so `5j` lands on the line marked 5.
++    pub fn set_relative_line_number(&mut self, relative: bool, cx: &mut Context<Self>) {
++        if let LayoutMode::CodeEditor {
++            relative_line_number,
++            ..
++        } = &mut self.mode
++        {
++            if *relative_line_number == relative {
++                return;
++            }
++            *relative_line_number = relative;
++        }
++        cx.notify();
++    }
++
++    /// Count relative line numbers from buffer line `origin` instead of the
++    /// cursor's, or from the cursor's again with `None`. A Vim Visual
++    /// selection ends at the selection's end whichever way it was made,
++    /// while Vim's caret, and so its counts, is at the moving end.
++    pub fn set_relative_line_origin(&mut self, origin: Option<usize>, cx: &mut Context<Self>) {
++        if let LayoutMode::CodeEditor {
++            relative_line_origin,
++            ..
++        } = &mut self.mode
++        {
++            if *relative_line_origin == origin {
++                return;
++            }
++            *relative_line_origin = origin;
++        }
++        cx.notify();
++    }
++
+     /// Set enable/disable automatic closing brackets and quotes.
+     ///
+     /// When enabled, typing an opener from [`LanguageConfig::auto_closing_pairs`](crate::input::language_config::LanguageConfig::auto_closing_pairs) inserts the
+diff --git a/gpui-base/src/input/editor/display_map/display_map.rs b/gpui-base/src/input/editor/display_map/display_map.rs
+index 650cd71..10fd44a 100644
+--- a/gpui-base/src/input/editor/display_map/display_map.rs
++++ b/gpui-base/src/input/editor/display_map/display_map.rs
+@@ -164,6 +164,14 @@ impl DisplayMap {
+         self.fold_map.folded_ranges()
+     }
+ 
++    /// How many buffer lines a cursor moves past going from line `a` to
++    /// line `b`, counting a folded region as nothing: the lines after
++    /// `min(a, b)` up to and including `max(a, b)` that no fold hides.
++    #[inline]
++    pub fn unfolded_line_distance(&self, a: usize, b: usize) -> usize {
++        self.fold_map.unfolded_line_distance(a, b)
++    }
++
+     /// Clear all folds
+     pub fn clear_folds(&mut self) {
+         self.fold_map.clear_folds();
+diff --git a/gpui-base/src/input/editor/display_map/fold_map.rs b/gpui-base/src/input/editor/display_map/fold_map.rs
+index 32c6b0a..9adb51b 100644
+--- a/gpui-base/src/input/editor/display_map/fold_map.rs
++++ b/gpui-base/src/input/editor/display_map/fold_map.rs
+@@ -242,6 +242,30 @@ impl FoldMap {
+         &self.folded
+     }
+ 
++    /// The lines after `min(a, b)` up to and including `max(a, b)` that no
++    /// fold hides. Costs the number of folds, not the distance, so a gutter
++    /// can ask for every visible line however far away the cursor is.
++    pub(super) fn unfolded_line_distance(&self, a: usize, b: usize) -> usize {
++        let (low, high) = (a.min(b), a.max(b));
++        // A fold hides the lines between its first and last. Folds may nest
++        // or overlap, so the hidden ranges, sorted by start, are merged as
++        // they're walked; `covered` is where the next one may begin counting.
++        let mut hidden = 0;
++        let mut covered = low + 1;
++        for fold in &self.folded {
++            if fold.start_line >= high {
++                break;
++            }
++            let start = (fold.start_line + 1).max(covered);
++            let end = fold.end_line.min(high + 1);
++            if start < end {
++                hidden += end - start;
++                covered = end;
++            }
++        }
++        high - low - hidden
++    }
++
+     /// Clear all folds
+     #[inline]
+     pub(super) fn clear_folds(&mut self) {
+@@ -396,6 +420,46 @@ mod tests {
+         (visible, display_rows)
+     }
+ 
++    #[test]
++    fn unfolded_line_distance_skips_lines_folds_hide() {
++        let line_count = 12;
++        let cases: &[&[(usize, usize)]] = &[
++            &[],
++            &[(2, 6)],
++            &[(2, 3)],
++            &[(0, 11)],
++            &[(1, 4), (6, 9)],
++            &[(1, 9), (3, 5)],
++            &[(1, 5), (3, 8)],
++            &[(4, 6), (4, 10)],
++        ];
++        for &folds in cases {
++            let mut fold_map = FoldMap::new();
++            fold_map.folded = folds
++                .iter()
++                .map(|&(start, end)| FoldRange::new(start, end))
++                .collect();
++            fold_map.folded.sort_by_key(|fold| fold.start_line);
++            let is_hidden = |line: usize| {
++                folds
++                    .iter()
++                    .any(|&(start, end)| start < line && line < end)
++            };
++            for a in 0..line_count {
++                for b in 0..line_count {
++                    let expected = (a.min(b) + 1..=a.max(b))
++                        .filter(|&line| !is_hidden(line))
++                        .count();
++                    assert_eq!(
++                        fold_map.unfolded_line_distance(a, b),
++                        expected,
++                        "{folds:?} from {a} to {b}"
++                    );
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn hidden_runs_match_the_dense_projection() {
+         let wrap_row_count = 10;
