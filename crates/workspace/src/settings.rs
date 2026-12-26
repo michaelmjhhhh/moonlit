@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     img, prelude::FluentBuilder as _, relative, rems,
 };
@@ -1321,26 +1321,51 @@ fn settings_switch_row(
 
 fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let border = theme.input;
-    let text = theme.foreground.opacity(0.88);
     div()
         .flex()
         .flex_none()
         .items_center()
-        .gap_1()
+        .gap_3()
         .children(shortcut.keys.iter().map(|chord| {
             div()
                 .flex()
                 .items_center()
-                .gap_0p5()
-                .children(chord.iter().map(|key| {
-                    Kbd::new(key.clone())
-                        .outline()
-                        .border_color(border)
-                        .text_color(text)
-                        .px_1p5()
+                .gap_2()
+                .children(chord.iter().map(|stroke| {
+                    div().flex().items_center().gap(rems(3. / 16.)).children(
+                        shortcut_keycaps(stroke).map(|key| {
+                            Kbd::new(key)
+                                .outline()
+                                .border_color(theme.input)
+                                .text_color(theme.foreground.opacity(0.88))
+                                .font_weight(FontWeight::MEDIUM)
+                                .min_w(rems(22. / 16.))
+                                .py_1()
+                        }),
+                    )
                 }))
         }))
+}
+
+fn shortcut_keycaps(stroke: &Keystroke) -> impl Iterator<Item = Keystroke> + '_ {
+    let modifiers = &stroke.modifiers;
+    let key = match stroke.key.as_str() {
+        "escape" => "esc",
+        key => key,
+    };
+    [
+        (modifiers.control, "ctrl"),
+        (modifiers.alt, "alt"),
+        (modifiers.shift, "shift"),
+        (modifiers.platform, "cmd"),
+        (true, key),
+    ]
+    .into_iter()
+    .filter(|(pressed, _)| *pressed)
+    .map(|(_, key)| Keystroke {
+        key: key.into(),
+        ..Default::default()
+    })
 }
 
 fn section(
