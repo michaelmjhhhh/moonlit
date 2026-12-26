@@ -1,3 +1,4 @@
+mod releases;
 mod shortcuts;
 
 use std::time::Duration;
@@ -181,6 +182,9 @@ pub(crate) struct SettingsView {
     updater_status: Option<UpdaterStatus>,
     updater_last_checked: Option<SharedString>,
     updater_poll: Option<Task<()>>,
+    releases: Vec<releases::Notes>,
+    release_request: Option<Task<()>>,
+    release_error: bool,
     shortcut_query: Entity<InputState>,
     shortcuts: Vec<shortcuts::Group>,
     focus_handle: FocusHandle,
@@ -246,6 +250,9 @@ impl SettingsView {
             updater_status: None,
             updater_last_checked: None,
             updater_poll: None,
+            releases: Vec::new(),
+            release_request: None,
+            release_error: false,
             shortcut_query,
             shortcuts: Vec::new(),
             focus_handle: cx.focus_handle(),
@@ -263,6 +270,27 @@ impl SettingsView {
         if self.open {
             self.set_open(true, window, cx);
         }
+        cx.notify();
+    }
+
+    fn fetch_releases(&mut self, cx: &mut Context<Self>) {
+        if self.release_request.is_some() {
+            return;
+        }
+        self.release_error = false;
+        let request = cx.background_spawn(async { releases::fetch() });
+        self.release_request = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                this.release_request = None;
+                if let Some(releases) = result {
+                    this.releases = releases;
+                } else {
+                    this.release_error = true;
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -351,6 +379,9 @@ impl SettingsView {
             self.absolute_line_numbers_in_insert = saved.absolute_line_numbers_in_insert;
             self.default_layout = saved.default_layout;
             self.markdown_handler = default_app::current();
+        }
+        if open && self.section == Section::Updates {
+            self.fetch_releases(cx);
         }
         self.sync_updater_poll(window, cx);
         self.typography.update(cx, |typography, cx| {
@@ -1151,68 +1182,44 @@ impl SettingsView {
                     })),
             )
             .into_any_element();
-        let release_notes_row = div()
+        let release_link = Link::new("release-notes")
+            .href(updater::RELEASES_URL)
+            .open_with(|url, _, _, cx| cx.open_url(url))
+            .accessibility_label("View all releases on GitHub")
             .flex()
+            .flex_none()
             .items_center()
-            .justify_between()
-            .gap_4()
-            .min_h_10()
-            .px_4()
-            .py_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(crate::chrome::label_size())
-                    .child("Release notes"),
-            )
-            .child(
-                Link::new("release-notes")
-                    .href(updater::RELEASES_URL)
-                    .open_with(|url, _, _, cx| cx.open_url(url))
-                    .accessibility_label("View release notes on GitHub")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .px_1()
-                    .py_0p5()
-                    .mr(rems(-0.25))
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(gpui_kit::transparent_black())
-                    .cursor_pointer()
-                    .text_size(crate::chrome::status_size())
-                    .text_color(link)
+            .gap_1()
+            .px_1()
+            .py_0p5()
+            .mr(rems(-0.25))
+            .rounded(radius)
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .cursor_pointer()
+            .text_size(crate::chrome::status_size())
+            .text_color(link)
+            .text_decoration_1()
+            .text_decoration_color(link.opacity(0.5))
+            .hover(move |style| {
+                style
+                    .text_color(link_hover)
                     .text_decoration_1()
-                    .text_decoration_color(link.opacity(0.5))
-                    .hover(move |style| {
-                        style
-                            .text_color(link_hover)
-                            .text_decoration_1()
-                            .text_decoration_color(link_hover)
-                    })
-                    .active(move |style| {
-                        style
-                            .text_color(link_active)
-                            .text_decoration_1()
-                            .text_decoration_color(link_active)
-                    })
-                    .when(layout.keyboard_focus, |this| {
-                        this.focus_visible(move |style| {
-                            style.border_color(ring).bg(ring.opacity(0.12))
-                        })
-                    })
-                    .child("View on GitHub")
-                    .child(Icon::new(IconName::ExternalLink).xsmall()),
-            )
+                    .text_decoration_color(link_hover)
+            })
+            .active(move |style| {
+                style
+                    .text_color(link_active)
+                    .text_decoration_1()
+                    .text_decoration_color(link_active)
+            })
+            .when(layout.keyboard_focus, |this| {
+                this.focus_visible(move |style| style.border_color(ring).bg(ring.opacity(0.12)))
+            })
+            .child("All releases on GitHub")
+            .child(Icon::new(IconName::ExternalLink).xsmall())
             .into_any_element();
-        let version_section = section(
-            "Version",
-            Some("Check for new releases and read what changed."),
-            None,
-            settings_card(vec![version_row, release_notes_row], cx),
-        );
+        let version_section = section("Version", None, None, settings_card(vec![version_row], cx));
         let automatic_section = status.map(|status| {
             let mut rows = vec![settings_switch_row(
                 "Automatically check for updates",
@@ -1256,6 +1263,89 @@ impl SettingsView {
             .gap(rems(layout.section_gap_rems))
             .child(version_section)
             .children(automatic_section)
+            .child(section(
+                "What’s new",
+                None,
+                Some(release_link),
+                self.release_card(layout, cx),
+            ))
+    }
+
+    fn release_card(&self, layout: SettingsLayout, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let mut rows = Vec::new();
+        if self.release_error || self.releases.is_empty() {
+            let message = if self.release_error {
+                "Couldn’t refresh release notes from GitHub."
+            } else if self.release_request.is_some() {
+                "Loading release notes…"
+            } else {
+                "No releases available."
+            };
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .text_size(crate::chrome::label_size())
+                    .text_color(muted)
+                    .child(message)
+                    .when(self.release_error, |row| {
+                        row.child(
+                            Button::new("retry-releases")
+                                .small()
+                                .outline()
+                                .focus_ring(layout.keyboard_focus)
+                                .label("Retry")
+                                .on_click(cx.listener(|this, _, _, cx| this.fetch_releases(cx))),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        rows.extend(self.releases.iter().map(|release| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_4()
+                .py_3()
+                .text_size(crate::chrome::label_size())
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(release.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(crate::chrome::status_size())
+                                .text_color(muted)
+                                .child(release.date.clone()),
+                        ),
+                )
+                .when(release.points.is_empty(), |row| {
+                    row.child(div().text_color(muted).child("No highlights available."))
+                })
+                .children(release.points.iter().map(|point| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .line_height(relative(1.5))
+                        .child(div().text_color(muted).child("•"))
+                        .child(div().flex_1().min_w_0().child(point.clone()))
+                }))
+                .into_any_element()
+        }));
+        settings_card(rows, cx)
     }
 }
 

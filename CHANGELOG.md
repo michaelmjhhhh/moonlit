@@ -33,6 +33,7 @@ Groups, in this order:
 
 ### Added
 
+- See up to three highlights from each of the latest three GitHub releases in Settings → Updates.
 - Add a screenshot of Moonlit’s Split view to the README.
 
 ### Changed
