@@ -17,8 +17,8 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, SymbolicTraitAccessors as _, kCTFontSlantTrait, kCTFontSymbolicTrait,
-        kCTFontWeightTrait, kCTFontWidthTrait,
+        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+        kCTFontWidthTrait,
     },
     line::CTLine,
     string_attributes::kCTFontAttributeName,
@@ -28,7 +28,8 @@ use font_kit::{
     handle::Handle,
     hinting::HintingOptions,
     metrics::Metrics,
-    properties::{Style as FontkitStyle, Weight as FontkitWeight},
+    outline::OutlineBuilder,
+    properties::{Properties, Style as FontkitStyle, Weight as FontkitWeight},
     source::SystemSource,
     sources::mem::MemSource,
 };
@@ -70,11 +71,106 @@ struct FontKey {
 }
 
 const MAX_SIZED_FONTS: usize = 256;
+const MAX_GLYPH_VARIANTS: usize = 16_384;
 const OBLIQUE_SKEW: f32 = 0.2493;
 
 // Adapted from quiet-md patch 0110 (see LICENSE-quiet-md).
-// Keep native Semibold for a Bold request, but strengthen Medium and lighter.
-const BOLD_GAP: f32 = 150.0;
+// CoreText returns the underlying face after shaping. Keep the requested
+// emphasis separate from what we need to draw for each resolved face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Emphasis {
+    weight: u16,
+    italic: bool,
+    same_weight_face: bool,
+    same_style_face: bool,
+}
+
+// Some distinct faces share outlines for part of the character set.
+#[derive(Clone, Copy)]
+struct Comparison {
+    unbold: Option<FontId>,
+    upright: Option<FontId>,
+}
+
+fn same_outline(font: &FontKitFont, glyph: u32, other: &FontKitFont, ch: char) -> bool {
+    let Some(regular) = other.glyph_for_char(ch) else {
+        return false;
+    };
+    if font.typographic_bounds(glyph).ok() != other.typographic_bounds(regular).ok() {
+        return false;
+    }
+    let mut a = OutlineBuilder::new();
+    let mut b = OutlineBuilder::new();
+    if font.outline(glyph, HintingOptions::None, &mut a).is_err()
+        || other
+            .outline(regular, HintingOptions::None, &mut b)
+            .is_err()
+    {
+        return false;
+    }
+    let a = a.into_outline();
+    !a.contours.is_empty() && a == b.into_outline()
+}
+
+#[derive(Clone)]
+struct Face {
+    font: FontKitFont,
+    metrics: Metrics,
+    properties: Option<Properties>,
+    emoji: bool,
+    base: FontId,
+    emphasis: Emphasis,
+    compare: Option<Comparison>,
+    stroke: f32,
+    skew: f32,
+}
+
+impl Face {
+    fn apply(&mut self, emphasis: Emphasis) {
+        self.emphasis = emphasis;
+        let Some(properties) = self.properties else {
+            return;
+        };
+        let gap = f32::from(emphasis.weight) - properties.weight.0;
+        // Preserve a distinct native Semibold for Bold. For families with
+        // only a heavy face, use a lighter stroke to keep counters open.
+        if gap > 150.0 || emphasis.same_weight_face {
+            // Very thin strokes can disappear under grayscale antialiasing.
+            let minimum = if properties.weight.0 >= 800.0 {
+                0.55
+            } else {
+                0.75
+            };
+            self.stroke = (gap / 300.0).clamp(minimum, 1.15);
+        }
+        if emphasis.italic {
+            self.skew = if properties.style == FontkitStyle::Normal {
+                OBLIQUE_SKEW
+            } else if emphasis.same_style_face {
+                OBLIQUE_SKEW * 0.75
+            } else {
+                0.0
+            };
+        }
+    }
+}
+
+// font-kit unwraps the CoreText traits. Fallback fonts can lack them.
+fn face_properties(font: &FontKitFont) -> Option<Properties> {
+    let traits = font.native_font().all_traits();
+    let keys = unsafe {
+        [
+            kCTFontSymbolicTrait,
+            kCTFontWidthTrait,
+            kCTFontWeightTrait,
+            kCTFontSlantTrait,
+        ]
+    };
+    for key in keys {
+        traits.find(key)?.downcast::<CFNumber>()?;
+    }
+    Some(font.properties())
+}
 
 fn bold_stroke(size: Pixels) -> CGFloat {
     let size = f32::from(size);
@@ -85,17 +181,13 @@ fn bold_stroke(size: Pixels) -> CGFloat {
 struct AppleTextSystemState {
     memory_source: MemSource,
     system_source: SystemSource,
-    fonts: Vec<FontKitFont>,
+    fonts: Vec<Face>,
     font_selections: HashMap<Font, FontId>,
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
-    postscript_names_by_font_id: HashMap<FontId, String>,
+    variants: HashMap<(FontId, Emphasis), FontId>,
+    glyph_variants: HashMap<(FontId, CGGlyph, char), FontId>,
     sized_fonts: HashMap<(FontId, u32), CTFont>,
-    oblique: HashSet<FontId>,
-    light_faces: HashMap<FontId, bool>,
-    bold: HashSet<FontId>,
-    oblique_twins: HashMap<FontId, FontId>,
-    bold_twins: HashMap<FontId, FontId>,
 }
 
 impl AppleTextSystem {
@@ -108,13 +200,9 @@ impl AppleTextSystem {
             font_selections: HashMap::default(),
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
-            postscript_names_by_font_id: HashMap::default(),
+            variants: HashMap::default(),
+            glyph_variants: HashMap::default(),
             sized_fonts: HashMap::default(),
-            oblique: HashSet::default(),
-            light_faces: HashMap::default(),
-            bold: HashSet::default(),
-            oblique_twins: HashMap::default(),
-            bold_twins: HashMap::default(),
         }))
     }
 }
@@ -186,30 +274,53 @@ impl PlatformTextSystem for AppleTextSystem {
 
             let candidate_properties = candidates
                 .iter()
-                .map(|font_id| lock.fonts[font_id.0].properties())
+                .map(|font_id| {
+                    lock.fonts[font_id.0]
+                        .properties
+                        .expect("validated family face")
+                })
                 .collect::<SmallVec<[_; 4]>>();
 
-            let ix = font_kit::matching::find_best_match(
-                &candidate_properties,
-                &font_kit::properties::Properties {
-                    style: fontkit_style(font.style),
-                    weight: fontkit_weight(font.weight),
-                    stretch: Default::default(),
+            let select = |weight, style| {
+                font_kit::matching::find_best_match(
+                    &candidate_properties,
+                    &Properties {
+                        style: fontkit_style(style),
+                        weight: fontkit_weight(weight),
+                        stretch: Default::default(),
+                    },
+                )
+            };
+            let ix = select(font.weight, font.style)?;
+            let base = candidates[ix];
+            let italic = font.style != FontStyle::Normal;
+            let bold = font.weight >= FontWeight::SEMIBOLD;
+            // A naturally heavy or slanted face can also be the family's
+            // regular choice. Compare one axis at a time for bold italic.
+            let unbold = (font.weight >= FontWeight::BOLD)
+                .then(|| select(FontWeight::NORMAL, font.style))
+                .transpose()?
+                .map(|i| candidates[i]);
+            let upright = italic
+                .then(|| select(font.weight, FontStyle::Normal))
+                .transpose()?
+                .map(|i| candidates[i]);
+            let emphasis = Emphasis {
+                weight: if bold {
+                    font.weight.0.round().clamp(600., 1000.) as u16
+                } else {
+                    0
                 },
-            )?;
-
-            let mut font_id = candidates[ix];
-            if font.weight >= FontWeight::SEMIBOLD
-                && candidate_properties[ix].weight.0 + BOLD_GAP < font.weight.0
-                && !lock.is_emoji(font_id)
-            {
-                font_id = lock.bold_twin(font_id);
-            }
-            if font.style != FontStyle::Normal
-                && candidate_properties[ix].style == FontkitStyle::Normal
-                && !lock.is_emoji(font_id)
-            {
-                font_id = lock.oblique_twin(font_id);
+                italic,
+                same_weight_face: unbold == Some(base),
+                same_style_face: upright == Some(base),
+            };
+            let font_id = lock.variant(base, emphasis);
+            let face = &mut lock.fonts[font_id.0];
+            let unbold = unbold.filter(|&id| id != base && face.stroke == 0.);
+            let upright = upright.filter(|&id| id != base && face.skew == 0.);
+            if !face.emoji && (unbold.is_some() || upright.is_some()) {
+                face.compare = Some(Comparison { unbold, upright });
             }
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
@@ -217,12 +328,14 @@ impl PlatformTextSystem for AppleTextSystem {
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
-        font_kit_metrics_to_metrics(self.0.read().fonts[font_id.0].metrics())
+        font_kit_metrics_to_metrics(self.0.read().fonts[font_id.0].metrics)
     }
 
     fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
         Ok(bounds_from_rect(
-            self.0.read().fonts[font_id.0].typographic_bounds(glyph_id.0)?,
+            self.0.read().fonts[font_id.0]
+                .font
+                .typographic_bounds(glyph_id.0)?,
         ))
     }
 
@@ -363,35 +476,14 @@ impl AppleTextSystemState {
                 }
             }
 
-            // We've seen a number of panics in production caused by calling font.properties()
-            // which unwraps a downcast to CFNumber. This is an attempt to avoid the panic,
-            // and to try and identify the incalcitrant font.
-            let traits = font.native_font().all_traits();
-            if unsafe {
-                !(traits
-                    .get(kCTFontSymbolicTrait)
-                    .downcast::<CFNumber>()
-                    .is_some()
-                    && traits
-                        .get(kCTFontWidthTrait)
-                        .downcast::<CFNumber>()
-                        .is_some()
-                    && traits
-                        .get(kCTFontWeightTrait)
-                        .downcast::<CFNumber>()
-                        .is_some()
-                    && traits
-                        .get(kCTFontSlantTrait)
-                        .downcast::<CFNumber>()
-                        .is_some())
-            } {
+            let Some(properties) = face_properties(&font) else {
                 log::error!(
                     "Failed to read traits for font {:?} (PostScript name {:?})",
                     font.full_name(),
                     font.postscript_name(),
                 );
                 continue;
-            }
+            };
 
             let Some(postscript_name) = font.postscript_name() else {
                 log::warn!(
@@ -416,25 +508,19 @@ impl AppleTextSystemState {
                 );
                 continue;
             }
-            let font_id = FontId(self.fonts.len());
-            font_ids.push(font_id);
-            self.font_ids_by_postscript_name
-                .insert(postscript_name.clone(), font_id);
-            self.postscript_names_by_font_id
-                .insert(font_id, postscript_name);
-            self.fonts.push(font);
+            font_ids.push(self.register_face(font, postscript_name, Some(properties)));
         }
         Ok(font_ids)
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
         Ok(size_from_vector2f(
-            self.fonts[font_id.0].advance(glyph_id.0)?,
+            self.fonts[font_id.0].font.advance(glyph_id.0)?,
         ))
     }
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
-        self.fonts[font_id.0].glyph_for_char(ch).map(GlyphId)
+        self.fonts[font_id.0].font.glyph_for_char(ch).map(GlyphId)
     }
 
     fn id_for_native_font(&mut self, requested_font: CTFont) -> FontId {
@@ -442,79 +528,86 @@ impl AppleTextSystemState {
         if let Some(font_id) = self.font_ids_by_postscript_name.get(&postscript_name) {
             *font_id
         } else {
-            let font_id = FontId(self.fonts.len());
-            self.font_ids_by_postscript_name
-                .insert(postscript_name.clone(), font_id);
-            self.postscript_names_by_font_id
-                .insert(font_id, postscript_name);
-            self.fonts
-                .push(font_kit::font::Font::from_core_graphics_font(
-                    requested_font.copy_to_CGFont(),
-                ));
-            font_id
+            let font = FontKitFont::from_core_graphics_font(requested_font.copy_to_CGFont());
+            let properties = face_properties(&font);
+            self.register_face(font, postscript_name, properties)
         }
     }
 
-    fn oblique_twin(&mut self, font_id: FontId) -> FontId {
-        if self.oblique.contains(&font_id) {
-            return font_id;
-        }
-        if let Some(&twin) = self.oblique_twins.get(&font_id) {
-            return twin;
-        }
-        let twin = self.clone_face(font_id);
-        if self.bold.contains(&font_id) {
-            self.bold.insert(twin);
-        }
-        self.oblique.insert(twin);
-        self.oblique_twins.insert(font_id, twin);
-        twin
+    fn register_face(
+        &mut self,
+        font: FontKitFont,
+        name: String,
+        properties: Option<Properties>,
+    ) -> FontId {
+        let base = FontId(self.fonts.len());
+        let emoji = matches!(name.as_str(), "AppleColorEmoji" | ".AppleColorEmojiUI");
+        self.font_ids_by_postscript_name.insert(name, base);
+        self.fonts.push(Face {
+            metrics: font.metrics(),
+            font,
+            properties,
+            emoji,
+            base,
+            emphasis: Emphasis::default(),
+            compare: None,
+            stroke: 0.,
+            skew: 0.,
+        });
+        base
     }
 
-    fn clone_face(&mut self, font_id: FontId) -> FontId {
-        let twin = FontId(self.fonts.len());
-        self.fonts.push(self.fonts[font_id.0].clone());
-        if let Some(name) = self.postscript_names_by_font_id.get(&font_id).cloned() {
-            self.postscript_names_by_font_id.insert(twin, name);
+    fn variant(&mut self, base: FontId, emphasis: Emphasis) -> FontId {
+        if emphasis == Emphasis::default() || self.fonts[base.0].emoji {
+            return base;
         }
-        twin
-    }
-
-    fn bold_twin(&mut self, font_id: FontId) -> FontId {
-        if let Some(&twin) = self.bold_twins.get(&font_id) {
-            return twin;
-        }
-        let twin = self.clone_face(font_id);
-        self.bold.insert(twin);
-        self.bold_twins.insert(font_id, twin);
-        twin
-    }
-
-    fn needs_bold(&mut self, font_id: FontId) -> bool {
-        *self.light_faces.entry(font_id).or_insert_with(|| {
-            // CoreText fallback faces bypass load_family's trait validation.
-            // In font-kit's CoreText mapping, 0.25 is halfway between
-            // Medium (0.2) and Semibold (0.3). Leave unknown weights alone.
-            let font = self.fonts[font_id.0].native_font();
-            let traits = font.all_traits();
-            !font.symbolic_traits().is_bold()
-                && traits
-                    .find(unsafe { kCTFontWeightTrait })
-                    .and_then(|value| value.downcast::<CFNumber>())
-                    .and_then(|number| number.to_f64())
-                    .is_some_and(|weight| weight < 0.25)
+        *self.variants.entry((base, emphasis)).or_insert_with(|| {
+            let mut face = self.fonts[base.0].clone();
+            face.apply(emphasis);
+            let id = FontId(self.fonts.len());
+            self.fonts.push(face);
+            id
         })
     }
 
-    fn is_italic(&self, font_id: FontId) -> bool {
-        self.oblique.contains(&font_id)
-            || self.fonts[font_id.0]
-                .native_font()
-                .symbolic_traits()
-                .is_italic()
+    fn glyph_variant(
+        &mut self,
+        id: FontId,
+        glyph: CGGlyph,
+        compare: Comparison,
+        text: &str,
+    ) -> FontId {
+        let Some(ch) = text.chars().next() else {
+            return id;
+        };
+        // Ligatures and alternate forms can share a glyph across characters.
+        let key = (id, glyph, ch);
+        if let Some(&cached) = self.glyph_variants.get(&key) {
+            return cached;
+        }
+        let face = &self.fonts[id.0];
+        let mut emphasis = face.emphasis;
+        if !ch.is_whitespace() && face.font.glyph_for_char(ch) == Some(glyph.into()) {
+            let identical = |other: FontId| {
+                same_outline(&face.font, glyph.into(), &self.fonts[other.0].font, ch)
+            };
+            emphasis.same_weight_face |= compare.unbold.is_some_and(identical);
+            emphasis.same_style_face |= compare.upright.is_some_and(identical);
+        }
+        let variant = if face.emphasis == emphasis {
+            id
+        } else {
+            self.variant(face.base, emphasis)
+        };
+        if self.glyph_variants.len() >= MAX_GLYPH_VARIANTS {
+            self.glyph_variants.clear();
+        }
+        self.glyph_variants.insert(key, variant);
+        variant
     }
 
     fn sized_font(&mut self, font_id: FontId, font_size: Pixels) -> CTFont {
+        let font_id = self.fonts[font_id.0].base;
         let key = (font_id, f32::from(font_size).to_bits());
         if let Some(font) = self.sized_fonts.get(&key) {
             return font.clone();
@@ -523,22 +616,16 @@ impl AppleTextSystemState {
             self.sized_fonts.clear();
         }
         let font = self.fonts[font_id.0]
+            .font
             .native_font()
             .clone_with_font_size(font_size.into());
         self.sized_fonts.insert(key, font.clone());
         font
     }
 
-    fn is_emoji(&self, font_id: FontId) -> bool {
-        self.postscript_names_by_font_id
-            .get(&font_id)
-            .is_some_and(|postscript_name| {
-                postscript_name == "AppleColorEmoji" || postscript_name == ".AppleColorEmojiUI"
-            })
-    }
-
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        let font = &self.fonts[params.font_id.0];
+        let face = &self.fonts[params.font_id.0];
+        let font = &face.font;
         let scale = Transform2F::from_scale(params.scale_factor);
         let mut bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
             params.glyph_id.0,
@@ -547,21 +634,21 @@ impl AppleTextSystemState {
             HintingOptions::None,
             font_kit::canvas::RasterizationOptions::GrayscaleAa,
         )?);
-        if self.oblique.contains(&params.font_id)
-            && bounds.size.width.0 > 0
-            && bounds.size.height.0 > 0
-        {
+        if face.skew != 0.0 && bounds.size.width.0 > 0 && bounds.size.height.0 > 0 {
             let y_bottom = -(bounds.origin.y.0 + bounds.size.height.0) as f32;
             let y_top = -bounds.origin.y.0 as f32;
-            let x0 = (bounds.origin.x.0 as f32 + OBLIQUE_SKEW * y_bottom).floor() as i32;
-            let x1 = ((bounds.origin.x.0 + bounds.size.width.0) as f32 + OBLIQUE_SKEW * y_top)
-                .ceil() as i32;
+            let x0 = (bounds.origin.x.0 as f32 + face.skew * y_bottom).floor() as i32;
+            let x1 = ((bounds.origin.x.0 + bounds.size.width.0) as f32 + face.skew * y_top).ceil()
+                as i32;
             bounds.origin.x = DevicePixels(x0);
             bounds.size.width = DevicePixels((x1 - x0).max(0));
         }
 
-        if self.bold.contains(&params.font_id) {
-            let radius = bold_stroke(params.font_size) * params.scale_factor as CGFloat / 2.0;
+        if face.stroke > 0.0 {
+            let radius = bold_stroke(params.font_size)
+                * face.stroke as CGFloat
+                * params.scale_factor as CGFloat
+                / 2.0;
             bounds = bounds.dilate(DevicePixels(radius.ceil() as i32));
         }
 
@@ -642,23 +729,24 @@ impl AppleTextSystemState {
             } else {
                 cx.set_gray_fill_color(0.0, 1.0);
             }
-            if self.bold.contains(&params.font_id) {
+            let face = &self.fonts[params.font_id.0];
+            if face.stroke > 0.0 {
                 cx.set_text_drawing_mode(CGTextDrawingMode::CGTextFillStroke);
                 cx.set_rgb_stroke_color(0.0, 0.0, 0.0, 1.0);
-                cx.set_line_width(bold_stroke(params.font_size));
+                cx.set_line_width(bold_stroke(params.font_size) * face.stroke as CGFloat);
                 cx.set_line_join(CGLineJoin::CGLineJoinRound);
             }
-            if self.oblique.contains(&params.font_id) {
+            if face.skew != 0.0 {
                 cx.concat_ctm(CGAffineTransform::new(
                     1.0,
                     0.0,
-                    OBLIQUE_SKEW as CGFloat,
+                    face.skew as CGFloat,
                     1.0,
                     0.0,
                     0.0,
                 ));
             }
-            self.fonts[params.font_id.0]
+            face.font
                 .native_font()
                 .clone_with_font_size(f32::from(params.font_size) as CGFloat)
                 .draw_glyphs(
@@ -682,8 +770,7 @@ impl AppleTextSystemState {
     }
 
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
-        let mut bold_ranges: SmallVec<[(isize, isize); 4]> = SmallVec::new();
-        let mut italic_ranges: SmallVec<[(isize, isize); 4]> = SmallVec::new();
+        let mut styled: SmallVec<[(isize, isize, FontId); 4]> = SmallVec::new();
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
         let mut max_ascent = 0.0f32;
@@ -703,18 +790,11 @@ impl AppleTextSystemState {
 
                 let length = utf16_end - utf16_start;
                 let cf_range = CFRange::init(utf16_start, length);
-                if length > 0 && self.is_italic(run.font_id) {
-                    italic_ranges.push((utf16_start, utf16_end));
+                let face = &self.fonts[run.font_id.0];
+                if length > 0 && face.emphasis != Emphasis::default() {
+                    styled.push((utf16_start, utf16_end, run.font_id));
                 }
-                let font = &self.fonts[run.font_id.0];
-
-                if length > 0
-                    && (self.bold.contains(&run.font_id)
-                        || font.native_font().symbolic_traits().is_bold())
-                {
-                    bold_ranges.push((utf16_start, utf16_end));
-                }
-                let font_metrics = font.metrics();
+                let font_metrics = face.metrics;
                 let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
                 max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
                 max_descent = max_descent.max(-font_metrics.descent * font_scale);
@@ -745,29 +825,29 @@ impl AppleTextSystemState {
                     .unwrap()
             };
             let mut font_id = self.id_for_native_font(font);
-            let first16 = run.string_indices().first().copied().unwrap_or(-1);
-            // CoreText returns native faces even for synthesized runs. Restore
-            // both traits after fallback, applying bold before oblique as in font_id.
-            let requested = |ranges: &[(isize, isize)]| {
-                let ix = ranges.partition_point(|&(_, end)| end <= first16);
-                ranges
-                    .get(ix)
-                    .is_some_and(|&(start, end)| (start..end).contains(&first16))
-            };
-            if !self.is_emoji(font_id) {
-                if requested(&bold_ranges) && self.needs_bold(font_id) {
-                    font_id = self.bold_twin(font_id);
-                }
-                if requested(&italic_ranges) && !self.is_italic(font_id) {
-                    font_id = self.oblique_twin(font_id);
+            let is_emoji = self.fonts[font_id.0].emoji;
+            if !styled.is_empty() && !is_emoji {
+                let first = run.string_indices().first().copied().unwrap_or(-1);
+                let ix = styled.partition_point(|&(_, end, _)| end <= first);
+                if let Some(&(start, _, requested)) = styled.get(ix)
+                    && start <= first
+                {
+                    let face = &self.fonts[requested.0];
+                    font_id = if face.base == font_id {
+                        requested
+                    } else {
+                        self.variant(font_id, face.emphasis)
+                    };
                 }
             }
 
-            let glyphs = match runs.last_mut() {
-                Some(run) if run.font_id == font_id => &mut run.glyphs,
+            let compare = self.fonts[font_id.0].compare;
+            let mut active = font_id;
+            let mut glyphs = match runs.last_mut() {
+                Some(previous) if previous.font_id == active => &mut previous.glyphs,
                 _ => {
                     runs.push(ShapedRun {
-                        font_id,
+                        font_id: active,
                         glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
                     });
                     &mut runs.last_mut().unwrap().glyphs
@@ -785,11 +865,27 @@ impl AppleTextSystemState {
                     ix_converter = StringIndexConverter::new(text);
                 }
                 ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
+                if let Some(pair) = compare {
+                    let next =
+                        self.glyph_variant(font_id, glyph_id, pair, &text[ix_converter.utf8_ix..]);
+                    if next != active {
+                        active = next;
+                        if glyphs.is_empty() {
+                            runs.last_mut().unwrap().font_id = active;
+                        } else {
+                            runs.push(ShapedRun {
+                                font_id: active,
+                                glyphs: Vec::new(),
+                            });
+                        }
+                        glyphs = &mut runs.last_mut().unwrap().glyphs;
+                    }
+                }
                 glyphs.push(ShapedGlyph {
                     id: GlyphId(glyph_id as u32),
                     position: point(position.x as f32, position.y as f32).map(px),
                     index: ix_converter.utf8_ix,
-                    is_emoji: self.is_emoji(font_id),
+                    is_emoji,
                 });
             }
         }
@@ -1177,7 +1273,7 @@ mod tests {
         pingfang_italic_font.style = FontStyle::Italic;
         let pingfang_italic = fonts.font_id(&pingfang_italic_font).unwrap();
         assert_ne!(pingfang_upright, pingfang_italic);
-        assert!(fonts.0.read().oblique.contains(&pingfang_italic));
+        assert!(fonts.0.read().fonts[pingfang_italic.0].skew != 0.0);
 
         let mut charter_italic_font = font("Charter");
         charter_italic_font.style = FontStyle::Italic;
@@ -1196,7 +1292,7 @@ mod tests {
             .iter()
             .find(|run| run.glyphs.iter().any(|g| g.index == 0))
             .expect("CJK glyph run");
-        assert!(fonts.0.read().oblique.contains(&cjk_run.font_id));
+        assert!(fonts.0.read().fonts[cjk_run.font_id.0].skew != 0.0);
 
         let emoji_offset = '永'.len_utf8();
         let emoji_run = layout
@@ -1204,7 +1300,7 @@ mod tests {
             .iter()
             .find(|run| run.glyphs.iter().any(|g| g.index == emoji_offset))
             .expect("emoji glyph run");
-        assert!(!fonts.0.read().oblique.contains(&emoji_run.font_id));
+        assert!(fonts.0.read().fonts[emoji_run.font_id.0].skew == 0.0);
 
         let glyph_id = fonts.glyph_for_char(pingfang_upright, '永').unwrap();
         let slant_delta = |font_id| {

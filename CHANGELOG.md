@@ -37,7 +37,7 @@ Groups, in this order:
 
 ### Fixed
 
-- Show bold and bold italic text in the macOS preview even when the selected font lacks a bold face.
+- Show bold, italic and combined emphasis in the macOS preview when the font uses the same face for regular and styled text, including Weibei and Xingkai.
 - Soften search and commit fields, highlight inline rename, and remove idle button outlines in the translucent macOS sidebar.
 
 ## [0.36.2] - 2026-12-25
