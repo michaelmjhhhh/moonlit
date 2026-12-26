@@ -1477,6 +1477,7 @@ impl Workspace {
             .document
             .disk_stamp()
             .filter(|_| check && self.tab().document.path() == Some(path.as_path()));
+        let clean_board = self.tab().board.is_some() && !self.tab().document.is_dirty();
         let disk_check = expected.map(|expected| {
             let path = path.clone();
             cx.background_spawn(async move { document_file::check_disk(&path, expected) })
@@ -1494,6 +1495,17 @@ impl Workspace {
                         this.update_in(cx, |this, window, cx| {
                             this.save_task = None;
                             this.resolve_conflict(tab_id, path, changed.stamp, window, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                    Ok(DiskCheck::Unchanged(current)) if clean_board => {
+                        this.update(cx, |this, cx| {
+                            this.save_task = None;
+                            if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                tab.document.set_disk_stamp(Some(current));
+                            }
                             cx.notify();
                         })
                         .ok();
@@ -1993,7 +2005,7 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 if this.return_to_tab(tab_id, window, cx) {
                     this.confirm_discard(window, cx, move |this, window, cx| {
-                        this.create_file(path.clone(), window, cx);
+                        this.create_file(path.clone(), false, window, cx);
                     });
                 }
             })
@@ -2002,7 +2014,13 @@ impl Workspace {
         .detach();
     }
 
-    fn create_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_file(
+        &mut self,
+        path: PathBuf,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_busy() {
             return;
         }
@@ -2021,6 +2039,9 @@ impl Workspace {
                 this.set_editor_readonly(false, cx);
                 match result {
                     Ok((path, stamp)) => {
+                        if new_tab {
+                            this.new_tab(&NewTab, window, cx);
+                        }
                         let board = board::is_board(&path)
                             .then(|| board::Drawing::parse(board::EMPTY).unwrap());
                         this.show_content(DocumentFile::saved(path, stamp), "", board, window, cx);
@@ -3762,16 +3783,20 @@ impl Workspace {
         }
         let dragged = self.dragging_file.get();
         let dragging = dragged.is_some() || self.dragging_paths.get();
-        let attachment =
-            self.dragging_paths.get() || dragged.is_some_and(|kind| kind != FileKind::Markdown);
+        let attachment = |tab: &DocumentTab| {
+            self.dragging_paths.get() || dragged.is_some_and(|kind| {
+                kind != FileKind::Markdown && !(kind == FileKind::Board && tab.board.is_some())
+            })
+        };
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
         else {
             let tab_id = self.tab().id;
+            let attachment = attachment(self.tab());
             return div()
                 .relative()
                 .size_full()
                 .child(self.render_document(self.tab(), Side::Left, window, cx))
-                .when(dragging, |this| {
+                .when(dragging && (!attachment || self.tab().board.is_none()), |this| {
                     this.child(
                         div()
                             .absolute()
@@ -3796,6 +3821,7 @@ impl Workspace {
         let border = cx.theme().border;
         let pane = |tab: &DocumentTab, side: Side, cx: &mut Context<Self>| {
             let focused = side == active_side;
+            let attachment = attachment(tab);
             div()
                 .relative()
                 .size_full()
@@ -3854,7 +3880,7 @@ impl Workspace {
                         .min_h_0()
                         .child(self.render_document(tab, side, window, cx)),
                 )
-                .when(dragging, |this| {
+                .when(dragging && (!attachment || tab.board.is_none()), |this| {
                     this.child(
                         div()
                             .absolute()

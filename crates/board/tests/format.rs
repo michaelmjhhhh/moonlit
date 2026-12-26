@@ -71,3 +71,46 @@ fn editable_shapes_round_trip_and_undo() {
     loaded.apply(redo);
     assert_eq!(save(&loaded)["elements"].as_array().unwrap().len(), 6);
 }
+
+#[test]
+fn editing_wrapped_text_retains_width_and_original_content() {
+    let mut drawing = Drawing::parse(EMPTY).unwrap();
+    let id = drawing.label(None, [1., 2.], "old".into());
+    let mut doc = save(&drawing);
+    doc["elements"][0]["autoResize"] = json!(false);
+    doc["elements"][0]["width"] = json!(60);
+    let mut drawing = Drawing::parse(&doc.to_string()).unwrap();
+    let text = "a much longer line with words";
+    drawing.label(Some(&id), [0., 0.], text.into());
+    let result = save(&drawing);
+    let element = &result["elements"][0];
+    assert_eq!(element["width"], 60);
+    assert_eq!(element["originalText"], text);
+    assert!(element["text"].as_str().unwrap().contains('\n'));
+    let loaded = Drawing::parse(&result.to_string()).unwrap();
+    assert_eq!(loaded.text(&id), Some(text));
+}
+
+#[test]
+fn delete_one_binding_preserves_the_other_bindings_metadata() {
+    let mut drawing = Drawing::parse(EMPTY).unwrap();
+    let container = drawing.draw(Shape::Rect, &[[0., 0.], [100., 100.]]);
+    let first = drawing.draw(Shape::Arrow, &[[105., 50.], [180., 50.]]);
+    let second = drawing.draw(Shape::Arrow, &[[105., 70.], [180., 70.]]);
+    let mut doc = save(&drawing);
+    doc["elements"][0]["boundElements"] = json!([
+        {"type":"arrow","id":first},
+        {"type":"arrow","id":second,"extra":"keep"}
+    ]);
+    for i in 1..=2 {
+        doc["elements"][i]["startBinding"] =
+            json!({"elementId":container,"mode":"orbit","fixedPoint":[1.,0.5]});
+    }
+    let mut drawing = Drawing::parse(&doc.to_string()).unwrap();
+    drawing.delete(&first);
+    let result = save(&drawing);
+    assert_eq!(
+        result["elements"][0]["boundElements"],
+        json!([{"type":"arrow","id":second,"extra":"keep"}])
+    );
+}

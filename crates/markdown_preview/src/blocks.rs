@@ -462,6 +462,7 @@ impl<'a> BlockRenderer<'a> {
             && let Some(path) = resolve_path(image.url(), self.base_dir.map(|dir| &**dir))
             && board::is_board(&path)
         {
+            let link = link_path(image.url()).unwrap_or_else(|| path.clone());
             let id = self.next_id("drawing");
             return div()
                 .id(id)
@@ -480,7 +481,7 @@ impl<'a> BlockRenderer<'a> {
                     window.dispatch_action(
                         Box::new(crate::OpenLinkedFile {
                             path: path.clone(),
-                            link: path.clone(),
+                            link: link.clone(),
                             heading: None,
                         }),
                         cx,

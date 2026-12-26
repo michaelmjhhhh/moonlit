@@ -279,7 +279,7 @@ impl Workspace {
                 .into_iter()
                 .filter(|path| path.is_file())
                 .map(|path| {
-                    if is_inside(&path, &home) {
+                    if board::is_board(&path) || is_inside(&path, &home) {
                         return Ok(path);
                     }
                     let copy = copy_attachment(&path, &directory).map_err(|error| (path, error));

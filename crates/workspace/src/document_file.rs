@@ -172,6 +172,10 @@ impl DocumentFile {
         self.edit_revision
     }
 
+    pub fn set_drawing_revision(&mut self, revision: u64) {
+        self.edit_revision = revision;
+    }
+
     pub fn edit_revision(&self) -> u64 {
         self.edit_revision
     }

@@ -133,7 +133,11 @@ fn scan_dir(path: &Path) -> std::io::Result<DirScan> {
 }
 
 pub(super) fn markdown_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    matching_files(folder, is_markdown)
+}
+
+fn matching_files(folder: &Path, accepts: fn(&Path) -> bool) -> io::Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>, accepts: fn(&Path) -> bool) -> io::Result<()> {
         let mut dirs = Vec::new();
         let mut notes = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -145,20 +149,20 @@ pub(super) fn markdown_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 dirs.push(entry.path());
-            } else if kind.is_file() && is_markdown(Path::new(&name)) {
+            } else if kind.is_file() && accepts(Path::new(&name)) {
                 notes.push(entry.path());
             }
         }
         dirs.sort_by(|a, b| cmp_name_ascii_ci(a.file_name(), b.file_name()));
         notes.sort_by(|a, b| cmp_name_ascii_ci(a.file_name(), b.file_name()));
         for sub in dirs {
-            walk(&sub, files)?;
+            walk(&sub, files, accepts)?;
         }
         files.extend(notes);
         Ok(())
     }
     let mut files = Vec::new();
-    walk(folder, &mut files)?;
+    walk(folder, &mut files, accepts)?;
     Ok(files)
 }
 
@@ -300,8 +304,12 @@ pub(super) fn find_note(folder: &Path, link: &Path) -> Option<PathBuf> {
     if wanted.is_empty() {
         return None;
     }
-    markdown_files(folder)
-        .ok()?
+    let candidates = if board::is_board(link) {
+        matching_files(folder, board::is_board)
+    } else {
+        markdown_files(folder)
+    };
+    candidates.ok()?
         .into_iter()
         .filter(|path| {
             let relative = path.strip_prefix(folder).unwrap_or(path);

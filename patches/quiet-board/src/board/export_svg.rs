@@ -245,8 +245,8 @@ fn font_faces(elements: &[Element]) -> String {
 }
 
 /// `exportToSvg`: the non-deleted `elements` as a standalone SVG document.
-pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m: &dyn Measure, opts: &SvgExportOpts) -> String {
-    let mut live: Vec<Element> = elements.iter().filter(|e| !e.is_deleted && !is_invisibly_small_element(e)).cloned().collect();
+pub fn export_to_svg(mut live: Vec<Element>, files: &BTreeMap<String, FileData>, m: &dyn Measure, opts: &SvgExportOpts) -> String {
+    live.retain(|e| !e.is_deleted && !is_invisibly_small_element(e));
     let frame = opts.exporting_frame.as_deref().and_then(|id| live.iter().find(|e| e.id == id && e.is_frame_like())).cloned();
     if let Some(f) = &frame {
         let all: FxHashMap<&str, &Element> = live.iter().map(|e| (e.id.as_str(), e)).collect();
@@ -258,6 +258,7 @@ pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m
     let list = scene_display(&live, &map, m, &frames);
     // getRootElements: bound text goes with its container
     let roots = live.iter().filter(|e| !e.container_id().is_some_and(|c| map.has_element(c)));
+    let b = opts.area.unwrap_or_else(|| {
     let mut b = match &frame { Some(f) => get_common_bounds(std::iter::once(f), &map), None => get_common_bounds(roots, &map) };
     if frames.frame_name {
         for f in live.iter().filter(|e| e.is_frame_like()) {
@@ -266,7 +267,8 @@ pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m
         }
     }
     if live.is_empty() { b = [0., 0., 0., 0.]; }
-    if let Some(a) = opts.area { b = a; }
+    b
+    });
     let p = if frame.is_some() || opts.area.is_some() { 0. } else { opts.padding };
     let (w, h) = ((b[2] - b[0]).abs() + p * 2., (b[3] - b[1]).abs() + p * 2.);
     let offset = [-(b[0] - p), -(b[1] - p)];

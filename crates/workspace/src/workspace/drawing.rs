@@ -28,8 +28,7 @@ impl Workspace {
                 if this.is_busy() {
                     return;
                 }
-                this.new_tab(&NewTab, window, cx);
-                this.create_file(path, window, cx);
+                this.create_file(path, true, window, cx);
             })
             .ok();
         })
@@ -48,7 +47,7 @@ impl Workspace {
                 .iter_mut()
                 .find(|tab| tab.board.as_ref() == Some(&view))
             {
-                tab.document.record_edit();
+                tab.document.set_drawing_revision(view.read(cx).revision);
                 tab.text_version += 1;
                 this.update_window_title(window);
                 cx.notify();
@@ -119,8 +118,10 @@ pub(super) struct BoardView {
     tool: Tool,
     selected: Option<String>,
     gesture: Option<Gesture>,
-    undo: Vec<board::Undo>,
-    redo: Vec<board::Undo>,
+    revision: u64,
+    next_revision: u64,
+    undo: Vec<(u64, board::Undo)>,
+    redo: Vec<(u64, board::Undo)>,
     bounds: Bounds<Pixels>,
     center: XY,
     zoom: f64,
@@ -146,6 +147,8 @@ impl BoardView {
             tool: Tool::Select,
             selected: None,
             gesture: None,
+            revision: 0,
+            next_revision: 1,
             undo: vec![],
             redo: vec![],
             bounds: Bounds::default(),
@@ -164,6 +167,7 @@ impl BoardView {
         }
     }
     pub(super) fn reload(&mut self, d: Drawing, cx: &mut Context<Self>) {
+        self.task = None;
         self.drawing = d;
         self.undo.clear();
         self.tool = Tool::Select;
@@ -204,7 +208,7 @@ impl BoardView {
     }
     fn refresh(&mut self, delay: bool, cx: &mut Context<Self>) {
         cx.notify();
-        if delay && self.task.is_some() {
+        if self.task.is_some() {
             self.pending_view = true;
             return;
         }
@@ -215,7 +219,7 @@ impl BoardView {
                     .timer(Duration::from_millis(45))
                     .await;
             }
-            let Ok((drawing, area, scale, dark)) = this.update(cx, |v, _| {
+            let Ok((drawing, area, scale, dark, revision)) = this.update(cx, |v, _| {
                 v.pending_view = false;
                 let [w, h] = v.size();
                 let [x, y] = v.center;
@@ -225,6 +229,7 @@ impl BoardView {
                     [x - dx, y - dy, x + dx, y + dy],
                     v.zoom * 2.,
                     v.dark,
+                    v.revision,
                 )
             }) else {
                 return;
@@ -234,6 +239,10 @@ impl BoardView {
                 .await;
             this.update(cx, |v, cx| {
                 v.task = None;
+                if revision != v.revision || dark != v.dark {
+                    v.refresh(false, cx);
+                    return;
+                }
                 v.discard_tile(cx);
                 v.failed = frame.is_none();
                 v.tile = frame.map(|f| Tile {
@@ -265,7 +274,9 @@ impl BoardView {
         if self.undo.len() >= 100 {
             self.undo.remove(0);
         }
-        self.undo.push(edit);
+        self.undo.push((self.revision, edit));
+        self.revision = self.next_revision;
+        self.next_revision += 1;
         self.redo.clear();
         cx.emit(Changed);
         self.refresh(false, cx);
@@ -279,8 +290,9 @@ impl BoardView {
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        if let Some(next) = from.pop() {
-            to.push(self.drawing.apply(next));
+        if let Some((revision, next)) = from.pop() {
+            to.push((self.revision, self.drawing.apply(next)));
+            self.revision = revision;
             self.gesture = None;
             self.selected = None;
             cx.emit(Changed);
@@ -301,11 +313,13 @@ impl BoardView {
             .and_then(|id| self.drawing.text(id))
             .unwrap_or("")
             .to_string();
+        let source = self.drawing.clone();
         let field = cx.new(|cx| InputState::new(window, cx).default_value(value));
         let view = cx.weak_entity();
         window.open_dialog(cx, {
             let field = field.clone();
             move |dialog, _, _| {
+                let source = source.clone();
                 let (input, view, id) = (field.clone(), view.clone(), id.clone());
                 dialog
                     .title("Drawing text")
@@ -322,9 +336,21 @@ impl BoardView {
                                     .child(Button::new("apply").label("Apply").primary()),
                             ),
                     )
-                    .on_ok(move |_, _, cx| {
+                    .on_ok(move |_, window, cx| {
                         let text = input.read(cx).value().to_string();
                         if text.trim().is_empty() {
+                            return false;
+                        }
+                        if view
+                            .upgrade()
+                            .is_none_or(|view| !view.read(cx).drawing.same_snapshot(&source))
+                        {
+                            window.push_notification(
+                                Notification::warning(
+                                    "Drawing changed. Copy your text and reopen the editor.",
+                                ),
+                                cx,
+                            );
                             return false;
                         }
                         view.update(cx, |v, cx| {

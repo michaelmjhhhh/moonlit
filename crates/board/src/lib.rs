@@ -55,7 +55,8 @@ impl Measure for Metrics {
 }
 struct Source {
     raw: Value,
-    original: HashMap<String, Element>,
+    original: Arc<Vec<Element>>,
+    positions: HashMap<String, usize>,
     files: std::collections::BTreeMap<String, quiet_board::board::types::FileData>,
     background: String,
 }
@@ -145,22 +146,28 @@ impl Drawing {
             .ok_or("Invalid Excalidraw scene")?;
         let elements =
             restore::restore_elements(Some(&raw["elements"]), None, &RestoreOpts::load());
-        let original: HashMap<_, _> = elements.iter().map(|e| (e.id.clone(), e.clone())).collect();
+        let positions: HashMap<_, _> = elements
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
         let mut seen = std::collections::HashSet::new();
         let readonly = !matches!(raw["version"].as_u64(), Some(1 | 2))
-            || records.len() != original.len()
+            || records.len() != positions.len()
             || records.iter().any(|r| {
                 r["id"]
                     .as_str()
-                    .is_none_or(|id| !seen.insert(id) || !original.contains_key(id))
+                    .is_none_or(|id| !seen.insert(id) || !positions.contains_key(id))
             });
         let files = restore::restore_files(raw.get("files"));
         let background =
             restore::restore_app_state(raw.get("appState"), None).view_background_color;
+        let elements = Arc::new(elements);
         let mut d = Self {
             source: Arc::new(Source {
                 raw,
-                original,
+                original: elements.clone(),
+                positions,
                 files,
                 background,
             }),
@@ -168,7 +175,7 @@ impl Drawing {
             bounds: Default::default(),
             readonly,
         };
-        d.replace(elements);
+        d.set_elements(elements);
         Ok(d)
     }
     pub fn readonly(&self) -> bool {
@@ -185,9 +192,10 @@ impl Drawing {
             let Some(id) = record["id"].as_str() else {
                 return true;
             };
-            let Some(old) = self.source.original.get(id) else {
+            let Some(&index) = self.source.positions.get(id) else {
                 return true;
             };
+            let old = &self.source.original[index];
             let Some(&e) = current.get(id) else {
                 return old.is_deleted;
             };
@@ -197,25 +205,27 @@ impl Drawing {
             if e != old {
                 let before = element_to_value(old);
                 let after = element_to_value(e);
-                for (key, value) in after.as_object().unwrap() {
-                    if before.get(key) != Some(value) {
-                        record[key] = value.clone();
-                    }
-                }
+                patch_record(record, &before, &after);
             }
             true
         });
         records.extend(
             self.elements
                 .iter()
-                .filter(|e| !e.is_deleted && !self.source.original.contains_key(&e.id))
+                .filter(|e| !e.is_deleted && !self.source.positions.contains_key(&e.id))
                 .map(element_to_value),
         );
         serde_json::to_string_pretty(&raw)
             .map(|s| s + "\n")
             .map_err(|e| e.to_string())
     }
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.elements, &other.elements)
+    }
     fn replace(&mut self, elements: Vec<Element>) {
+        self.set_elements(Arc::new(elements));
+    }
+    fn set_elements(&mut self, elements: Arc<Vec<Element>>) {
         let map = array_to_map(&elements);
         self.bounds = Arc::new(
             elements
@@ -223,7 +233,7 @@ impl Drawing {
                 .map(|e| get_element_bounds(e, &map, false))
                 .collect(),
         );
-        self.elements = Arc::new(elements);
+        self.elements = elements;
     }
     pub fn extent(&self) -> Rect {
         let mut b = [
@@ -262,6 +272,9 @@ impl Drawing {
         for (e, b) in self.elements.iter().zip(self.bounds.iter()).rev() {
             if e.is_deleted
                 || e.locked
+                || e.container_id()
+                    .and_then(|id| map.get(id))
+                    .is_some_and(|c| c.locked)
                 || p[0] < b[0] - t
                 || p[0] > b[2] + t
                 || p[1] < b[1] - t
@@ -337,35 +350,50 @@ impl Drawing {
             .map(|t| t.original_text.as_str())
     }
     pub fn label(&mut self, id: Option<&str>, [x, y]: Point, text: String) -> String {
-        let mut opts = TextOpts {
-            text,
-            ..Default::default()
-        };
-        if let Some(i) = self
+        use quiet_board::board::text::{redraw_text_bounding_box, refresh_text_dimensions};
+        let Some(i) = self
             .elements
             .iter()
-            .position(|e| Some(e.id.as_str()) == id && e.is_text())
-        {
-            let mut els = (*self.elements).clone();
-            let e = &mut els[i];
-            let t = e.text().unwrap();
-            opts.font_size = Some(t.font_size);
-            opts.font_family = Some(t.font_family);
-            opts.line_height = Some(t.line_height);
-            let measured = new_text_element(opts, ElementOpts::at(x, y), &Metrics);
-            mutate_element(e, |e| {
-                e.width = measured.width;
-                e.height = measured.height;
-                let t = e.text_mut().unwrap();
-                t.text = measured.text().unwrap().text.clone();
-                t.original_text = t.text.clone()
-            });
-            let id = e.id.clone();
-            self.replace(els);
-            id
-        } else {
-            self.add(new_text_element(opts, ElementOpts::at(x, y), &Metrics))
+            .position(|e| Some(e.id.as_str()) == id && e.is_text() && !e.is_deleted)
+        else {
+            return self.add(new_text_element(
+                TextOpts {
+                    text,
+                    ..Default::default()
+                },
+                ElementOpts::at(x, y),
+                &Metrics,
+            ));
+        };
+        let old = &self.elements[i];
+        let id = old.id.clone();
+        if self.text(&id) == Some(&text) {
+            return id;
         }
+        let mut els = (*self.elements).clone();
+        if let Some(container) = old.container_id() {
+            mutate_element(&mut els[i], |e| {
+                let t = e.text_mut().unwrap();
+                t.text = text.clone();
+                t.original_text = text;
+            });
+            let label = els[i].clone();
+            redraw_text_bounding_box(&mut els, &label, Some(container), &Metrics);
+        } else if let Some(dims) = refresh_text_dimensions(
+            old,
+            None,
+            &array_to_map(&self.elements),
+            Some(&text),
+            None,
+            &Metrics,
+        ) {
+            mutate_element(&mut els[i], |e| {
+                dims.apply(e);
+                e.text_mut().unwrap().original_text = text;
+            });
+        }
+        self.replace(els);
+        id
     }
     pub fn translate(&mut self, id: &str, delta: Point) {
         let mut scene = Scene::new((*self.elements).clone());
@@ -410,15 +438,16 @@ impl Drawing {
             .iter()
             .zip(self.bounds.iter())
             .filter(|(e, t)| {
-                e.is_frame_like()
-                    || e.has_bound_text()
-                    || e.container_id().is_some()
-                    || t[0] <= r && t[1] <= b && t[2] >= x && t[3] >= y
+                !e.is_deleted
+                    && (e.is_frame_like()
+                        || e.has_bound_text()
+                        || e.container_id().is_some()
+                        || t[0] <= r + 36. && t[1] <= b + 36. && t[2] >= x - 36. && t[3] >= y - 36.)
             })
             .map(|(e, _)| e.clone())
             .collect();
         let svg = export_to_svg(
-            &visible,
+            visible,
             &self.source.files,
             &Metrics,
             &SvgExportOpts {
@@ -457,5 +486,47 @@ impl Drawing {
             px.swap(0, 2);
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
+    }
+}
+
+fn patch_record(record: &mut Value, before: &Value, after: &Value) {
+    if before == after {
+        return;
+    }
+    if let (Some(fields), Some(old), Some(new)) = (
+        record.as_object_mut(),
+        before.as_object(),
+        after.as_object(),
+    ) {
+        for key in old.keys().filter(|key| !new.contains_key(*key)) {
+            fields.remove(key);
+        }
+        for (key, value) in new {
+            if old.get(key) == Some(value) {
+                continue;
+            }
+            if let (Some(previous), Some(existing)) = (old.get(key), fields.get_mut(key)) {
+                patch_record(existing, previous, value);
+            } else {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+    } else if let (Some(existing), Some(items)) = (record.as_array(), after.as_array())
+        && !items.is_empty()
+        && items.iter().all(|item| item["id"].is_string())
+    {
+        let mut updated = items.clone();
+        for item in &mut updated {
+            if let Some(original) = existing.iter().find(|e| e["id"] == item["id"]) {
+                let mut combined = original.clone();
+                if let Some(fields) = combined.as_object_mut() {
+                    fields.extend(item.as_object().unwrap().clone());
+                    *item = combined;
+                }
+            }
+        }
+        *record = Value::Array(updated);
+    } else {
+        *record = after.clone();
     }
 }

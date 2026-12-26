@@ -156,10 +156,11 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
-        if tab.document.path() != Some(path)
-            || tab.document.disk_stamp() != Some(stamp)
-            || tab.take_in.is_some()
-        {
+        if tab.document.path() != Some(path) || tab.document.disk_stamp() != Some(stamp) {
+            return;
+        }
+        if tab.take_in.is_some() {
+            self.check_open_files_later(window, cx);
             return;
         }
         match found {
@@ -202,6 +203,8 @@ impl Workspace {
         let tab = &mut self.tabs[ix];
         if let Some(view) = tab.board.clone() {
             let (version, id) = (tab.text_version, tab.id);
+            let path = tab.document.path().map(Path::to_path_buf);
+            let previous = tab.document.disk_stamp();
             let load = cx.background_spawn(async move { board::Drawing::parse(&text) });
             tab.take_in = Some(cx.spawn_in(window, async move |this, cx| {
                 let result = load.await;
@@ -211,6 +214,8 @@ impl Workspace {
                     };
                     tab.take_in = None;
                     if tab.text_version != version
+                        || tab.document.path() != path.as_deref()
+                        || tab.document.disk_stamp() != previous
                         || tab.board.as_ref() != Some(&view)
                         || (tab.document.is_dirty() && !discard_edits)
                     {
@@ -228,10 +233,15 @@ impl Workspace {
                             this.update_window_title(window);
                             cx.notify();
                         }
-                        Err(e) => window.push_notification(
-                            Notification::error(format!("Couldn’t reload drawing. {e}")),
-                            cx,
-                        ),
+                        Err(e) => {
+                            if stamp.is_none() || tab.noticed_change != stamp || discard_edits {
+                                tab.noticed_change = stamp;
+                                window.push_notification(
+                                    Notification::error(format!("Couldn’t reload drawing. {e}")),
+                                    cx,
+                                );
+                            }
+                        }
                     }
                 })
                 .ok();
@@ -363,7 +373,11 @@ impl Workspace {
                         if (discard_edits || !tab.document.is_dirty())
                             && tab.document.path() == Some(path.as_path()) =>
                     {
+                        let drawing = tab.board.is_some();
                         this.take_in(ix, text, stamp, discard_edits, window, cx);
+                        if drawing {
+                            return;
+                        }
                         let message = if discard_edits {
                             format!("Moonlit now shows “{name}” as saved by the other app.")
                         } else {
