@@ -18,6 +18,8 @@ Write on the left, read on the right, or go full screen with nothing but the tex
 
 [Website](https://michaelmjhhhh.github.io/moonlit/index.html) · [**Download**](https://github.com/michaelmjhhhh/moonlit/releases/latest) · [Shortcuts](#keyboard-shortcuts) · [Build](#build-from-source) · [Changelog](CHANGELOG.md)
 
+<img src="assets/moonlit-demo.png" width="100%" alt="Moonlit in Split view with the Field Notes sidebar, Blue Hour Markdown source, and a live preview of a lake illustration, exposure table, tip, and checklist.">
+
 </div>
 
 ---
