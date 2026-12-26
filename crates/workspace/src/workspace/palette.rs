@@ -92,6 +92,7 @@ fn commands(is_dark: bool) -> Vec<Entry> {
             Box::new(super::GoForward)
         }),
         command("New File", "新建文件", || Box::new(NewFile)),
+        command("New Drawing", "新建画板", || Box::new(super::NewBoard)),
         command("Home", "folders library 首页 主页 文件夹", || {
             Box::new(ToggleHome)
         }),

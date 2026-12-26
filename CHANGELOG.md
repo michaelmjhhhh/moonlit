@@ -33,6 +33,12 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Create, open and edit Excalidraw drawings in Moonlit. Press ⌘S to save changes to the original file.
+- Embed a drawing with `![Sketch](sketch.excalidraw)` and click the preview to edit it in a separate tab.
+- Drag a drawing into a note to reference the original file, including drawings outside the current folder.
+
 ## [0.37.0] - 2026-12-26
 
 ### Highlights

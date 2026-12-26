@@ -156,10 +156,11 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
-        if tab.document.path() != Some(path)
-            || tab.document.disk_stamp() != Some(stamp)
-            || tab.take_in.is_some()
-        {
+        if tab.document.path() != Some(path) || tab.document.disk_stamp() != Some(stamp) {
+            return;
+        }
+        if tab.take_in.is_some() {
+            self.check_open_files_later(window, cx);
             return;
         }
         match found {
@@ -200,6 +201,53 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tab = &mut self.tabs[ix];
+        if let Some(view) = tab.board.clone() {
+            let (version, id) = (tab.text_version, tab.id);
+            let path = tab.document.path().map(Path::to_path_buf);
+            let previous = tab.document.disk_stamp();
+            let load = cx.background_spawn(async move { board::Drawing::parse(&text) });
+            tab.take_in = Some(cx.spawn_in(window, async move |this, cx| {
+                let result = load.await;
+                this.update_in(cx, |this, window, cx| {
+                    let Some(tab) = this.tabs.iter_mut().find(|t| t.id == id) else {
+                        return;
+                    };
+                    tab.take_in = None;
+                    if tab.text_version != version
+                        || tab.document.path() != path.as_deref()
+                        || tab.document.disk_stamp() != previous
+                        || tab.board.as_ref() != Some(&view)
+                        || (tab.document.is_dirty() && !discard_edits)
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(d) => {
+                            view.update(cx, |v, cx| v.reload(d, cx));
+                            tab.text_version += 1;
+                            tab.document.set_disk_stamp(stamp);
+                            tab.noticed_change = None;
+                            tab.document
+                                .record_saved_revision(tab.document.edit_revision());
+                            this.refresh_boards(cx);
+                            this.update_window_title(window);
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            if stamp.is_none() || tab.noticed_change != stamp || discard_edits {
+                                tab.noticed_change = stamp;
+                                window.push_notification(
+                                    Notification::error(format!("Couldn’t reload drawing. {e}")),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                })
+                .ok();
+            }));
+            return;
+        }
         let (id, version) = (tab.id, tab.text_version);
         let source = tab.editor.read(cx).text().clone();
         let diff = cx.background_spawn(async move {
@@ -325,7 +373,11 @@ impl Workspace {
                         if (discard_edits || !tab.document.is_dirty())
                             && tab.document.path() == Some(path.as_path()) =>
                     {
+                        let drawing = tab.board.is_some();
                         this.take_in(ix, text, stamp, discard_edits, window, cx);
+                        if drawing {
+                            return;
+                        }
                         let message = if discard_edits {
                             format!("Moonlit now shows “{name}” as saved by the other app.")
                         } else {

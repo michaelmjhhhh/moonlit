@@ -255,3 +255,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 2. **No ad-hoc shadows.** Always call a named shadow helper from `crates/workspace/src/chrome.rs`. If a new elevation level is genuinely needed, add a helper in `chrome.rs` with tuned light and dark recipes and document it in Section 4.
 3. **Reuse chrome geometry constants.** Reference `chrome::label_size()`, `chrome::status_size()`, `chrome::SIDEBAR_*`, `chrome::TAB_HEIGHT_REMS`, `chrome::PANE_HEADER_REMS`, and `theme.radius` / `theme.radius_lg` instead of repeating pixel sizes.
 4. **Keep this doc in sync.** Any PR that changes `moonlit.json`, `chrome.rs`, window chrome geometry, derived theme mappings (`blocks.rs`, `mermaid.rs`, `history.rs`), or preview block tokens must update `docs/design-system.md` in the same change and verify both Moonlit Light and Moonlit Dark.
+
+## Native drawing tabs
+
+Drawing tabs fill the document pane. A centered tool strip sits above the canvas, with zoom at the lower left and history and deletion at the lower right. The strips use the theme’s popover surface, large radius and shared floating surface shadow. The selected tool uses the primary color with a 13% tint. Selection outlines and the live stroke preview use the same primary color. Drawing colors come from the document. The Excalidraw dark filter applies only when rendering, including embedded previews, and leaves the saved colors unchanged.

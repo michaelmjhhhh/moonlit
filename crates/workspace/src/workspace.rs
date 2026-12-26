@@ -62,6 +62,7 @@ use crate::word_count::WordCount;
 mod attachments;
 mod changes;
 mod disk;
+mod drawing;
 pub(crate) mod folder_switcher;
 mod history;
 pub(crate) mod home;
@@ -108,6 +109,7 @@ gpui_kit::actions!(
     workspace,
     [
         NewFile,
+        NewBoard,
         MarkdownBasics,
         UsingMoonlit,
         NewTab,
@@ -262,10 +264,13 @@ struct Renaming {
 impl Renaming {
     fn new_name(&self, cx: &gpui_kit::App) -> String {
         let typed = self.input.read(cx).value().trim().to_string();
+        let has_extension = if board::is_board(&self.path) {
+            board::is_board(Path::new(&typed))
+        } else {
+            is_markdown(Path::new(&typed))
+        };
         match &self.extension {
-            Some(extension) if !typed.is_empty() && !is_markdown(Path::new(&typed)) => {
-                typed + extension
-            }
+            Some(extension) if !typed.is_empty() && !has_extension => typed + extension,
             _ => typed,
         }
     }
@@ -439,7 +444,7 @@ impl Workspace {
                     .selected_entry()
                     .filter(|entry| !entry.is_folder() && !entry.is_disabled())
                     .map(|entry| PathBuf::from(entry.item().id.as_ref()))
-                    .filter(|path| is_markdown(path));
+                    .filter(|path| is_markdown(path) || board::is_board(path));
                 if let Some(path) = path {
                     this.open_tree_file(path, window, cx);
                 }
@@ -638,6 +643,8 @@ impl Workspace {
             self.settings.read(cx).focus_handle(cx).focus(window, cx);
         } else if self.home_open {
             self.home.update(cx, |home, cx| home.focus(window, cx));
+        } else if let Some(board) = &self.tab().board {
+            board.read(cx).focus.clone().focus(window, cx);
         } else if self.layout.shows_editor() {
             self.tab()
                 .editor
@@ -822,7 +829,12 @@ impl Workspace {
             let path = path.clone();
             async move {
                 let path = std::fs::canonicalize(path)?;
-                document_file::read_with_stamp(&path).map(|(text, stamp)| (path, text, stamp))
+                let (text, stamp) = document_file::read_with_stamp(&path)?;
+                let board = board::is_board(&path)
+                    .then(|| board::Drawing::parse(&text))
+                    .transpose()
+                    .map_err(std::io::Error::other)?;
+                Ok::<_, std::io::Error>((path, text, stamp, board))
             }
         });
         self.set_editor_readonly(true, cx);
@@ -832,13 +844,19 @@ impl Workspace {
                 this.load_task = None;
                 this.set_editor_readonly(false, cx);
                 match result {
-                    Ok((path, _, _)) if this.has_open_file(&path) => {
+                    Ok((path, _, _, _)) if this.has_open_file(&path) => {
                         this.select_note(path, target, window, cx);
                     }
-                    Ok((path, text, stamp)) => {
+                    Ok((path, text, stamp, board)) => {
                         let leaving_home = this.home_open;
                         let previous_focus = match target {
-                            NoteTarget::Current if !leaving_home => window.focused(cx),
+                            NoteTarget::Current
+                                if !leaving_home
+                                    && board.is_none()
+                                    && this.tab().board.is_none() =>
+                            {
+                                window.focused(cx)
+                            }
                             NoteTarget::Current => None,
                             NoteTarget::Tab | NoteTarget::Beside => {
                                 if this.is_busy() {
@@ -848,7 +866,13 @@ impl Workspace {
                                 None
                             }
                         };
-                        this.show_document(DocumentFile::saved(path, stamp), &text, window, cx);
+                        this.show_content(
+                            DocumentFile::saved(path, stamp),
+                            &text,
+                            board,
+                            window,
+                            cx,
+                        );
                         if let Some(focus) = previous_focus {
                             focus.focus(window, cx);
                         }
@@ -905,6 +929,12 @@ impl Workspace {
     }
 
     fn set_editor_readonly(&self, readonly: bool, cx: &mut Context<Self>) {
+        if let Some(board) = &self.tab().board {
+            board.update(cx, |v, cx| {
+                v.busy = readonly;
+                cx.notify()
+            });
+        }
         self.tab()
             .editor_pane
             .update(cx, |pane, cx| pane.set_readonly(readonly, cx));
@@ -929,6 +959,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_content(document, text, None, window, cx)
+    }
+    fn show_content(
+        &mut self,
+        document: DocumentFile,
+        text: &str,
+        board: Option<board::Drawing>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = if board.is_some() { "" } else { text };
+        let view = board.map(|d| self.make_board(d, window, cx));
+        self.tab_mut().board = view;
         self.folder_restore_pending = false;
         self.close_home_quietly(cx);
         self.tab()
@@ -950,6 +993,7 @@ impl Workspace {
         tab.external_edit = None;
         tab.revealed_cursor = None;
         tab.text_version += 1;
+        self.sync_previews(cx);
         self.watch_open_files(window, cx);
         self.lint_visible_tabs(cx);
         self.record_visit();
@@ -974,6 +1018,9 @@ impl Workspace {
             return;
         };
         let tab = &mut self.tabs[ix];
+        if tab.board.is_some() {
+            return;
+        }
         let external = tab.external_edit.take() == Some(editor.read(cx).text().len());
         let was_dirty = tab.document.is_dirty();
         if !external {
@@ -1022,7 +1069,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tab().editor != editor {
+        if self.tab().board.is_some() || self.tab().editor != editor {
             return;
         }
         self.count_selection(cx);
@@ -1288,6 +1335,13 @@ impl Workspace {
     }
 
     fn prompt_export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().board.is_some() {
+            window.push_notification(
+                Notification::info("Markdown export is unavailable for drawings."),
+                cx,
+            );
+            return;
+        }
         if self.export_task.is_some() || self.is_loading() {
             return;
         }
@@ -1382,6 +1436,22 @@ impl Workspace {
             return;
         }
         let tab_id = self.tab().id;
+        if self.tab().board.is_some() != board::is_board(&path) {
+            window.push_notification(
+                Notification::error("Keep the original document format when saving."),
+                cx,
+            );
+            return;
+        }
+        if self
+            .tab()
+            .board
+            .as_ref()
+            .is_some_and(|v| v.read(cx).drawing.readonly())
+        {
+            window.push_notification(Notification::warning("This drawing is read-only."), cx);
+            return;
+        }
         let mut replaced_tab = None;
         if self.tab().document.path() != Some(path.as_path())
             && let Ok(target) = std::fs::canonicalize(&path)
@@ -1407,11 +1477,16 @@ impl Workspace {
             .document
             .disk_stamp()
             .filter(|_| check && self.tab().document.path() == Some(path.as_path()));
+        let clean_board = self.tab().board.is_some() && !self.tab().document.is_dirty();
         let disk_check = expected.map(|expected| {
             let path = path.clone();
             cx.background_spawn(async move { document_file::check_disk(&path, expected) })
         });
-        let fix = self.fix_before_save(tab_id, &path, cx);
+        let fix = if self.tab().board.is_none() {
+            self.fix_before_save(tab_id, &path, cx)
+        } else {
+            None
+        };
         let version = self.tab().text_version;
         self.save_task = Some(cx.spawn_in(window, async move |this, cx| {
             if let Some(disk_check) = disk_check {
@@ -1420,6 +1495,17 @@ impl Workspace {
                         this.update_in(cx, |this, window, cx| {
                             this.save_task = None;
                             this.resolve_conflict(tab_id, path, changed.stamp, window, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                    Ok(DiskCheck::Unchanged(current)) if clean_board => {
+                        this.update(cx, |this, cx| {
+                            this.save_task = None;
+                            if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                tab.document.set_disk_stamp(Some(current));
+                            }
                             cx.notify();
                         })
                         .ok();
@@ -1439,17 +1525,24 @@ impl Workspace {
             let read = this.update(cx, |this, cx| {
                 let tab = this.tabs.iter().find(|tab| tab.id == tab_id)?;
                 let text = tab.editor.read(cx).text().clone();
-                Some((tab.document.edit_revision(), text))
+                Some((
+                    tab.document.edit_revision(),
+                    text,
+                    tab.board.as_ref().map(|v| v.read(cx).drawing.clone()),
+                ))
             });
-            let Ok(Some((revision, text))) = read else {
+            let Ok(Some((revision, text, drawing))) = read else {
                 this.update(cx, |this, _| this.save_task = None).ok();
                 return;
             };
             let write = cx.background_spawn({
                 let path = path.clone();
                 async move {
-                    let stamp =
-                        document_file::write_unless_changed(&path, &text.to_string(), expected)?;
+                    let contents = match drawing {
+                        Some(d) => d.serialize().map_err(std::io::Error::other)?,
+                        None => text.to_string(),
+                    };
+                    let stamp = document_file::write_unless_changed(&path, &contents, expected)?;
                     Ok::<_, WriteError>((std::fs::canonicalize(path)?, stamp))
                 }
             });
@@ -1458,6 +1551,9 @@ impl Workspace {
                 this.save_task = None;
                 match result {
                     Ok((path, stamp)) => {
+                        if board::is_board(&path) {
+                            this.refresh_boards(cx);
+                        }
                         let same_existing_path = this
                             .tabs
                             .iter()
@@ -1608,6 +1704,10 @@ impl Workspace {
         if let Some(ix) = self.tab_index_of_path(&path) {
             self.activate_tab(ix, window, cx);
             self.reveal_pending_heading(window, cx);
+            return;
+        }
+        if board::is_board(&path) {
+            self.open_note(path, NoteTarget::Tab, window, cx);
             return;
         }
         if self.tab().document.is_dirty() {
@@ -1897,7 +1997,7 @@ impl Workspace {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
             };
-            if !is_markdown(&path) {
+            if !is_markdown(&path) && !board::is_board(&path) {
                 let mut name = path.as_os_str().to_os_string();
                 name.push(".md");
                 path = name.into();
@@ -1905,7 +2005,7 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| {
                 if this.return_to_tab(tab_id, window, cx) {
                     this.confirm_discard(window, cx, move |this, window, cx| {
-                        this.create_file(path.clone(), window, cx);
+                        this.create_file(path.clone(), false, window, cx);
                     });
                 }
             })
@@ -1914,7 +2014,13 @@ impl Workspace {
         .detach();
     }
 
-    fn create_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_file(
+        &mut self,
+        path: PathBuf,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_busy() {
             return;
         }
@@ -1933,7 +2039,12 @@ impl Workspace {
                 this.set_editor_readonly(false, cx);
                 match result {
                     Ok((path, stamp)) => {
-                        this.show_document(DocumentFile::saved(path, stamp), "", window, cx);
+                        if new_tab {
+                            this.new_tab(&NewTab, window, cx);
+                        }
+                        let board = board::is_board(&path)
+                            .then(|| board::Drawing::parse(board::EMPTY).unwrap());
+                        this.show_content(DocumentFile::saved(path, stamp), "", board, window, cx);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
                     Err(error) => window.push_notification(
@@ -2197,7 +2308,7 @@ impl Workspace {
         }
         self.commit_rename(false, window, cx);
         let name = file_name(&path);
-        let (stem, extension) = if is_dir || !is_markdown(&path) {
+        let (stem, extension) = if is_dir || !(is_markdown(&path) || board::is_board(&path)) {
             (name, None)
         } else {
             split_extension(&name)
@@ -3494,6 +3605,7 @@ impl Workspace {
                                 .p_0p5()
                                 .rounded(theme.radius)
                                 .bg(segment_track_bg)
+                                .when(self.tab().board.is_some(), |el| el.hidden())
                                 .children(LayoutMode::ALL.map(|mode| {
                                     let current = !self.showing_diff() && mode == self.layout;
                                     crate::chrome::icon_button(
@@ -3671,16 +3783,20 @@ impl Workspace {
         }
         let dragged = self.dragging_file.get();
         let dragging = dragged.is_some() || self.dragging_paths.get();
-        let attachment =
-            self.dragging_paths.get() || dragged.is_some_and(|kind| kind != FileKind::Markdown);
+        let attachment = |tab: &DocumentTab| {
+            self.dragging_paths.get() || dragged.is_some_and(|kind| {
+                kind != FileKind::Markdown && !(kind == FileKind::Board && tab.board.is_some())
+            })
+        };
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
         else {
             let tab_id = self.tab().id;
+            let attachment = attachment(self.tab());
             return div()
                 .relative()
                 .size_full()
                 .child(self.render_document(self.tab(), Side::Left, window, cx))
-                .when(dragging, |this| {
+                .when(dragging && (!attachment || self.tab().board.is_none()), |this| {
                     this.child(
                         div()
                             .absolute()
@@ -3705,6 +3821,7 @@ impl Workspace {
         let border = cx.theme().border;
         let pane = |tab: &DocumentTab, side: Side, cx: &mut Context<Self>| {
             let focused = side == active_side;
+            let attachment = attachment(tab);
             div()
                 .relative()
                 .size_full()
@@ -3763,7 +3880,7 @@ impl Workspace {
                         .min_h_0()
                         .child(self.render_document(tab, side, window, cx)),
                 )
-                .when(dragging, |this| {
+                .when(dragging && (!attachment || tab.board.is_none()), |this| {
                     this.child(
                         div()
                             .absolute()
@@ -3801,6 +3918,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(view) = &tab.board {
+            return view.clone().into_any_element();
+        }
         let beside_other = self.other_pane_tab().is_some();
         let min_pane_width = window.rem_size()
             * if beside_other {
@@ -3909,6 +4029,9 @@ impl Workspace {
         } else {
             let panes = (!self.showing_diff()).then(|| self.render_documents(window, cx));
             let (header, panes, footer) = match panes {
+                Some(panes) if self.tab().board.is_some() => {
+                    (None, panes, div().into_any_element())
+                }
                 Some(panes) => (None, panes, self.render_sheet_footer(cx).into_any_element()),
                 None => (
                     Some(self.render_diff_header(window, cx)),
@@ -4103,6 +4226,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &UsingMoonlit, window, cx| {
                 this.open_guide(USING_MOONLIT, window, cx);
             }))
+            .on_action(cx.listener(Self::new_board))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::reopen_closed_tab))
@@ -4355,6 +4479,9 @@ fn name_problem(directory: &Path, name: &str) -> Option<SharedString> {
 }
 
 fn rename_problem(path: &Path, name: &str, is_dir: bool) -> Option<SharedString> {
+    if !is_dir && board::is_board(path) != board::is_board(Path::new(name)) {
+        return Some("Keep the original drawing format.".into());
+    }
     if let Some(error) = name_error(name, is_dir) {
         return Some(error.into());
     }

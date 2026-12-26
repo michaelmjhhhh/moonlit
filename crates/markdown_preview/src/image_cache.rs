@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use crate::image_decode;
+use gpui_kit::component::ActiveTheme as _;
 
 const DECODED_BYTE_BUDGET: usize = 64 * 1024 * 1024;
 const ENTRY_BUDGET: usize = 128;
@@ -46,6 +47,7 @@ pub struct PreviewImageCache {
     total_bytes: usize,
     loading_count: usize,
     frame: u64,
+    dark: bool,
 }
 
 impl PreviewImageCache {
@@ -56,6 +58,7 @@ impl PreviewImageCache {
             total_bytes: 0,
             loading_count: 0,
             frame: 0,
+            dark: cx.theme().is_dark(),
         });
         cx.observe_release(&cache, |cache, cx| cache.clear(cx))
             .detach();
@@ -77,6 +80,22 @@ impl PreviewImageCache {
                 }
             });
         }
+    }
+
+    pub(crate) fn invalidate_drawings(&mut self, cx: &mut App) {
+        self.entries.retain(|resource, entry| {
+            if !matches!(resource,Resource::Path(path) if board::is_board(path)) {
+                return true;
+            }
+            self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+            if matches!(entry.state, State::Loading(_)) {
+                self.loading_count = self.loading_count.saturating_sub(1);
+            }
+            if let Some(image) = entry.image() {
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+            false
+        });
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -128,10 +147,15 @@ impl PreviewImageCache {
 
     fn decode_local(&self, resource: Resource, path: PathBuf, cx: &mut App) -> Task<()> {
         let this = self.this.clone();
+        let dark = self.dark;
         cx.spawn(async move |cx| {
             let decoded = cx
                 .background_spawn(async move {
-                    image_decode::decode_fitted(&path, MAX_DECODED_WIDTH)
+                    if board::is_board(&path) {
+                        image_decode::drawing(&path, MAX_DECODED_WIDTH, dark)
+                    } else {
+                        image_decode::decode_fitted(&path, MAX_DECODED_WIDTH)
+                    }
                 })
                 .await;
             this.update(cx, |cache, cx| {
@@ -210,6 +234,10 @@ impl ImageCache for PreviewImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<LoadResult> {
+        if self.dark != cx.theme().is_dark() {
+            self.dark = cx.theme().is_dark();
+            self.invalidate_drawings(cx);
+        }
         let frame = self.frame;
         if !self.entries.contains_key(resource) {
             if let Resource::Path(path) = resource {

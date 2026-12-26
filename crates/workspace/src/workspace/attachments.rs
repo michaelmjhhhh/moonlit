@@ -29,7 +29,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match file_kind(&path) {
-            Some(FileKind::Markdown) => self.open_tree_file(path, window, cx),
+            Some(FileKind::Markdown | FileKind::Board) => self.open_tree_file(path, window, cx),
             Some(FileKind::Image) => self.view_image(path, window, cx),
             Some(FileKind::Attachment(_)) => cx.open_with_system(&path),
             None => {}
@@ -87,7 +87,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let block = file_kind(target) == Some(FileKind::Image);
+        let block = matches!(file_kind(target), Some(FileKind::Image | FileKind::Board));
         let targets = [target.to_path_buf()];
         self.insert_links(
             tab_id,
@@ -114,7 +114,7 @@ impl Workspace {
         let Some(editor) = self
             .tabs
             .iter()
-            .find(|tab| tab.id == tab_id)
+            .find(|tab| tab.id == tab_id && tab.board.is_none())
             .map(|tab| tab.editor.clone())
         else {
             return;
@@ -279,7 +279,7 @@ impl Workspace {
                 .into_iter()
                 .filter(|path| path.is_file())
                 .map(|path| {
-                    if is_inside(&path, &home) {
+                    if board::is_board(&path) || is_inside(&path, &home) {
                         return Ok(path);
                     }
                     let copy = copy_attachment(&path, &directory).map_err(|error| (path, error));

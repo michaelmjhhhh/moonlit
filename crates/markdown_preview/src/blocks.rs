@@ -458,6 +458,37 @@ impl<'a> BlockRenderer<'a> {
                 )
                 .into_any_element()
         };
+        if !has_scheme(image.url())
+            && let Some(path) = resolve_path(image.url(), self.base_dir.map(|dir| &**dir))
+            && board::is_board(&path)
+        {
+            let link = link_path(image.url()).unwrap_or_else(|| path.clone());
+            let id = self.next_id("drawing");
+            return div()
+                .id(id)
+                .cursor_pointer()
+                .max_w_full()
+                .rounded(radius)
+                .overflow_hidden()
+                .child(
+                    img(path.clone())
+                        .image_cache(self.image_cache)
+                        .max_w_full()
+                        .object_fit(ObjectFit::ScaleDown)
+                        .with_fallback(fallback),
+                )
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(
+                        Box::new(crate::OpenLinkedFile {
+                            path: path.clone(),
+                            link: link.clone(),
+                            heading: None,
+                        }),
+                        cx,
+                    )
+                })
+                .into_any_element();
+        }
         match resolve_image(image.url(), self.base_dir.map(|dir| &**dir)) {
             Some(source) => img(source)
                 .image_cache(self.image_cache)
@@ -1498,7 +1529,7 @@ fn open_link(
     let Some(link) = link_path(url) else {
         return;
     };
-    if is_markdown_path(&link) {
+    if is_markdown_path(&link) || board::is_board(&link) {
         let path = resolve_path(url, base_dir).unwrap_or_else(|| link.clone());
         let heading = url
             .split_once('#')

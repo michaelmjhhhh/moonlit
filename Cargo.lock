@@ -690,6 +690,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "board"
+version = "0.37.0"
+dependencies = [
+ "image",
+ "quiet_board",
+ "resvg 0.46.0",
+ "serde_json",
+ "unicode-width",
+]
+
+[[package]]
 name = "borsh"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4218,6 +4229,7 @@ name = "markdown_preview"
 version = "0.37.0"
 dependencies = [
  "anyhow",
+ "board",
  "foldhash 0.2.0",
  "gpui-kit",
  "image",
@@ -6090,6 +6102,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "quiet_board"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "regex",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "web-time",
 ]
 
 [[package]]
@@ -8184,6 +8209,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
 name = "unicode-properties"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8593,6 +8627,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
+ "serde",
  "wasm-bindgen",
 ]
 
@@ -9472,6 +9507,7 @@ version = "0.37.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "board",
  "chrono",
  "export",
  "futures",

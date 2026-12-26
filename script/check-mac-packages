@@ -7,6 +7,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/script" "$work/assets/icon"
 cp script/{appcast,bundle-mac,fetch-sparkle,release-notes} "$work/script/"
 cp assets/icon/Moonlit.icns "$work/assets/icon/"
+mkdir -p "$work/patches/quiet-board"
+cp patches/quiet-board/{NOTICE.md,OFL.txt} "$work/patches/quiet-board/"
 cd "$work"
 printf 'version = "1.2.3"\n' > Cargo.toml
 printf '## [1.2.3]\n\n- Test update.\n' > CHANGELOG.md
@@ -47,6 +49,10 @@ for arch, item in zip(("arm64", "x86_64"), items):
     subprocess.run(["hdiutil", "verify", f"dist/{stem}.dmg"], check=True)
     subprocess.run(["ditto", "-x", "-k", archive, arch], check=True)
     app = Path(arch) / "Moonlit.app"
+    resources = app / "Contents/Resources"
+    assert "s1dashu" in (resources / "Board-Notices.md").read_text()
+    assert "Excalidraw" in (resources / "Board-Notices.md").read_text()
+    assert "Excalifont" in (resources / "Board-Fonts.txt").read_text()
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     binary = app / "Contents/MacOS/moonlit"
     assert subprocess.check_output(["lipo", "-archs", binary], text=True).strip() == arch
