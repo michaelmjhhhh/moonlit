@@ -5,23 +5,9 @@ cd "$(dirname "$0")/.."
 
 : "${SPARKLE_ED_PRIVATE_KEY:?SPARKLE_ED_PRIVATE_KEY must hold the EdDSA private key}"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-zip_name="Moonlit-$version-macos.zip"
-zip="dist/$zip_name"
 feed="dist/appcast.xml"
 repo="https://github.com/michaelmjhhhh/moonlit"
-url="${NEON_APPCAST_DOWNLOAD_URL:-$repo/releases/download/v$version/$zip_name}"
-minimum_system=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" dist/Moonlit.app/Contents/Info.plist)
-
-if [ ! -f "$zip" ]; then
-    echo "$zip not found; run script/bundle-mac first" >&2
-    exit 1
-fi
-
 sign_update="$(script/fetch-sparkle)/bin/sign_update"
-signature=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file - -p "$zip")
-length=$(stat -f %z "$zip")
-
-public_key=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" dist/Moonlit.app/Contents/Info.plist)
 verifier=$(mktemp -d)
 trap 'rm -rf "$verifier"' EXIT
 cat > "$verifier/verify.swift" <<'SWIFT'
@@ -33,11 +19,6 @@ let key = try Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded
 let archive = try Data(contentsOf: URL(fileURLWithPath: args[2]))
 exit(key.isValidSignature(Data(base64Encoded: args[3])!, for: archive) ? 0 : 1)
 SWIFT
-if ! swift "$verifier/verify.swift" "$public_key" "$zip" "$signature"; then
-    echo "SPARKLE_ED_PRIVATE_KEY does not match SUPublicEDKey in Moonlit.app" >&2
-    exit 1
-fi
-
 notes=$(script/release-notes "$version")
 if [[ "$notes" == *"]]>"* ]]; then
     echo "the release notes contain ]]>, which would end the feed's CDATA section" >&2
@@ -50,18 +31,44 @@ cat > "$feed" <<XML
     <channel>
         <title>Moonlit</title>
         <link>$repo</link>
+XML
+
+# EXTERNAL(sparkle): Equal versions select the first compatible item. Intel skips the arm64 requirement.
+for arch in arm64 x86_64; do
+    plist="dist/$arch/Moonlit.app/Contents/Info.plist"
+    minimum_system=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$plist")
+    public_key=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "$plist")
+    zip_name="Moonlit-$version-macos-$arch.zip"
+    zip="dist/$zip_name"
+    url="${NEON_APPCAST_DOWNLOAD_BASE_URL:-$repo/releases/download/v$version}/$zip_name"
+    signature=$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | "$sign_update" --ed-key-file - -p "$zip")
+    length=$(stat -f %z "$zip")
+    if ! swift "$verifier/verify.swift" "$public_key" "$zip" "$signature"; then
+        echo "SPARKLE_ED_PRIVATE_KEY does not match SUPublicEDKey in Moonlit.app" >&2
+        exit 1
+    fi
+
+    requirement=""
+    if [ "$arch" = arm64 ]; then
+        requirement="<sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>"
+    fi
+    cat >> "$feed" <<XML
         <item>
             <title>Moonlit $version</title>
             <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
             <sparkle:version>$version</sparkle:version>
             <sparkle:shortVersionString>$version</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>$minimum_system</sparkle:minimumSystemVersion>
+            $requirement
             <sparkle:fullReleaseNotesLink>$repo/releases</sparkle:fullReleaseNotesLink>
             <description sparkle:format="markdown"><![CDATA[
 $notes
 ]]></description>
             <enclosure url="$url" length="$length" type="application/octet-stream" sparkle:edSignature="$signature"/>
         </item>
+XML
+done
+cat >> "$feed" <<XML
     </channel>
 </rss>
 XML

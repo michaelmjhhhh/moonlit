@@ -20,7 +20,6 @@ feed_url="https://github.com/michaelmjhhhh/moonlit/releases/latest/download/appc
 sparkle_public_key="${NEON_SPARKLE_PUBLIC_KEY:-CG5N19keBF6c86aAmY9Oec8qlv6GMwwhmfBhEeNhkxQ=}"
 identity="${NEON_SIGNING_IDENTITY:--}"
 dist="dist"
-app="$dist/Moonlit.app"
 
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=."
 
@@ -31,65 +30,61 @@ fi
 
 echo "Building Moonlit $version"
 rm -rf "$dist"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$dist"
 
-if $native; then
-    if ! $prebuilt; then
-        cargo build --release --locked -p moonlit
-    fi
-    bin="target/release/moonlit"
-    if [ ! -f "$bin" ]; then
-        echo "missing prebuilt binary: $bin" >&2
-        exit 1
-    fi
-    cp "$bin" "$app/Contents/MacOS/moonlit"
-else
-    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+package() (
+    arch=$1
+    if $native; then
+        app="$dist/Moonlit.app"
+        bin="target/release/moonlit"
+        if ! $prebuilt; then
+            cargo build --release --locked -p moonlit
+        fi
+    else
+        app="$dist/$arch/Moonlit.app"
+        target=$2
+        bin="target/$target/release/moonlit"
         if ! $prebuilt; then
             cargo build --release --locked -p moonlit --target "$target"
         fi
-        bin="target/$target/release/moonlit"
-        if [ ! -f "$bin" ]; then
-            echo "missing prebuilt binary: $bin" >&2
-            exit 1
-        fi
-    done
-    lipo -create \
-        target/aarch64-apple-darwin/release/moonlit \
-        target/x86_64-apple-darwin/release/moonlit \
-        -output "$app/Contents/MacOS/moonlit"
-fi
-chmod +x "$app/Contents/MacOS/moonlit"
+    fi
+    if [ "$(lipo -archs "$bin")" != "$arch" ]; then
+        echo "expected a single $arch executable at $bin" >&2
+        exit 1
+    fi
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp "$bin" "$app/Contents/MacOS/moonlit"
+    chmod +x "$app/Contents/MacOS/moonlit"
 
-cp assets/icon/Moonlit.icns "$app/Contents/Resources/Moonlit.icns"
+    cp assets/icon/Moonlit.icns "$app/Contents/Resources/Moonlit.icns"
 
-updater_keys=""
-if [ -n "$sparkle_public_key" ]; then
-    sparkle_dir=$(script/fetch-sparkle)
-    mkdir -p "$app/Contents/Frameworks"
-    ditto "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
-    rm -rf "$app/Contents/Frameworks/Sparkle.framework/XPCServices" \
-        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
-        "$app/Contents/Frameworks/Sparkle.framework/Headers" \
-        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Headers" \
-        "$app/Contents/Frameworks/Sparkle.framework/PrivateHeaders" \
-        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/PrivateHeaders" \
-        "$app/Contents/Frameworks/Sparkle.framework/Modules" \
-        "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Modules"
-    updater_keys="
-    <key>SUFeedURL</key>
-    <string>$feed_url</string>
-    <key>SUPublicEDKey</key>
-    <string>$sparkle_public_key</string>
-    <key>SURequireSignedFeed</key>
-    <true/>
-    <key>SUVerifyUpdateBeforeExtraction</key>
-    <true/>"
-else
-    echo "No sparkle_public_key: building without the updater"
-fi
+    updater_keys=""
+    if [ -n "$sparkle_public_key" ]; then
+        sparkle_dir=$(script/fetch-sparkle)
+        mkdir -p "$app/Contents/Frameworks"
+        ditto "$sparkle_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+        rm -rf "$app/Contents/Frameworks/Sparkle.framework/XPCServices" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" \
+            "$app/Contents/Frameworks/Sparkle.framework/Headers" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Headers" \
+            "$app/Contents/Frameworks/Sparkle.framework/PrivateHeaders" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/PrivateHeaders" \
+            "$app/Contents/Frameworks/Sparkle.framework/Modules" \
+            "$app/Contents/Frameworks/Sparkle.framework/Versions/B/Modules"
+        updater_keys="
+        <key>SUFeedURL</key>
+        <string>$feed_url</string>
+        <key>SUPublicEDKey</key>
+        <string>$sparkle_public_key</string>
+        <key>SURequireSignedFeed</key>
+        <true/>
+        <key>SUVerifyUpdateBeforeExtraction</key>
+        <true/>"
+    else
+        echo "No sparkle_public_key: building without the updater"
+    fi
 
-cat > "$app/Contents/Info.plist" <<PLIST
+    cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -172,93 +167,97 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-plutil -lint "$app/Contents/Info.plist" >/dev/null
+    plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-sign() {
-    if [ "$identity" = "-" ]; then
-        codesign --force --sign - "$1"
-    else
-        codesign --force --options runtime --timestamp --sign "$identity" "$1"
-    fi
-}
-# EXTERNAL(macos): Sign nested Sparkle helpers individually; `codesign --deep` applies the app's options to them.
-sparkle="$app/Contents/Frameworks/Sparkle.framework"
-if [ -d "$sparkle" ]; then
-    sign "$sparkle/Versions/B/Autoupdate"
-    sign "$sparkle/Versions/B/Updater.app"
-    sign "$sparkle"
-fi
-sign "$app"
-codesign --verify --deep --strict "$app"
-
-notary_args=()
-if [ -n "${NEON_NOTARY_PROFILE:-}" ]; then
-    notary_args=(--keychain-profile "$NEON_NOTARY_PROFILE")
-elif [ -n "${NEON_NOTARY_KEY:-}" ]; then
-    notary_args=(--key "$NEON_NOTARY_KEY" --key-id "${NEON_NOTARY_KEY_ID:?}" --issuer "${NEON_NOTARY_ISSUER:?}")
-fi
-if [ ${#notary_args[@]} -gt 0 ] && [ "$identity" = "-" ]; then
-    echo "notarization needs NEON_SIGNING_IDENTITY" >&2
-    exit 1
-fi
-
-echo "Packaging"
-zip_name="Moonlit-$version-macos.zip"
-dmg_name="Moonlit-$version-macos.dmg"
-
-staging=$(mktemp -d)
-trap 'rm -rf "$staging"' EXIT
-cp -R "$app" "$staging/"
-ln -s /Applications "$staging/Applications"
-# EXTERNAL(macos): `hdiutil create` intermittently fails with "Resource busy" on CI runners; retry.
-for attempt in 1 2 3 4 5; do
-    rm -f "$dist/$dmg_name"
-    # EXTERNAL(macos): ULMO (LZMA) DMG format requires macOS 10.15+; Moonlit targets macOS 11+.
-    hdiutil create -volname "Moonlit" -srcfolder "$staging" -format ULMO "$dist/$dmg_name" && break
-    if [ "$attempt" -eq 5 ]; then
-        exit 1
-    fi
-    echo "hdiutil create failed (attempt $attempt), retrying in 10s" >&2
-    sleep 10
-done
-
-if [ "$identity" != "-" ]; then
-    codesign --force --timestamp --sign "$identity" "$dist/$dmg_name"
-fi
-
-if [ ${#notary_args[@]} -gt 0 ]; then
-    echo "Notarizing"
-    # EXTERNAL(macos): Apple notarization can take over an hour on new signing teams.
-    result=$(xcrun notarytool submit "$dist/$dmg_name" "${notary_args[@]}" --wait --timeout 2h \
-        --output-format json 2>&1) || true
-    echo "$result"
-    id=$(printf '%s' "$result" | sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' | head -1)
-    status=$(printf '%s' "$result" | sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' | head -1)
-    if [ "$status" != "Accepted" ]; then
-        echo "notarization did not succeed: ${status:-no status}" >&2
-        if [ -n "$id" ] && [ "$status" = "Invalid" ]; then
-            xcrun notarytool log "$id" "${notary_args[@]}" >&2
+    sign() {
+        if [ "$identity" = "-" ]; then
+            codesign --force --sign - "$1"
+        else
+            codesign --force --options runtime --timestamp --sign "$identity" "$1"
         fi
+    }
+    # EXTERNAL(macos): Sign nested Sparkle helpers individually; `codesign --deep` applies the app's options to them.
+    sparkle="$app/Contents/Frameworks/Sparkle.framework"
+    if [ -d "$sparkle" ]; then
+        sign "$sparkle/Versions/B/Autoupdate"
+        sign "$sparkle/Versions/B/Updater.app"
+        sign "$sparkle"
+    fi
+    sign "$app"
+    codesign --verify --deep --strict "$app"
+
+    notary_args=()
+    if [ -n "${NEON_NOTARY_PROFILE:-}" ]; then
+        notary_args=(--keychain-profile "$NEON_NOTARY_PROFILE")
+    elif [ -n "${NEON_NOTARY_KEY:-}" ]; then
+        notary_args=(--key "$NEON_NOTARY_KEY" --key-id "${NEON_NOTARY_KEY_ID:?}" --issuer "${NEON_NOTARY_ISSUER:?}")
+    fi
+    if [ ${#notary_args[@]} -gt 0 ] && [ "$identity" = "-" ]; then
+        echo "notarization needs NEON_SIGNING_IDENTITY" >&2
         exit 1
     fi
-    # EXTERNAL(macos): Apple's ticket servers lag behind notarytool "Accepted"; retry stapler.
-    staple() {
-        for attempt in 1 2 3 4 5 6; do
-            xcrun stapler staple "$1" && return 0
-            echo "stapling $1 failed (attempt $attempt), retrying in 30s" >&2
-            sleep 30
-        done
-        return 1
-    }
-    staple "$dist/$dmg_name"
-    staple "$app"
-    spctl --assess --type execute "$app"
-    spctl --assess --type open --context context:primary-signature "$dist/$dmg_name"
+
+    echo "Packaging"
+    zip_name="Moonlit-$version-macos-$arch.zip"
+    dmg_name="Moonlit-$version-macos-$arch.dmg"
+
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT
+    cp -R "$app" "$staging/"
+    ln -s /Applications "$staging/Applications"
+    # EXTERNAL(macos): `hdiutil create` intermittently fails with "Resource busy" on CI runners; retry.
+    for attempt in 1 2 3 4 5; do
+        rm -f "$dist/$dmg_name"
+        # EXTERNAL(macos): ULMO (LZMA) DMG format requires macOS 10.15+; Moonlit targets macOS 11+.
+        hdiutil create -volname "Moonlit" -srcfolder "$staging" -format ULMO "$dist/$dmg_name" && break
+        if [ "$attempt" -eq 5 ]; then
+            exit 1
+        fi
+        echo "hdiutil create failed (attempt $attempt), retrying in 10s" >&2
+        sleep 10
+    done
+
+    if [ "$identity" != "-" ]; then
+        codesign --force --timestamp --sign "$identity" "$dist/$dmg_name"
+    fi
+
+    if [ ${#notary_args[@]} -gt 0 ]; then
+        echo "Notarizing"
+        # EXTERNAL(macos): Apple notarization can take over an hour on new signing teams.
+        result=$(xcrun notarytool submit "$dist/$dmg_name" "${notary_args[@]}" --wait --timeout 2h \
+            --output-format json 2>&1) || true
+        echo "$result"
+        id=$(printf '%s' "$result" | sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' | head -1)
+        status=$(printf '%s' "$result" | sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' | head -1)
+        if [ "$status" != "Accepted" ]; then
+            echo "notarization did not succeed: ${status:-no status}" >&2
+            if [ -n "$id" ] && [ "$status" = "Invalid" ]; then
+                xcrun notarytool log "$id" "${notary_args[@]}" >&2
+            fi
+            exit 1
+        fi
+        # EXTERNAL(macos): Apple's ticket servers lag behind notarytool "Accepted"; retry stapler.
+        staple() {
+            for attempt in 1 2 3 4 5 6; do
+                xcrun stapler staple "$1" && return 0
+                echo "stapling $1 failed (attempt $attempt), retrying in 30s" >&2
+                sleep 30
+            done
+            return 1
+        }
+        staple "$dist/$dmg_name"
+        staple "$app"
+        spctl --assess --type execute "$app"
+        spctl --assess --type open --context context:primary-signature "$dist/$dmg_name"
+    fi
+
+    ditto -c -k --keepParent "$app" "$dist/$zip_name"
+)
+
+if $native; then
+    package "$(uname -m)"
+else
+    package arm64 aarch64-apple-darwin
+    package x86_64 x86_64-apple-darwin
 fi
-
-ditto -c -k --keepParent "$app" "$dist/$zip_name"
-
-echo
-echo "Done:"
-lipo -archs "$app/Contents/MacOS/moonlit" | sed 's/^/  architectures: /'
-ls -lh "$dist" | sed 1d | sed 's/^/  /'
+ls -lh "$dist"

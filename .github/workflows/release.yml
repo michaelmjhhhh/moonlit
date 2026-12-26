@@ -117,7 +117,7 @@ jobs:
     needs: [test, build]
     runs-on: macos-15
     environment: release
-    timeout-minutes: 150
+    timeout-minutes: 280
     permissions:
       contents: write
       id-token: write
@@ -152,7 +152,7 @@ jobs:
           printf %s "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
           printf %s "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 3600 "$keychain"
+          security set-keychain-settings -lut 18000 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
           security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
             -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
@@ -168,7 +168,7 @@ jobs:
           fi
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
 
-      - name: Sign, notarize and package Moonlit.app, DMG and ZIP
+      - name: Sign, notarize and package Apple Silicon and Intel builds
         env:
           NEON_SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
           NEON_NOTARY_KEY: ${{ runner.temp }}/notary.p8
@@ -218,7 +218,10 @@ jobs:
             echo
             echo "## Install"
             echo
-            echo "Download \`Moonlit-${GITHUB_REF_NAME#v}-macos.dmg\`, open it and drag Moonlit to Applications. It runs natively on Apple Silicon and Intel Macs, macOS 11 or later."
+            echo "Choose the DMG for your Mac (macOS 11 or later), then drag Moonlit to Applications."
+            echo
+            echo "- Apple Silicon (M series) — \`Moonlit-${GITHUB_REF_NAME#v}-macos-arm64.dmg\`"
+            echo "- Intel — \`Moonlit-${GITHUB_REF_NAME#v}-macos-x86_64.dmg\`"
             echo
             echo "Moonlit checks for updates and installs them itself, so you only download it once."
             echo

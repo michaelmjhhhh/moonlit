@@ -22,7 +22,7 @@ Write on the left, read on the right, or go full screen with nothing but the tex
 
 ---
 
-Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor. It draws with Metal, parses off the main thread, and stays responsive in files tens of thousands of lines long. The Apple Silicon build is about 16 MB.
+Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor. It draws with Metal, parses off the main thread, and stays responsive in files tens of thousands of lines long.
 
 ## Features
 
@@ -61,7 +61,7 @@ Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crate
 
 Moonlit was previously called Neon. On first launch, if no Moonlit settings directory exists, Moonlit moves settings, sessions, recent folders and `lint.toml` from Neon's settings directory to its own; it supports existing `.neonlint.toml` files.
 
-1. Download `Moonlit-0.28.0-macos.dmg` from the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest).
+1. Open the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest). Choose `-arm64.dmg` for Apple Silicon (M series) or `-x86_64.dmg` for Intel. Check **Apple menu › About This Mac** if unsure.
 2. Open it and drag **Moonlit** to Applications.
 
 The published app runs natively on Apple Silicon and Intel with macOS 11 or later. It is signed with an Apple Developer ID and notarized by Apple.
@@ -74,7 +74,7 @@ Existing Neon users can keep their installation and use **Neon › Check for Upd
 Run this command to verify the release provenance.
 
 ```sh
-gh attestation verify Moonlit-0.28.0-macos.dmg --repo michaelmjhhhh/moonlit
+gh attestation verify Moonlit-*-macos-$(uname -m).dmg --repo michaelmjhhhh/moonlit
 ```
 
 </details>
@@ -127,10 +127,10 @@ Requires macOS, Xcode with the Metal toolchain, and [rustup](https://rustup.rs).
 cargo run --release              # build and launch
 cargo test --workspace           # run the tests
 script/bundle-mac --native       # package dist/Moonlit.app, .dmg and .zip for this Mac
-script/bundle-mac                # universal binary for Apple Silicon and Intel
+script/bundle-mac                # separate Apple Silicon and Intel DMGs and ZIPs
 ```
 
-`cargo run` omits the updater. `script/bundle-mac` embeds Sparkle, and `script/appcast` writes the signed update feed. Keep the original bundle ID and signing keys for compatibility with Neon installations.
+`cargo run` omits the updater. `script/bundle-mac` embeds Sparkle, and `script/appcast` signs both ZIPs from the two-architecture build and writes one update feed. Keep the original bundle ID and signing keys for compatibility with Neon installations.
 
 The patched GPUI sources are checked in. See [Maintaining GPUI patches](patches/gpui-series/README.md) to change or upgrade them.
 

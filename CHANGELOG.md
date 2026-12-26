@@ -33,6 +33,7 @@ Groups, in this order:
 
 ### Changed
 
+- Download a smaller macOS build for Apple Silicon (arm64) or Intel (x86_64). Automatic updates select the matching build.
 - Reproduce local GPUI changes from pinned releases and update individual patches without changing the normal build.
 
 ### Fixed

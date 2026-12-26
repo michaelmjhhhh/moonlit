@@ -823,7 +823,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       </figure>
       <div class="facts">
         <div><b>Metal</b><p>Drawn on the GPU with GPUI, the framework behind the Zed editor.</p></div>
-        <div><b>Native</b><p>Written in Rust with no web view. About 16 MB on Apple Silicon.</p></div>
+        <div><b>Native</b><p>Written in Rust with no web view. Separate builds for Apple Silicon and Intel.</p></div>
         <div><b>Large files</b><p>Parsing runs off the main thread, so long documents stay responsive.</p></div>
       </div>
     </div>
@@ -888,7 +888,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
           <p>Already using Neon? Choose Check for Updates in the Neon menu to upgrade.</p>
         </div>
         <ol class="steps">
-          <li><span>Download <a href="https://github.com/michaelmjhhhh/moonlit/releases/latest">the latest release</a>.</span></li>
+          <li><span>Choose <b>arm64</b> for Apple Silicon or <b>x86_64</b> for Intel in the <a href="https://github.com/michaelmjhhhh/moonlit/releases/latest">latest release</a>.</span></li>
           <li><span>Open the disk image and drag Moonlit to Applications.</span></li>
         </ol>
         <p class="more">The app is signed and notarized, so macOS opens it without a warning. It updates itself and refuses any update that is not signed.</p>
@@ -906,7 +906,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
           <pre class="tterm-screen" id="term-screen" role="tabpanel" aria-labelledby="term-tab-build"><span class="p">$ </span>git clone https://github.com/michaelmjhhhh/moonlit
 <span class="p">$ </span>cd moonlit &amp;&amp; cargo run --release
 
-<span class="p">$ </span>gh attestation verify Moonlit-0.28.0-macos.dmg --repo michaelmjhhhh/moonlit</pre>
+<span class="p">$ </span>gh attestation verify Moonlit-*-macos-$(uname -m).dmg --repo michaelmjhhhh/moonlit</pre>
         </div>
         <div class="tterm-notes">
           <p class="on" data-for="build">Build from source, with Xcode and <a href="https://rustup.rs">rustup</a> installed.</p>
@@ -1431,8 +1431,8 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       { out: '<span class="g">     Running</span> `target/release/moonlit`', delay: 900, html: true }
     ],
     verify: [
-      { cmd: 'gh attestation verify Moonlit-0.28.0-macos.dmg --repo michaelmjhhhh/moonlit' },
-      { out: 'Loaded digest sha256:… for file://Moonlit-0.28.0-macos.dmg', delay: 500 },
+      { cmd: 'gh attestation verify Moonlit-*-macos-$(uname -m).dmg --repo michaelmjhhhh/moonlit' },
+      { out: 'Loaded digest sha256:… for file://Moonlit-…-macos-arm64.dmg', delay: 500 },
       { out: 'Loaded 1 attestation from GitHub API', delay: 400 },
       { out: '', delay: 150 },
       { out: '<span class="ok">✓ Verification succeeded!</span>', delay: 600, html: true },
