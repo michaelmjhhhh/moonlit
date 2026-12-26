@@ -273,6 +273,7 @@ pub struct Workspace {
     folder: Option<PathBuf>,
     tree: Entity<TreeState>,
     folder_task: Option<Task<()>>,
+    folder_restore_pending: bool,
     folder_select: Option<SharedString>,
     folder_empty: bool,
     expanded_folders: HashSet<SharedString>,
@@ -508,6 +509,7 @@ impl Workspace {
             folder: None,
             tree,
             folder_task: None,
+            folder_restore_pending: false,
             folder_select: None,
             folder_empty: true,
             expanded_folders: HashSet::new(),
@@ -894,6 +896,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.folder_restore_pending = false;
         self.close_home_quietly(cx);
         self.tab()
             .editor
@@ -1622,11 +1625,13 @@ impl Workspace {
                 Ok::<_, std::io::Error>((path, entries, counts, index, last_file))
             }
         });
+        self.folder_restore_pending = open_last_file;
         self.folder_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = scan.await;
             this.update_in(cx, |this, window, cx| {
                 this.folder_task = None;
                 this.folder_select = None;
+                let restore = std::mem::take(&mut this.folder_restore_pending);
                 match result {
                     Ok((path, entries, counts, index, last_file)) => {
                         this.quick_files = index;
@@ -1637,7 +1642,7 @@ impl Workspace {
                             crate::recent_folders::record(&path, cx);
                         }
                         let target_file =
-                            this.resolve_folder_target_file(&path, open_last_file, last_file, cx);
+                            this.resolve_folder_target_file(&path, restore, last_file, cx);
                         let select = select.filter(|id| Path::new(id.as_ref()).starts_with(&path));
                         let active = target_file
                             .as_deref()
