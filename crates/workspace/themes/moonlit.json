@@ -78,7 +78,7 @@
 
         "tab.background": "#00000000",
         "tab.foreground": "#6e6f75",
-        "tab.active.background": "#0000000d",
+        "tab.active.background": "#ffffff",
         "tab.active.foreground": "#161618",
         "tab_bar.background": "#ffffff",
         "tab_bar.segmented.background": "#f2f2f3",
@@ -226,7 +226,7 @@
 
         "tab.background": "#00000000",
         "tab.foreground": "#a0a0a6",
-        "tab.active.background": "#ffffff14",
+        "tab.active.background": "#1c1c1e",
         "tab.active.foreground": "#ededef",
         "tab_bar.background": "#1c1c1e",
         "tab_bar.segmented.background": "#252528",

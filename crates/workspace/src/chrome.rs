@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 pub(crate) const PANE_HEADER_REMS: f32 = 30. / 16.;
-pub(crate) const TAB_HEIGHT_REMS: f32 = 27. / 16.;
+pub(crate) const TAB_HEIGHT_REMS: f32 = 35. / 16.;
 pub(crate) const SIDEBAR_ROW_HEIGHT_REMS: f32 = 30. / 16.;
 pub(crate) const SIDEBAR_ROW_RADIUS_REMS: f32 = 8. / 16.;
 pub(crate) const SIDEBAR_INSET_REMS: f32 = 12. / 16.;
@@ -22,6 +22,10 @@ const DIVIDER_OPACITY: f32 = 0.22;
 
 pub(crate) fn divider_color(cx: &Context<Workspace>) -> Hsla {
     cx.theme().muted_foreground.opacity(DIVIDER_OPACITY)
+}
+
+pub(crate) fn tab_outline(cx: &App) -> Hsla {
+    cx.theme().input.opacity(0.65)
 }
 
 pub(crate) fn sidebar_icon_color(selected: bool, cx: &App) -> Hsla {
