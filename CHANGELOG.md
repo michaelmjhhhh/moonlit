@@ -31,6 +31,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.36.3] - 2026-12-26
+
 ### Changed
 
 - Download a smaller macOS build for Apple Silicon (arm64) or Intel (x86_64). Automatic updates select the matching build.
