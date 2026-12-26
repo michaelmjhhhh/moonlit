@@ -37,6 +37,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Show bold and bold italic text in the macOS preview even when the selected font lacks a bold face.
 - Soften search and commit fields, highlight inline rename, and remove idle button outlines in the translucent macOS sidebar.
 
 ## [0.36.2] - 2026-12-25
