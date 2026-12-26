@@ -55,14 +55,13 @@ pub use updater::{
 #[cfg(feature = "memory-bench")]
 pub use workspace::MemoryBench;
 pub use workspace::{
-    ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExportDocx,
-    ExportHtml, ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, LayoutMode, NewFile,
-    NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
-    QuickOpen, Quit, RefreshFolder, ReopenClosedTab, ResetZoom, Save, SaveAs, ShowEditor,
-    ShowPreview, ShowSplit, SplitLeft,
-    SplitRight, SwitchFolder, ToggleBold, ToggleHome, ToggleItalic, ToggleLineNumbers,
-    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace,
-    ZoomIn, ZoomOut,
+    ClearRecentFolders, CloseSettings, CloseTab, CloseWindow, Commit, ExportDocx, ExportHtml,
+    ExportPdf, FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, LayoutMode,
+    MarkdownBasics, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder,
+    OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder, ReopenClosedTab, ResetZoom, Save,
+    SaveAs, ShowEditor, ShowPreview, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
+    ToggleHome, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar,
+    ToggleTheme, ToggleVimMode, UsingMoonlit, Workspace, ZoomIn, ZoomOut,
 };
 pub use workspace::{
     Push, ShowChanges, ShowFiles, ShowHistory, ShowOutline, ShowSearch, StageAll, UnstageAll,

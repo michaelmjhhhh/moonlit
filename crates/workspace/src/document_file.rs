@@ -7,6 +7,7 @@ use std::time::SystemTime;
 #[derive(Debug, Default)]
 pub struct DocumentFile {
     path: Option<PathBuf>,
+    draft_name: Option<&'static str>,
     edit_revision: u64,
     saved_revision: u64,
     disk: Option<DiskStamp>,
@@ -117,6 +118,17 @@ pub fn write_unless_changed(
 }
 
 impl DocumentFile {
+    pub(crate) fn named_draft(name: &'static str) -> Self {
+        Self {
+            draft_name: Some(name),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn draft_name(&self) -> Option<&'static str> {
+        self.draft_name
+    }
+
     pub fn saved(path: PathBuf, disk: Option<DiskStamp>) -> Self {
         Self {
             path: Some(path),
@@ -142,7 +154,7 @@ impl DocumentFile {
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".to_string())
+            .unwrap_or_else(|| self.draft_name.unwrap_or("Untitled").to_string())
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -168,6 +180,7 @@ impl DocumentFile {
 
     pub fn record_save(&mut self, path: PathBuf, revision: u64, disk: Option<DiskStamp>) {
         self.path = Some(path);
+        self.draft_name = None;
         self.saved_revision = revision;
         self.disk = disk;
     }

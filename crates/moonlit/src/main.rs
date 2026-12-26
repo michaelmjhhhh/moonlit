@@ -20,12 +20,13 @@ use gpui_kit::{
 use workspace::LatencyBench;
 use workspace::{
     CheckForUpdates, ClearRecentFolders, CloseTab, CloseWindow, ExportDocx, ExportHtml, ExportPdf,
-    FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, NewFile, NewFolder, NewTab, NextTab, Open,
-    OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab, QuickOpen, Quit, RefreshFolder,
-    ReopenClosedTab, ResetZoom, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles, ShowHistory,
-    ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder,
-    ToggleBold, ToggleHome, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers,
-    ToggleSidebar, ToggleTheme, ToggleVimMode, Workspace, ZoomIn, ZoomOut,
+    FixLintIssues, FocusLeftPane, FocusRightPane, GoBack, GoForward, MarkdownBasics, NewFile,
+    NewFolder, NewTab, NextTab, Open, OpenFolder, OpenRecentFolder, OpenSettings, PreviousTab,
+    QuickOpen, Quit, RefreshFolder, ReopenClosedTab, ResetZoom, Save, SaveAs, ShowChanges,
+    ShowEditor, ShowFiles, ShowHistory, ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft,
+    SplitRight, SwitchFolder, ToggleBold, ToggleHome, ToggleItalic, ToggleLineNumbers,
+    ToggleRelativeLineNumbers, ToggleSidebar, ToggleTheme, ToggleVimMode, UsingMoonlit, Workspace,
+    ZoomIn, ZoomOut,
 };
 
 #[derive(Default)]
@@ -449,6 +450,10 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("New Pane on Left", SplitLeft),
             MenuItem::action("Focus Left Pane", FocusLeftPane),
             MenuItem::action("Focus Right Pane", FocusRightPane),
+        ]),
+        Menu::new("Help").items([
+            MenuItem::action("Markdown Basics", MarkdownBasics),
+            MenuItem::action("Using Moonlit", UsingMoonlit),
         ]),
     ]);
 }

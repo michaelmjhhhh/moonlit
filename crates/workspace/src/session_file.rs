@@ -187,6 +187,16 @@ pub fn load(cx: &mut App) {
     cx.set_global(SessionFile { path, session });
 }
 
+pub(crate) fn first_launch(cx: &App) -> bool {
+    let Some(dir) = cx
+        .try_global::<SessionFile>()
+        .and_then(|file| file.path.parent())
+    else {
+        return false;
+    };
+    !dir.exists() && std::fs::create_dir_all(dir).is_ok()
+}
+
 pub fn saved(cx: &App) -> Session {
     cx.try_global::<SessionFile>()
         .map(|file| file.session.session())

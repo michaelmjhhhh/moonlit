@@ -26,6 +26,8 @@ Write on the left, read on the right, or go full screen with nothing but the tex
 
 Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor. It draws with Metal, parses off the main thread, and stays responsive in files tens of thousands of lines long.
 
+Two guides open side by side in the tab bar on first launch. Reopen either from **Help**. [Markdown Basics](assets/guides/Markdown%20Basics.md) teaches formatting. [Using Moonlit](assets/guides/Using%20Moonlit.md) covers slash commands, views, and files.
+
 ## Features
 
 **Writing**
