@@ -273,6 +273,7 @@ pub struct Workspace {
     folder: Option<PathBuf>,
     tree: Entity<TreeState>,
     folder_task: Option<Task<()>>,
+    folder_restore_pending: bool,
     folder_select: Option<SharedString>,
     folder_empty: bool,
     expanded_folders: HashSet<SharedString>,
@@ -508,6 +509,7 @@ impl Workspace {
             folder: None,
             tree,
             folder_task: None,
+            folder_restore_pending: false,
             folder_select: None,
             folder_empty: true,
             expanded_folders: HashSet::new(),
@@ -625,7 +627,16 @@ impl Workspace {
         }
     }
 
-    pub fn leave_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reopen_current_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active_file = self.tab().document.path();
+        if let Some(folder) = &self.folder
+            && !self.is_busy()
+            && self.folder_task.is_none()
+            && active_file.is_none_or(|file| !file.starts_with(folder))
+        {
+            self.load_folder(folder.clone(), FolderLoad::Switch, window, cx);
+            return;
+        }
         self.set_home_open(false, window, cx);
     }
 
@@ -885,6 +896,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.folder_restore_pending = false;
         self.close_home_quietly(cx);
         self.tab()
             .editor
@@ -1613,29 +1625,24 @@ impl Workspace {
                 Ok::<_, std::io::Error>((path, entries, counts, index, last_file))
             }
         });
+        self.folder_restore_pending = open_last_file;
         self.folder_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = scan.await;
             this.update_in(cx, |this, window, cx| {
                 this.folder_task = None;
                 this.folder_select = None;
+                let restore = std::mem::take(&mut this.folder_restore_pending);
                 match result {
                     Ok((path, entries, counts, index, last_file)) => {
                         this.quick_files = index;
                         this.folder_empty = entries.is_empty();
                         this.folder_file_counts = Rc::new(counts);
-                        let previous_folder = this.folder.clone();
-                        let switched = previous_folder.as_deref() != Some(path.as_path());
-                        if switched {
+                        if this.folder.as_deref() != Some(path.as_path()) {
                             this.expanded_folders.clear();
                             crate::recent_folders::record(&path, cx);
                         }
-                        let target_file = this.resolve_folder_target_file(
-                            &path,
-                            previous_folder.as_deref(),
-                            open_last_file && switched,
-                            last_file,
-                            cx,
-                        );
+                        let target_file =
+                            this.resolve_folder_target_file(&path, restore, last_file, cx);
                         let select = select.filter(|id| Path::new(id.as_ref()).starts_with(&path));
                         let active = target_file
                             .as_deref()
@@ -1714,7 +1721,6 @@ impl Workspace {
     fn resolve_folder_target_file(
         &self,
         folder: &Path,
-        previous_folder: Option<&Path>,
         should_open: bool,
         last_file: LastFile,
         cx: &mut Context<Self>,
@@ -1723,27 +1729,20 @@ impl Workspace {
             return None;
         }
         let active_file = self.tab().document.path();
-        let already_in_target = active_file.is_some_and(|file| {
-            file.starts_with(folder)
-                && previous_folder
-                    .is_none_or(|prev| !file.starts_with(prev) || folder.starts_with(prev))
-        });
-        if already_in_target {
-            return None;
-        }
         let candidate = match last_file {
-            LastFile::Found(file) => Some(file),
-            LastFile::Missing(file) => {
-                if self.has_open_file(&file) {
-                    Some(file)
-                } else {
+            LastFile::Found(file) => file,
+            LastFile::Missing(file) if self.has_open_file(&file) => file,
+            missing => {
+                if let LastFile::Missing(file) = missing {
                     crate::session_file::forget_file(&file, cx);
-                    self.open_tab_in_folder(folder)
                 }
+                if active_file.is_some_and(|file| file.starts_with(folder)) {
+                    return None;
+                }
+                self.open_tab_in_folder(folder)?
             }
-            LastFile::None => self.open_tab_in_folder(folder),
         };
-        candidate.filter(|file| active_file != Some(file.as_path()))
+        (active_file != Some(candidate.as_path())).then_some(candidate)
     }
 
     fn open_tab_in_folder(&self, folder: &Path) -> Option<PathBuf> {

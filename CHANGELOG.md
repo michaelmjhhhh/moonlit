@@ -31,6 +31,11 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the file you select while a folder is loading.
+- Restore the last file viewed in a folder even when reselecting the current folder or switching to a nested folder.
+
 ## [0.36.3] - 2026-12-26
 
 ### Changed

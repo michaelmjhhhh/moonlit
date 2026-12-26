@@ -357,6 +357,7 @@ impl Workspace {
     }
 
     pub(super) fn show_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_restore_pending = false;
         self.close_slash_menu(cx);
         let tab = self.tab();
         let (id, editor, editor_pane, preview) = (
