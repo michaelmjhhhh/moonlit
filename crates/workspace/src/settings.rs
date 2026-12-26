@@ -1,7 +1,7 @@
 mod releases;
 mod shortcuts;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::Link;
@@ -183,6 +183,7 @@ pub(crate) struct SettingsView {
     updater_last_checked: Option<SharedString>,
     updater_poll: Option<Task<()>>,
     releases: Vec<releases::Notes>,
+    releases_fetched_at: Option<Instant>,
     release_request: Option<Task<()>>,
     release_error: bool,
     shortcut_query: Entity<InputState>,
@@ -251,6 +252,7 @@ impl SettingsView {
             updater_last_checked: None,
             updater_poll: None,
             releases: Vec::new(),
+            releases_fetched_at: None,
             release_request: None,
             release_error: false,
             shortcut_query,
@@ -274,7 +276,12 @@ impl SettingsView {
     }
 
     fn fetch_releases(&mut self, cx: &mut Context<Self>) {
-        if self.release_request.is_some() {
+        const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+        if self.release_request.is_some()
+            || self
+                .releases_fetched_at
+                .is_some_and(|time| time.elapsed() < CACHE_TTL)
+        {
             return;
         }
         self.release_error = false;
@@ -285,6 +292,7 @@ impl SettingsView {
                 this.release_request = None;
                 if let Some(releases) = result {
                     this.releases = releases;
+                    this.releases_fetched_at = Some(Instant::now());
                 } else {
                     this.release_error = true;
                 }

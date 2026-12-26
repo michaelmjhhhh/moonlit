@@ -20,7 +20,6 @@ pub(super) struct Notes {
 }
 
 pub(super) fn fetch() -> Option<Vec<Notes>> {
-    // Use the macOS system client without reading the user's curl configuration.
     let output = Command::new("/usr/bin/curl")
         .args([
             "-q",
@@ -68,27 +67,34 @@ pub(super) fn fetch() -> Option<Vec<Notes>> {
 }
 
 fn highlights(body: &str) -> Vec<SharedString> {
-    // The release workflow appends a separate Install section after the changelog.
+    let mut featured = Vec::new();
     let mut items = Vec::new();
-    let mut priority = 0;
+    let mut group = "";
     for line in body.lines().map(str::trim) {
         if line.starts_with("## ") {
             break;
         }
-        if let Some(group) = line.strip_prefix("### ") {
-            priority = match group {
-                "Highlights" | "Security" => 0,
-                "Added" | "Fixed" | "Performance" => 1,
-                _ => 2,
-            };
+        if let Some(heading) = line.strip_prefix("### ") {
+            group = heading;
         } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            items.push((priority, item));
+            if group == "Highlights" {
+                featured.push(item);
+            } else {
+                items.push((group, item));
+            }
         }
     }
-    items.sort_by_key(|(priority, _)| *priority);
-    items
+    if featured.is_empty() {
+        items.sort_by_key(|(group, _)| match *group {
+            "Security" => 0,
+            "Added" | "Fixed" | "Performance" => 1,
+            _ => 2,
+        });
+        featured.extend(items.into_iter().map(|(_, item)| item));
+    }
+    featured
         .into_iter()
-        .map(|(_, item)| {
+        .map(|item| {
             Parser::new(item)
                 .filter_map(|event| match event {
                     Event::Text(text) | Event::Code(text) => Some(text.into_string()),
