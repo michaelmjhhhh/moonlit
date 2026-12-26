@@ -33,6 +33,8 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-26
+
 ### Highlights
 
 - Read what’s new in the last three releases without leaving Settings.
