@@ -1,5 +1,5 @@
 use crate::{KEY_CONTEXT, workspace::Workspace};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
     App, BoxShadow, Context, Hsla, Rems, Styled as _, Window, black, point,
@@ -35,6 +35,47 @@ pub(crate) fn sidebar_icon_color(selected: bool, cx: &App) -> Hsla {
 
 pub(crate) fn sidebar_is_translucent(window: &Window) -> bool {
     cfg!(target_os = "macos") && !window.is_fullscreen()
+}
+
+pub(crate) fn sidebar_field<T: gpui_kit::Styled>(field: T, window: &Window, cx: &App) -> T {
+    if sidebar_is_translucent(window) {
+        field
+            .bg(cx.theme().sidebar_accent)
+            .border_color(cx.theme().transparent)
+    } else {
+        field
+    }
+}
+
+pub(crate) fn rename_glow(cx: &App) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: cx.theme().ring.opacity(0.16),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(3.),
+        spread_radius: px(2.),
+        inset: false,
+    }]
+}
+
+pub(crate) fn sidebar_action(id: &'static str, window: &Window) -> Button {
+    let button = Button::new(id);
+    if sidebar_is_translucent(window) {
+        button.ghost()
+    } else {
+        button.outline()
+    }
+}
+
+pub(crate) fn sidebar_tool(button: Button, window: &Window, cx: &App) -> Button {
+    if sidebar_is_translucent(window) {
+        button.custom(
+            ButtonCustomVariant::new(cx)
+                .hover(cx.theme().list_hover)
+                .active(cx.theme().list_active),
+        )
+    } else {
+        button
+    }
 }
 
 pub(crate) fn sunken_sidebar_bg(window: &Window, cx: &App) -> Hsla {

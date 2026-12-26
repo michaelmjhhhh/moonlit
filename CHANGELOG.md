@@ -35,6 +35,10 @@ Groups, in this order:
 
 - Reproduce local GPUI changes from pinned releases and update individual patches without changing the normal build.
 
+### Fixed
+
+- Soften search and commit fields, highlight inline rename, and remove idle button outlines in the translucent macOS sidebar.
+
 ## [0.36.2] - 2026-12-25
 
 ### Performance

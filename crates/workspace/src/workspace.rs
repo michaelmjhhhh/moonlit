@@ -2600,7 +2600,7 @@ impl Workspace {
         if self.home_open || (self.folder.is_none() && self.sidebar_view == SidebarView::Files) {
             return self.render_home_sidebar(window, cx);
         }
-        let switch = self.render_sidebar_switch(cx);
+        let switch = self.render_sidebar_switch(window, cx);
         let git_view = match self.sidebar_view {
             SidebarView::Files => None,
             SidebarView::Outline => Some(self.outline.clone().into_any_element()),
@@ -2705,6 +2705,7 @@ impl Workspace {
                         false,
                         cx,
                     )
+                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                     .disabled(self.is_busy())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
@@ -2719,6 +2720,7 @@ impl Workspace {
                         false,
                         cx,
                     )
+                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)),
                     ),
@@ -2731,6 +2733,7 @@ impl Workspace {
                         false,
                         cx,
                     )
+                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                     .dropdown_menu_with_anchor(
                         Anchor::TopRight,
                         move |menu, _, _| {
@@ -2772,9 +2775,8 @@ impl Workspace {
                 "Files ending in .md in this folder appear here.",
             )
             .child(
-                Button::new("new-file-empty")
+                crate::chrome::sidebar_action("new-file-empty", window)
                     .small()
-                    .outline()
                     .icon(AssetIcon::FilePlus)
                     .label("New File…")
                     .tooltip_with_action("New file…", &NewFile, Some(KEY_CONTEXT))
@@ -2829,14 +2831,21 @@ impl Workspace {
                     })
                 })
                 .child(
-                    Tree::new(&self.tree, move |_, entry, _, window, _| {
+                    Tree::new(&self.tree, move |_, entry, _, window, cx| {
                         let item = entry.item();
                         let rem = window.rem_size();
                         let is_active = active.as_deref() == Some(item.id.as_ref());
                         let editing = renaming
                             .as_ref()
                             .filter(|(id, _)| *id == item.id)
-                            .map(|(_, input)| input.clone());
+                            .map(|(_, input)| {
+                                let glow = crate::chrome::sidebar_is_translucent(window)
+                                    && input.focus_handle(cx).is_focused(window);
+                                Input::new(input)
+                                    .small()
+                                    .when(glow, |this| this.shadow(crate::chrome::rename_glow(cx)))
+                                    .aria_label("Name")
+                            });
                         let chevron = (entry.is_folder() && !entry.is_disabled()).then(|| {
                             if entry.is_expanded() {
                                 IconName::ChevronDown
@@ -3015,11 +3024,7 @@ impl Workspace {
                                                                         .ok();
                                                                 }
                                                             })
-                                                            .child(
-                                                                Input::new(&input)
-                                                                    .small()
-                                                                    .aria_label("Name"),
-                                                            )
+                                                            .child(input)
                                                             .into_any_element(),
                                                         None => div()
                                                             .flex()

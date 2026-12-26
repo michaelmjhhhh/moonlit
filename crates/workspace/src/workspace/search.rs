@@ -663,9 +663,8 @@ impl Workspace {
                 "Open a folder to search its Markdown files.",
             )
             .child(
-                Button::new("open-folder-search")
+                crate::chrome::sidebar_action("open-folder-search", window)
                     .small()
-                    .outline()
                     .icon(IconName::FolderOpen)
                     .label("Open Folder…")
                     .tooltip_with_action("Open folder…", &OpenFolder, Some(KEY_CONTEXT))
@@ -690,6 +689,7 @@ impl Workspace {
             Button::new(id)
                 .xsmall()
                 .ghost()
+                .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                 .icon(icon)
                 .selected(on)
                 .toggled(on)
@@ -716,6 +716,7 @@ impl Workspace {
             .child(
                 Input::new(&search.query)
                     .small()
+                    .map(|this| crate::chrome::sidebar_field(this, window, cx))
                     .cleanable(true)
                     .aria_label("Search in folder")
                     .prefix(Icon::new(IconName::Search).xsmall().text_color(muted))
@@ -830,6 +831,7 @@ impl Workspace {
             Button::new(id)
                 .xsmall()
                 .ghost()
+                .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                 .icon(icon)
                 .accessibility_label(label)
                 .tooltip_with_action(label, action, Some(FIELD_KEY_CONTEXT))
