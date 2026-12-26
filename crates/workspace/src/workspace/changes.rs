@@ -717,7 +717,11 @@ impl Workspace {
         }));
     }
 
-    pub(super) fn render_sidebar_switch(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+    pub(super) fn render_sidebar_switch(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let tab = |view: SidebarView| {
             let (icon, label, action): (Icon, &'static str, &'static dyn gpui_kit::Action) =
                 match view {
@@ -731,6 +735,7 @@ impl Workspace {
                 };
             let selected = view == self.sidebar_view;
             crate::chrome::icon_button(label, icon, label, action, selected, cx)
+                .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                 .toggled(selected)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_sidebar_view(view, window, cx);
@@ -752,7 +757,11 @@ impl Workspace {
             })
     }
 
-    pub(super) fn render_branch_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_branch_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let status = self.changes.status.as_ref()?;
         let muted = cx.theme().muted_foreground;
         let busy = self.changes.operation.is_some();
@@ -825,9 +834,8 @@ impl Workspace {
                         |upstream| format!("Push to {upstream}"),
                     );
                     this.child(
-                        Button::new("push")
+                        crate::chrome::sidebar_action("push", window)
                             .xsmall()
-                            .outline()
                             .icon(IconName::ArrowUp)
                             .label("Push")
                             .tooltip_with_action(target, &Push, Some(KEY_CONTEXT))
@@ -846,6 +854,7 @@ impl Workspace {
                         false,
                         cx,
                     )
+                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
                     .dropdown_menu_with_anchor(
                         Anchor::TopRight,
                         move |menu, _, _| {
@@ -873,7 +882,7 @@ impl Workspace {
     }
 
     pub(super) fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = self.render_branch_header(cx);
+        let header = self.render_branch_header(window, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let Some(status) = self.changes.status.as_ref() else {
@@ -963,11 +972,6 @@ impl Workspace {
         let can_commit = self.can_commit();
         let focused = self.changes.message.focus_handle(cx).is_focused(window);
         let translucent = crate::chrome::sidebar_is_translucent(window);
-        let background = match (translucent, theme.is_dark()) {
-            (false, _) => theme.background,
-            (true, true) => theme.sidebar_accent,
-            (true, false) => theme.background.opacity(0.28),
-        };
         let composer = div()
             .flex()
             .flex_none()
@@ -1004,14 +1008,10 @@ impl Workspace {
                     .flex_col()
                     .rounded(theme.radius_lg)
                     .border_1()
-                    .border_color(if focused {
-                        theme.ring
-                    } else if translucent {
-                        crate::chrome::divider_color(cx)
-                    } else {
-                        theme.input
-                    })
-                    .bg(background)
+                    .border_color(theme.input)
+                    .bg(theme.background)
+                    .map(|this| crate::chrome::sidebar_field(this, window, cx))
+                    .when(focused, |this| this.border_color(theme.ring))
                     .child(
                         div()
                             .id("commit-message")

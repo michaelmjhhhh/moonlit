@@ -245,7 +245,7 @@ impl Workspace {
     }
 
     pub(super) fn render_history(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = self.render_branch_header(cx);
+        let header = self.render_branch_header(window, cx);
         let body = if let Some(error) = &self.history.error {
             sidebar_empty_state(
                 IconName::TriangleAlert,
