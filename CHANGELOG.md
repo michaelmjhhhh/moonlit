@@ -33,7 +33,7 @@ Groups, in this order:
 
 ### Changed
 
-- Make local GPUI changes reproducible from pinned releases and numbered patches when building from source.
+- Reproduce local GPUI changes from pinned releases and update individual patches without changing the normal build.
 
 ## [0.36.2] - 2026-12-25
 

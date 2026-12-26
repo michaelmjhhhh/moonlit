@@ -1,47 +1,5 @@
 Precompile Metal shaders and avoid slow font enumeration on launch.
 
-diff --git a/gpui-pre-macos/Cargo.toml b/gpui-pre-macos/Cargo.toml
-index 0e1322a..87f2f3c 100644
---- a/gpui-pre-macos/Cargo.toml
-+++ b/gpui-pre-macos/Cargo.toml
-@@ -38,7 +38,7 @@ bench-support = [
- ]
- default = ["gpui/default"]
- font-kit = ["gpui_apple/font-kit"]
--runtime_shaders = ["gpui_apple/runtime_shaders"]
-+runtime_shaders = []
- screen-capture = [
-     "gpui/screen-capture",
-     "dep:objc2-core-graphics",
-@@ -119,18 +119,12 @@ package = "gpui-pre-util"
- version = "0.25.1"
- features = [
-     "bmp",
--    "dds",
--    "exr",
--    "ff",
-     "gif",
--    "hdr",
-     "ico",
-     "jpeg",
-     "png",
-     "pnm",
--    "qoi",
-     "rayon",
--    "tga",
-     "tiff",
-     "webp",
- ]
-@@ -302,6 +296,9 @@ type_complexity = "allow"
- level = "allow"
- priority = -1
- 
-+[lints.rust]
-+deprecated = "allow"
-+
- [lints.rust.unexpected_cfgs]
- level = "allow"
- priority = 0
 diff --git a/gpui-pre-macos/src/platform.rs b/gpui-pre-macos/src/platform.rs
 index f053856..999a3c2 100644
 --- a/gpui-pre-macos/src/platform.rs

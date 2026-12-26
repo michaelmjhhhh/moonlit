@@ -1,0 +1,278 @@
+Prepare the vendored crates: omit unavailable targets, configure macOS builds and trim upstream doc whitespace.
+
+diff --git a/gpui-base/Cargo.toml b/gpui-base/Cargo.toml
+index 8210db1..da06d26 100644
+--- a/gpui-base/Cargo.toml
++++ b/gpui-base/Cargo.toml
+@@ -53,20 +53,6 @@ name = "gpui_base"
+ path = "src/lib.rs"
+ doctest = false
+ 
+-[[test]]
+-name = "element_ext"
+-path = "tests/element_ext.rs"
+-
+-[[bench]]
+-name = "motion"
+-path = "benches/motion.rs"
+-harness = false
+-
+-[[bench]]
+-name = "text_view_scroll"
+-path = "benches/text_view_scroll.rs"
+-harness = false
+-
+ [dependencies.aho-corasick]
+ version = "1.1.3"
+ 
+diff --git a/gpui-pre-macos/Cargo.toml b/gpui-pre-macos/Cargo.toml
+index 0e1322a..87f2f3c 100644
+--- a/gpui-pre-macos/Cargo.toml
++++ b/gpui-pre-macos/Cargo.toml
+@@ -38,7 +38,7 @@ bench-support = [
+ ]
+ default = ["gpui/default"]
+ font-kit = ["gpui_apple/font-kit"]
+-runtime_shaders = ["gpui_apple/runtime_shaders"]
++runtime_shaders = []
+ screen-capture = [
+     "gpui/screen-capture",
+     "dep:objc2-core-graphics",
+@@ -119,18 +119,12 @@ package = "gpui-pre-util"
+ version = "0.25.1"
+ features = [
+     "bmp",
+-    "dds",
+-    "exr",
+-    "ff",
+     "gif",
+-    "hdr",
+     "ico",
+     "jpeg",
+     "png",
+     "pnm",
+-    "qoi",
+     "rayon",
+-    "tga",
+     "tiff",
+     "webp",
+ ]
+@@ -302,6 +296,9 @@ type_complexity = "allow"
+ level = "allow"
+ priority = -1
+ 
++[lints.rust]
++deprecated = "allow"
++
+ [lints.rust.unexpected_cfgs]
+ level = "allow"
+ priority = 0
+diff --git a/gpui-pre/Cargo.toml b/gpui-pre/Cargo.toml
+index 6a925e6..fa07c36 100644
+--- a/gpui-pre/Cargo.toml
++++ b/gpui-pre/Cargo.toml
+@@ -84,186 +84,6 @@ x11 = ["scap?/x11"]
+ name = "gpui"
+ path = "src/gpui.rs"
+ 
+-[[example]]
+-name = "a11y"
+-path = "examples/a11y.rs"
+-
+-[[example]]
+-name = "active_state_bug"
+-path = "examples/active_state_bug.rs"
+-
+-[[example]]
+-name = "anchor"
+-path = "examples/anchor.rs"
+-
+-[[example]]
+-name = "animation"
+-path = "examples/animation.rs"
+-
+-[[example]]
+-name = "data_table"
+-path = "examples/data_table.rs"
+-
+-[[example]]
+-name = "drag_drop"
+-path = "examples/drag_drop.rs"
+-
+-[[example]]
+-name = "focus_visible"
+-path = "examples/focus_visible.rs"
+-
+-[[example]]
+-name = "gif_viewer"
+-path = "examples/gif_viewer.rs"
+-
+-[[example]]
+-name = "gradient"
+-path = "examples/gradient.rs"
+-
+-[[example]]
+-name = "grid_layout"
+-path = "examples/grid_layout.rs"
+-
+-[[example]]
+-name = "hello_world"
+-path = "examples/hello_world.rs"
+-
+-[[example]]
+-name = "image"
+-path = "examples/image/image.rs"
+-
+-[[example]]
+-name = "image_gallery"
+-path = "examples/image_gallery.rs"
+-
+-[[example]]
+-name = "image_loading"
+-path = "examples/image_loading.rs"
+-
+-[[example]]
+-name = "input"
+-path = "examples/input.rs"
+-
+-[[example]]
+-name = "layer_shell"
+-path = "examples/layer_shell.rs"
+-
+-[[example]]
+-name = "list_example"
+-path = "examples/list_example.rs"
+-
+-[[example]]
+-name = "mouse_pressure"
+-path = "examples/mouse_pressure.rs"
+-
+-[[example]]
+-name = "move_entity_between_windows"
+-path = "examples/move_entity_between_windows.rs"
+-
+-[[example]]
+-name = "on_window_close_quit"
+-path = "examples/on_window_close_quit.rs"
+-
+-[[example]]
+-name = "opacity"
+-path = "examples/opacity.rs"
+-
+-[[example]]
+-name = "ownership_post"
+-path = "examples/ownership_post.rs"
+-
+-[[example]]
+-name = "painting"
+-path = "examples/painting.rs"
+-
+-[[example]]
+-name = "paths_bench"
+-path = "examples/paths_bench.rs"
+-
+-[[example]]
+-name = "pattern"
+-path = "examples/pattern.rs"
+-
+-[[example]]
+-name = "popover"
+-path = "examples/popover.rs"
+-
+-[[example]]
+-name = "scrollable"
+-path = "examples/scrollable.rs"
+-
+-[[example]]
+-name = "set_menus"
+-path = "examples/set_menus.rs"
+-
+-[[example]]
+-name = "shadow"
+-path = "examples/shadow.rs"
+-
+-[[example]]
+-name = "svg"
+-path = "examples/svg/svg.rs"
+-
+-[[example]]
+-name = "system_notifications"
+-path = "examples/system_notifications.rs"
+-
+-[[example]]
+-name = "tab_stop"
+-path = "examples/tab_stop.rs"
+-
+-[[example]]
+-name = "testing"
+-path = "examples/testing.rs"
+-
+-[[example]]
+-name = "text"
+-path = "examples/text.rs"
+-
+-[[example]]
+-name = "text_layout"
+-path = "examples/text_layout.rs"
+-
+-[[example]]
+-name = "text_wrapper"
+-path = "examples/text_wrapper.rs"
+-
+-[[example]]
+-name = "toggle_headless"
+-path = "examples/toggle_headless.rs"
+-
+-[[example]]
+-name = "tree"
+-path = "examples/tree.rs"
+-
+-[[example]]
+-name = "uniform_list"
+-path = "examples/uniform_list.rs"
+-
+-[[example]]
+-name = "view_example"
+-path = "examples/view_example/view_example_main.rs"
+-
+-[[example]]
+-name = "window"
+-path = "examples/window.rs"
+-
+-[[example]]
+-name = "window_movable"
+-path = "examples/window_movable.rs"
+-
+-[[example]]
+-name = "window_positioning"
+-path = "examples/window_positioning.rs"
+-
+-[[example]]
+-name = "window_shadow"
+-path = "examples/window_shadow.rs"
+-
+-[[test]]
+-name = "action_macros"
+-path = "tests/action_macros.rs"
+-
+ [dependencies.accesskit]
+ version = "0.24.0"
+ features = ["enumn"]
+diff --git a/gpui-pre/src/_accessibility.rs b/gpui-pre/src/_accessibility.rs
+index af14b63..b0f4a2d 100644
+--- a/gpui-pre/src/_accessibility.rs
++++ b/gpui-pre/src/_accessibility.rs
+@@ -233,11 +233,11 @@
+ //! impl Element for MyCustomTextField {
+ //!
+ //!     // ...
+-//!     
++//!
+ //!     fn a11y_role(&self) -> Option<Role> {
+ //!         Some(Role::TextInput)
+ //!     }
+-//!     
++//!
+ //!     fn a11y_synthetic_children(
+ //!         &mut self,
+ //!         _prepaint: &mut Self::PrepaintState,
