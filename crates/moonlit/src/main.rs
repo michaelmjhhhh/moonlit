@@ -152,7 +152,9 @@ fn open_recent_folder(action: &OpenRecentFolder, cx: &mut App) {
         let workspace = workspace.clone();
         window
             .update(cx, |_, window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.leave_home(window, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace.reopen_current_folder(window, cx)
+                });
                 window.activate_window();
             })
             .ok();
