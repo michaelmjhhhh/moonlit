@@ -700,9 +700,10 @@ impl MarkdownPreview {
         self.parse_task = None;
     }
 
-    pub fn refresh_drawings(&mut self, cx: &mut Context<Self>) {
-        if let Some(cache) = &self.image_cache {
-            cache.update(cx, |cache, cx| cache.invalidate_drawings(cx));
+    pub fn refresh_drawing(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(cache) = &self.image_cache
+            && cache.update(cx, |cache, cx| cache.invalidate_drawings(|cached| cached == path, cx))
+        {
             cx.notify();
         }
     }

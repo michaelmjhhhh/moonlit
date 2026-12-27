@@ -524,3 +524,104 @@ fn small_camera_jpeg_respects_orientation() {
     let [x, y, r, b] = d.bounds(&id).unwrap();
     assert_eq!(b - y, 2. * (r - x));
 }
+
+#[test]
+fn pasted_image_repairs_missing_data_without_losing_file_metadata() {
+    let mut src = Drawing::parse(EMPTY).unwrap();
+    let png = src.export(false).unwrap();
+    let id = src.picture(board::Picture::decode(&png).unwrap(), [0., 0.]);
+    let clipboard = src.copy(&[id].into());
+    let mut raw = save(&src);
+    let key = raw["elements"][0]["fileId"].as_str().unwrap().to_owned();
+    let data = raw["files"][&key]["dataURL"].take();
+    raw["files"][&key]["custom"] = json!("preserved");
+    raw["files"][&key]["mimeType"] = json!("application/octet-stream");
+    for (paste, missing) in [(true, Value::Null), (true, json!("")), (false, json!(""))] {
+        raw["files"][&key]["dataURL"] = missing;
+        if raw["files"][&key]["dataURL"].is_string() {
+            raw["files"][&key]["path"] = json!(".assets/photo.png");
+        }
+        let mut dst = Drawing::parse(&raw.to_string()).unwrap();
+        let original = dst.clone();
+        if paste {
+            dst.paste(&clipboard, [400., 0.], &Default::default());
+        } else {
+            dst.picture(board::Picture::decode(&png).unwrap(), [400., 0.]);
+        }
+        let saved = save(&dst);
+        assert_eq!(saved["files"][&key]["dataURL"], data);
+        assert_eq!(saved["files"][&key]["mimeType"], "image/png");
+        assert_eq!(saved["files"][&key]["custom"], "preserved");
+        let reopened = Drawing::parse(&saved.to_string()).unwrap();
+        assert!(
+            String::from_utf8(reopened.export(true).unwrap())
+                .unwrap()
+                .contains("data:image/png")
+        );
+        let redo = dst.apply(dst.changes_since(&original).unwrap());
+        assert_eq!(save(&dst), raw);
+        dst.apply(redo);
+        assert_eq!(save(&dst), saved);
+    }
+}
+
+#[test]
+fn moving_a_frame_previews_its_external_arrow_and_rewraps_its_label() {
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let left = d.draw(Shape::Rect, &[[0., 0.], [100., 100.]]);
+    let frame = d.draw(Shape::Frame, &[[-20., -20.], [120., 120.]]);
+    d.draw(Shape::Rect, &[[800., 0.], [900., 100.]]);
+    let arrow = d.draw(Shape::Arrow, &[[102., 50.], [798., 50.]]);
+    d.write_text(
+        Some(&arrow),
+        [450., 50.],
+        "The quick brown fox jumps over the lazy dog".into(),
+        &Default::default(),
+    );
+    let label = d.text_target(&arrow).unwrap();
+    let height = |d: &Drawing| {
+        let [_, top, _, bottom] = d.bounds(&label).unwrap();
+        bottom - top
+    };
+    let ids = [frame].into();
+    assert!(d.moves_connectors(&ids));
+    let area = [-45., -70., 950., 250.];
+    let preview = board::DragPreview::new(&d, &ids);
+    let delta = [530., 0.];
+    let initial = height(&d);
+    let before = d.bounds(&arrow).unwrap();
+    let render = preview.render(delta, area, 1., false).unwrap();
+    let mut moved = d.clone();
+    moved.translate(&ids, delta);
+    assert_eq!(moved.bounds(&left).unwrap()[0], 530.);
+    assert!(moved.bounds(&arrow).unwrap()[0] > before[0] + 500.);
+    assert!(height(&moved) > initial);
+    assert!(render.buffer() == moved.render(area, 1., false).unwrap().buffer());
+    let mut nudged = d.clone();
+    nudged.grid = true;
+    nudged.grid_size = 90.;
+    for _ in 0..6 {
+        nudged.nudge(&ids, [1., 0.], false);
+    }
+    assert!(height(&nudged) > initial);
+}
+
+#[test]
+fn reject_collapsed_geometry_after_grid_snapping() {
+    let start = board::grid_point([3., 2.], Some(20.));
+    let end = board::grid_point([8., 5.], Some(20.));
+    for kind in [
+        Shape::Rect,
+        Shape::Diamond,
+        Shape::Ellipse,
+        Shape::Arrow,
+        Shape::Line,
+        Shape::Frame,
+    ] {
+        assert!(!board::can_place(kind, &[start, end]));
+    }
+    assert!(!board::can_place(Shape::Rect, &[start, [20., 0.]]));
+    assert!(board::can_place(Shape::Arrow, &[start, [20., 0.]]));
+    assert!(board::can_place(Shape::Line, &[start, [0., 20.], start]));
+    assert!(board::can_place(Shape::Pen, &[start, start]));
+}

@@ -1565,7 +1565,7 @@ impl Workspace {
                 match result {
                     Ok((path, stamp)) => {
                         if board::is_board(&path) {
-                            this.refresh_boards(cx);
+                            this.refresh_board(&path, cx);
                         }
                         let same_existing_path = this
                             .tabs

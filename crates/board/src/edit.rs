@@ -213,7 +213,7 @@ impl Drawing {
             &self.state(ids),
             &style.0,
             &Metrics,
-            &NoBindingHooks,
+            &Metrics,
         )
         .elements
         {
@@ -225,15 +225,14 @@ impl Drawing {
         if !actions::can_toggle_wrap(&self.elements, &a) {
             return ids;
         }
-        let r = actions::action_toggle_wrap(&self.elements, &a, memory, &Metrics, &NoBindingHooks);
+        let r = actions::action_toggle_wrap(&self.elements, &a, memory, &Metrics, &Metrics);
         if let Some(next) = r.elements {
             self.replace(next);
         }
         r.app_state.map_or(ids, |a| a.selected_element_ids)
     }
     pub fn duplicate_at_origin(&mut self, ids: &Selection) -> Selection {
-        let result =
-            actions::duplicate_with_offset(&self.elements, &self.state(ids), &NoBindingHooks, 0.);
+        let result = actions::duplicate_with_offset(&self.elements, &self.state(ids), &Metrics, 0.);
         if let Some(es) = result.elements {
             self.replace(es);
         }
@@ -319,7 +318,7 @@ impl Drawing {
         use actions::*;
         let a = self.state(&ids);
         let es = &self.elements;
-        let h = &NoBindingHooks;
+        let h = &Metrics;
         if ids.is_empty() && op != UnlockAll {
             return ids;
         }
@@ -458,7 +457,7 @@ impl Drawing {
             container.as_deref().unwrap_or(&text),
             &mut scene,
             &Default::default(),
-            &NoBindingHooks,
+            &Metrics,
         );
         self.replace(scene.into_elements());
         self.group(text)
@@ -495,7 +494,7 @@ impl Drawing {
                 top_layer_frame: frame.as_deref(),
                 whole: false,
                 measure: &Metrics,
-                hooks: &NoBindingHooks,
+                hooks: &Metrics,
             };
             if let Some(result) = clipboard::add_elements_from_paste_or_library(
                 &mut scene,
@@ -575,9 +574,10 @@ impl Drawing {
                     if let Some(i) = e.image_mut() {
                         i.status = ImageStatus::Saved;
                     }
-                    Arc::make_mut(&mut self.files)
-                        .entry(file.id.clone())
-                        .or_insert(file);
+                    let files = Arc::make_mut(&mut self.files);
+                    if !files.get(&file.id).is_some_and(FileData::has_inline_data) {
+                        files.insert(file.id.clone(), file);
+                    }
                     vec![e]
                 },
             )
@@ -697,10 +697,14 @@ impl Drawing {
 impl Drawing {
     pub fn moves_connectors(&self, ids: &Selection) -> bool {
         self.elements.iter().any(|e| {
-            ids.contains(&e.id)
-                && e.bound_elements.iter().flatten().any(|b| {
-                    b.kind == quiet_board::board::types::BoundType::Arrow && !ids.contains(&b.id)
-                })
+            let in_frame = e.frame_id.as_ref().is_some_and(|frame| ids.contains(frame));
+            !e.is_deleted
+                && (in_frame || ids.contains(&e.id))
+                && ((in_frame && e.is_arrow())
+                    || e.bound_elements.iter().flatten().any(|b| {
+                        b.kind == quiet_board::board::types::BoundType::Arrow
+                            && !ids.contains(&b.id)
+                    }))
         })
     }
 

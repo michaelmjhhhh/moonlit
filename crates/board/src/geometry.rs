@@ -17,6 +17,17 @@ pub enum Grip {
     Insert(usize),
 }
 
+pub fn can_place(kind: Shape, points: &[Point]) -> bool {
+    let [first, .., last] = points else {
+        return false;
+    };
+    match kind {
+        Shape::Pen => true,
+        Shape::Line | Shape::Arrow => points.windows(2).any(|p| p[0] != p[1]),
+        _ => first[0] != last[0] && first[1] != last[1],
+    }
+}
+
 pub fn constrain(kind: Shape, start: Point, end: Point) -> Point {
     if kind == Shape::Pen {
         return end;
@@ -140,15 +151,7 @@ impl Drawing {
         let mut scene = Scene::new((*self.elements).clone());
         let targets: Vec<_> = selected.iter().map(|e| e.id.clone()).collect();
         transform_elements(
-            &map,
-            handle,
-            &targets,
-            &mut scene,
-            opts,
-            cursor,
-            center,
-            &Metrics,
-            &NoBindingHooks,
+            &map, handle, &targets, &mut scene, opts, cursor, center, &Metrics, &Metrics,
         );
         let mut next = scene.into_elements();
         if let [e] = selected.as_slice()
@@ -190,7 +193,7 @@ impl Drawing {
                     [0., 0.],
                     None,
                     &Default::default(),
-                    &NoBindingHooks,
+                    &Metrics,
                 );
             }
             Grip::Vertex(i) => {
@@ -223,7 +226,7 @@ impl Drawing {
                     .into(),
                     None,
                     &Default::default(),
-                    &NoBindingHooks,
+                    &Metrics,
                 );
             }
             _ => return,
@@ -249,6 +252,7 @@ impl Drawing {
         let ctx = BindingCtx {
             zoom,
             drag: Some(&drag),
+            hooks: &Metrics,
             ..Default::default()
         };
         for &(start, p) in endpoints {

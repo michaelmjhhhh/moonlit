@@ -264,6 +264,8 @@ The palette and inline text field share the popover surface and floating shadow.
 
 Drawing tabs use the grid spacing and major line interval saved in each document. The middle mouse button pans the canvas. Arrow keys move the selection by one grid unit, or one pixel with the grid off. Shift changes the step to one pixel with the grid on and five pixels with it off. Holding a key creates a single undo step.
 
-Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh when another app changes a referenced drawing.
+Dragging a frame previews the movement of its children and their connectors. Arrow labels wrap to the available width as endpoints move. Image imports wait for the current gesture to finish. Grid snapping discards collapsed shapes without adding an undo step.
+
+Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh individual drawings when the referenced files change.
 
 Drawing colors come from the document. The Excalidraw dark filter applies only when rendering, including embedded previews, and leaves the saved colors unchanged.

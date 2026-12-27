@@ -1,6 +1,6 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use foldhash::HashMap;
 use futures::{StreamExt as _, channel::mpsc};
@@ -27,6 +27,7 @@ enum State {
 }
 
 struct Entry {
+    drawing_path: Option<PathBuf>,
     state: State,
     task: Option<Task<()>>,
     last_used: u64,
@@ -41,6 +42,12 @@ impl Entry {
             State::Loaded(result) => result.clone().ok(),
         }
     }
+}
+
+#[derive(Default)]
+struct DrawingChanges {
+    paths: HashSet<PathBuf>,
+    rescan: bool,
 }
 
 struct DrawingWatcher {
@@ -101,12 +108,20 @@ impl PreviewImageCache {
         }
         if self.drawings.is_none() {
             let (mut sender, mut events) = mpsc::channel(1);
+            let changes = Arc::new(Mutex::new(DrawingChanges::default()));
+            let pending = changes.clone();
             let Ok(watcher) =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                     if let Ok(event) = event
                         && !event.kind.is_access()
                         && (event.need_rescan() || event.paths.iter().any(|p| board::is_board(p)))
                     {
+                        let mut batch = pending.lock().unwrap();
+                        if event.need_rescan() || batch.paths.len() >= ENTRY_BUDGET {
+                            batch.rescan = true;
+                        } else if !batch.rescan {
+                            batch.paths.extend(event.paths);
+                        }
                         sender.try_send(()).ok();
                     }
                 })
@@ -120,10 +135,13 @@ impl PreviewImageCache {
                         .timer(std::time::Duration::from_millis(100))
                         .await;
                     while events.try_recv().is_ok() {}
+                    let DrawingChanges { paths, rescan } =
+                        std::mem::take(&mut *changes.lock().unwrap());
                     if this
                         .update(cx, |cache, cx| {
-                            cache.invalidate_drawings(cx);
-                            if let Some(drawings) = &cache.drawings {
+                            if cache.invalidate_drawings(|path| rescan || paths.contains(path), cx)
+                                && let Some(drawings) = &cache.drawings
+                            {
                                 let cx: &mut App = cx;
                                 for view in &drawings.views {
                                     cx.notify(*view);
@@ -158,9 +176,18 @@ impl PreviewImageCache {
         }
     }
 
-    pub(crate) fn invalidate_drawings(&mut self, cx: &mut App) {
+    pub(crate) fn invalidate_drawings(
+        &mut self,
+        changed: impl Fn(&Path) -> bool,
+        cx: &mut App,
+    ) -> bool {
+        let count = self.entries.len();
         self.entries.retain(|resource, entry| {
-            if !matches!(resource,Resource::Path(path) if board::is_board(path)) {
+            let Some(path) = entry.drawing_path.as_deref() else {
+                return true;
+            };
+            if !changed(path) && !matches!(resource, Resource::Path(original) if changed(original))
+            {
                 return true;
             }
             self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
@@ -172,6 +199,7 @@ impl PreviewImageCache {
             }
             false
         });
+        count != self.entries.len()
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -325,18 +353,25 @@ impl ImageCache for PreviewImageCache {
     ) -> Option<LoadResult> {
         if self.dark != cx.theme().is_dark() {
             self.dark = cx.theme().is_dark();
-            self.invalidate_drawings(cx);
+            self.invalidate_drawings(|_| true, cx);
         }
         let frame = self.frame;
         if !self.entries.contains_key(resource) {
             if let Resource::Path(path) = resource {
-                if board::is_board(path) {
+                let drawing_path = board::is_board(path).then(|| {
                     self.watch_drawing(path, window.current_view(), cx);
-                }
+                    path.canonicalize()
+                        .ok()
+                        .or_else(|| {
+                            Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+                        })
+                        .unwrap_or_else(|| path.to_path_buf())
+                });
                 let task = self.decode_local(resource.clone(), path.to_path_buf(), cx);
                 self.entries.insert(
                     resource.clone(),
                     Entry {
+                        drawing_path,
                         state: State::Decoding(HashSet::from([window.current_view()])),
                         task: Some(task),
                         last_used: frame,
@@ -349,6 +384,7 @@ impl ImageCache for PreviewImageCache {
             self.entries.insert(
                 resource.clone(),
                 Entry {
+                    drawing_path: None,
                     state: State::Loading(ImageCacheItem::new(resource, cx)),
                     task: None,
                     last_used: frame,

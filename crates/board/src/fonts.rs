@@ -47,6 +47,18 @@ pub(super) fn svg_options() -> usvg::Options<'static> {
 }
 
 pub(super) struct Metrics;
+impl quiet_board::board::binding::BindingHooks for Metrics {
+    fn handle_bind_text_resize(
+        &self,
+        arrow_id: &str,
+        store: &mut dyn quiet_board::board::binding::BindingStore,
+    ) {
+        quiet_board::board::text::handle_bind_text_resize(
+            store, arrow_id, self, None, false, false, false,
+        );
+    }
+}
+
 impl Measure for Metrics {
     fn line_width(&self, text: &str, font: Font) -> f64 {
         if text.is_empty() {

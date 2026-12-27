@@ -141,7 +141,7 @@ pub fn add_elements_from_paste_or_library(scene: &mut Scene, files_store: &mut B
 /// `addMissingFiles`: files not known yet (or known without data) are added.
 pub fn add_missing_files(store: &mut BTreeMap<String, FileData>, files: &BTreeMap<String, FileData>) {
     for (id, f) in files {
-        if store.get(id).is_none_or(|s| s.data_url.is_none() && s.path.is_none()) { store.insert(id.clone(), f.clone()); }
+        if store.get(id).is_none_or(|s| !s.has_inline_data() && (s.path.is_none() || f.has_inline_data())) { store.insert(id.clone(), f.clone()); }
     }
 }
 

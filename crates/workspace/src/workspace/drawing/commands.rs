@@ -317,6 +317,10 @@ impl BoardView {
         if !self.editable() {
             return;
         }
+        let source = self.drawing.clone();
+        let tool = self.tool;
+        let selection = self.selected.clone();
+        let (height, zoom) = (self.size()[1], self.zoom);
         let load = cx.background_spawn(async move {
             sources
                 .into_iter()
@@ -337,6 +341,16 @@ impl BoardView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let results = load.await;
+            let mut waited = false;
+            while let Ok(Some(done)) = this.update(cx, |v, _| {
+                let gesture = v.gesture.as_mut()?;
+                let (sender, done) = futures::channel::oneshot::channel();
+                gesture.waiting_imports.push(sender);
+                Some(done)
+            }) {
+                waited = true;
+                let _ = done.await;
+            }
             this.update_in(cx, |v, window, cx| {
                 let mut images = Vec::new();
                 let mut error = None;
@@ -348,11 +362,27 @@ impl BoardView {
                         }
                     }
                 }
-                if !images.is_empty() && v.editable() {
-                    v.finish_line(cx);
-                    v.tool = Tool::Select;
-                    let (height, zoom) = (v.size()[1], v.zoom);
-                    v.change(cx, |d| d.pictures(images, at, height, zoom));
+                if !images.is_empty() {
+                    if !v.editable() || !v.drawing.same_source(&source) {
+                        error.get_or_insert_with(|| {
+                            "The drawing changed. Try inserting the image again.".to_string()
+                        });
+                    } else {
+                        let select = !waited
+                            && v.drawing.same_snapshot(&source)
+                            && v.tool == tool
+                            && v.selected == selection
+                            && v.polyline.is_empty()
+                            && v.editing.is_none();
+                        let keep = v.selected.clone();
+                        if select {
+                            v.tool = Tool::Select;
+                        }
+                        v.change(cx, |d| {
+                            let inserted = d.pictures(images, at, height, zoom);
+                            if select { inserted } else { keep }
+                        });
+                    }
                 }
                 if let Some(e) = error {
                     window.push_notification(
@@ -365,7 +395,8 @@ impl BoardView {
         })
         .detach()
     }
-    pub(super) fn export(&self, svg: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn export(&mut self, svg: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
         let ext = if svg { "svg" } else { "png" };
         let path = cx.prompt_for_new_path(
             &home_dir().unwrap_or_default(),

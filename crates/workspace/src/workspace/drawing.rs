@@ -142,11 +142,11 @@ impl Workspace {
         .detach();
         view
     }
-    pub(super) fn refresh_boards(&self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_board(&self, path: &Path, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             if tab.board.is_none() {
                 tab.preview
-                    .update(cx, |preview, cx| preview.refresh_drawings(cx));
+                    .update(cx, |preview, cx| preview.refresh_drawing(path, cx));
             }
         }
     }
@@ -213,6 +213,7 @@ enum GestureKind {
 struct Gesture {
     start: XY,
     button: MouseButton,
+    waiting_imports: Vec<futures::channel::oneshot::Sender<()>>,
     pointer_down: XY,
     shift_down: bool,
     draw_from: XY,
@@ -724,6 +725,7 @@ impl BoardView {
         self.gesture = Some(Gesture {
             start: p,
             button: e.button,
+            waiting_imports: Vec::new(),
             pointer_down,
             shift_down: e.modifiers.shift,
             draw_from: p,
@@ -1070,6 +1072,9 @@ impl BoardView {
         }
     }
     fn place(&mut self, kind: Shape, points: &[XY], cx: &mut Context<Self>) {
+        if !board::can_place(kind, points) {
+            return;
+        }
         let (style, zoom, arrow, locked) = (
             self.style.clone(),
             self.zoom,

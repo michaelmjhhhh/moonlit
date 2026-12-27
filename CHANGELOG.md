@@ -49,7 +49,11 @@ Groups, in this order:
 
 - Undo a drawing reload to recover unsaved changes, including images, after choosing the file’s version.
 - Keep imported shapes in place after reopening, preserve grid settings and respect photo orientation.
-- Refresh drawings in Markdown when another app edits the referenced file.
+- Keep pasted images after reopening a drawing and let active drags finish before inserting images.
+- Include unfinished lines and arrows when exporting PNG or SVG.
+- Rewrap arrow labels and preview attached connectors while dragging frames.
+- Skip shapes that collapse to a point when snapped to the grid.
+- Refresh only the drawings that changed in Markdown previews.
 - Keep text visible in imported SVGs and include bundled drawing fonts in SVG exports.
 - Protect existing exports when Moonlit adds a filename extension.
 

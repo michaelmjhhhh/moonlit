@@ -232,7 +232,9 @@ impl Workspace {
                             tab.noticed_change = None;
                             tab.document
                                 .record_saved_revision(tab.document.edit_revision());
-                            this.refresh_boards(cx);
+                            if let Some(path) = path.as_deref() {
+                                this.refresh_board(path, cx);
+                            }
                             this.update_window_title(window);
                             cx.notify();
                         }

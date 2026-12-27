@@ -1,7 +1,6 @@
 use quiet_board::board::{
     actions,
     app_state::AppState,
-    binding::NoBindingHooks,
     bounds::{BBoxMode, OverlapQuery, elements_overlapping_bbox_with_bounds, get_element_bounds},
     collision::{HitTestArgs, hit_element_itself, is_point_in_element},
     drag::{DragState, drag_selected_elements},
@@ -89,15 +88,7 @@ impl DragPreview {
             let state = DragState::new(&scene);
             (scene, state)
         });
-        drag_selected_elements(
-            state,
-            &self.ids,
-            delta,
-            scene,
-            [0., 0.],
-            None,
-            &NoBindingHooks,
-        );
+        drag_selected_elements(state, &self.ids, delta, scene, [0., 0.], None, &Metrics);
         self.drawing.render_view(area, scale, dark, Some(scene))
     }
 }
@@ -111,7 +102,16 @@ pub enum Undo {
 
 impl Drawing {
     pub fn changes_since(&self, old: &Self) -> Option<Undo> {
-        if old.grid != self.grid {
+        let repaired_image = !Arc::ptr_eq(&old.files, &self.files)
+            && old
+                .elements
+                .iter()
+                .filter_map(|e| e.image()?.file_id.as_ref())
+                .any(|id| {
+                    !old.files.get(id).is_some_and(|f| f.has_inline_data())
+                        && self.files.get(id).is_some_and(|f| f.has_inline_data())
+                });
+        if old.grid != self.grid || repaired_image {
             return Some(Undo::Reload(old.clone()));
         }
         let changed: Vec<_> = old
@@ -239,21 +239,35 @@ impl Drawing {
             }
             if !e.is_deleted
                 && let Some(id) = e.image().and_then(|im| im.file_id.as_ref())
-                && raw["files"].get(id).is_none()
                 && let Some(file) = self.files.get(id)
+                && (raw["files"].get(id).is_none()
+                    || (file.has_inline_data()
+                        && raw["files"][id]["dataURL"]
+                            .as_str()
+                            .is_none_or(str::is_empty)))
             {
                 if !raw["files"].is_object() {
                     raw["files"] = serde_json::json!({});
                 }
-                raw["files"][id] =
-                    serde_json::from_str(&quiet_board::board::json::file_to_json(file))
-                        .map_err(|e| e.to_string())?;
+                if let Some(record) = raw["files"][id].as_object_mut()
+                    && let Some(data) = &file.data_url
+                {
+                    record.insert("dataURL".into(), data.clone().into());
+                    record.insert("mimeType".into(), file.mime_type.clone().into());
+                } else {
+                    raw["files"][id] =
+                        serde_json::from_str(&quiet_board::board::json::file_to_json(file))
+                            .map_err(|e| e.to_string())?;
+                }
             }
         }
         raw["elements"] = Value::Array(ordered);
         serde_json::to_string_pretty(&raw)
             .map(|s| s + "\n")
             .map_err(|e| e.to_string())
+    }
+    pub fn same_source(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source, &other.source)
     }
     pub fn same_snapshot(&self, other: &Self) -> bool {
         self.grid == other.grid && Arc::ptr_eq(&self.elements, &other.elements)
@@ -541,6 +555,7 @@ impl Drawing {
             &mut scene,
             selected,
             [direction[0] * step, direction[1] * step],
+            &Metrics,
         );
         self.replace(scene.into_elements());
     }
@@ -559,7 +574,7 @@ impl Drawing {
             &mut scene,
             [0., 0.],
             None,
-            &NoBindingHooks,
+            &Metrics,
         );
         self.replace(scene.into_elements());
     }

@@ -217,8 +217,8 @@ pub fn drag_new_element(scene: &mut Scene, id: &str, o: &DragNewOpts, m: &dyn Me
 }
 
 // Adapted from Quiet MD src/board/keys.rs (nudge and key_up).
-pub fn nudge(scene: &mut Scene, selected: &std::collections::BTreeSet<String>, delta: Point) {
-    use super::binding::{BindingCtx, NoBindingHooks, is_bound_to_element_not_in, rebind_after_nudge};
+pub fn nudge(scene: &mut Scene, selected: &std::collections::BTreeSet<String>, delta: Point, hooks: &dyn BindingHooks) {
+    use super::binding::{BindingCtx, is_bound_to_element_not_in, rebind_after_nudge};
     use super::selection::{SelectedOpts, get_selected_elements};
     let all = get_selected_elements(scene.elements_including_deleted(), selected, SelectedOpts {
         include_bound_text_element: true, include_elements_in_frames: true,
@@ -234,9 +234,9 @@ pub fn nudge(scene: &mut Scene, selected: &std::collections::BTreeSet<String>, d
         scene.mutate_element(id, true, |e| { e.x += delta[0]; e.y += delta[1]; });
         update_bound_elements(id, scene, &UpdateBoundOpts {
             simultaneously_updated: Some(&simultaneous), changed_elements: &[],
-        }, &NoBindingHooks);
+        }, hooks);
     }
-    move_frame_arrows(&frame_arrows, delta, scene, None, &NoBindingHooks);
+    move_frame_arrows(&frame_arrows, delta, scene, None, hooks);
     super::frame::remove_arrows_without_end_in_frame(&moved, scene);
-    rebind_after_nudge(&moved, scene, &BindingCtx::default());
+    rebind_after_nudge(&moved, scene, &BindingCtx { hooks, ..Default::default() });
 }

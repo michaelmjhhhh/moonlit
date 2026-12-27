@@ -320,3 +320,9 @@ pub struct FileData {
     pub version: Option<i64>,
     pub extra: Map<String, Value>,
 }
+
+impl FileData {
+    pub fn has_inline_data(&self) -> bool {
+        self.data_url.as_deref().is_some_and(|url| !url.is_empty())
+    }
+}
