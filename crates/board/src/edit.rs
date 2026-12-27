@@ -1,4 +1,5 @@
 use super::*;
+use quiet_board::board::text_edit;
 pub use quiet_board::board::types::{FillStyle, StrokeStyle};
 pub use quiet_board::board::{
     actions::WrapMemory,
@@ -11,6 +12,11 @@ use quiet_board::board::{
     clipboard, frame, groups, image as assets,
     text::bind_text_to_container,
     types::{FileData, ImageStatus, Roundness},
+};
+pub use quiet_board::board::{
+    consts::TEXT_AUTOWRAP_THRESHOLD,
+    text_edit::{EditorLayout, indent, outdent},
+    types::TextAlign,
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -419,23 +425,16 @@ impl Drawing {
         value: String,
         style: &Style,
     ) -> Selection {
+        self.start_text(id, at, style).commit(self, &value)
+    }
+    fn start_text(&self, id: Option<&str>, at: Point, style: &Style) -> TextDraft {
+        let mut draft = self.clone();
         let existing = id.filter(|id| self.text(id).is_some());
-        if value.trim().is_empty() {
-            if let Some(id) = existing {
-                self.delete([id.to_owned()].into());
-            }
-            return Selection::new();
-        }
-        if let Some(id) = existing
-            && self.text(id) == Some(value.as_str())
-        {
-            return self.group(id.to_owned());
-        }
         let text = existing
             .map(str::to_owned)
-            .unwrap_or_else(|| self.label(id, at, value.clone()));
+            .unwrap_or_else(|| draft.label(id, at, String::new()));
         if existing.is_none() {
-            let mut scene = Scene::new((*self.elements).clone());
+            let mut scene = Scene::new((*draft.elements).clone());
             scene.mutate_element(&text, true, |e| {
                 e.stroke_color = style.0.stroke_color.clone();
                 e.opacity = style.0.opacity;
@@ -443,24 +442,59 @@ impl Drawing {
             if let Some(parent) = id {
                 bind_text_to_container(&mut scene, &text, parent, &Metrics);
             }
-            self.replace(scene.into_elements());
+            draft.replace(scene.into_elements());
             if id.is_none() {
-                self.join_frame(&text);
+                draft.join_frame(&text);
             }
         }
-        let mut scene = Scene::new((*self.elements).clone());
-        let mut session =
-            quiet_board::board::text_edit::TextEditSession::new(&scene, &text, existing.is_some());
-        let outcome = session.submit(&mut scene, &Metrics, &value, true, f64::INFINITY);
-        let container = outcome.and_then(|out| out.sticky_container);
-        quiet_board::board::binding::update_bound_elements(
-            container.as_deref().unwrap_or(&text),
-            &mut scene,
-            &Default::default(),
-            &Metrics,
+        let scene = Scene::new((*draft.elements).clone());
+        let session = text_edit::TextEditSession::new(&scene, &text, existing.is_some());
+        TextDraft {
+            scene,
+            max_width: f64::INFINITY,
+            repaint: session.is_existing_element || session.container_id.is_some(),
+            session,
+        }
+    }
+    pub fn text_tool_target(&self, id: &str, p: Point, disable_binding: bool) -> Option<String> {
+        let e = self.elements.iter().find(|e| e.id == id)?;
+        if e.is_text() {
+            return Some(id.to_owned());
+        }
+        if disable_binding || !e.is_text_bindable_container(false) || e.has_bound_text() {
+            return None;
+        }
+        let [x, y] =
+            quiet_board::board::text::get_container_center(e, &array_to_map(&self.elements));
+        ((p[0] - x).hypot(p[1] - y) < TEXT_TO_CENTER_SNAP_THRESHOLD).then(|| id.to_owned())
+    }
+    pub fn edit_label(
+        &self,
+        id: Option<&str>,
+        point: Point,
+        style: &Style,
+        width: f64,
+        zoom: f64,
+    ) -> TextDraft {
+        let at = if id.is_none() {
+            text_edit::new_free_text_position(
+                point[0],
+                point[1],
+                DEFAULT_FONT_SIZE,
+                quiet_board::board::text_measure::get_line_height(DEFAULT_FONT_FAMILY),
+                self.grid.then_some(self.grid_size),
+            )
+        } else {
+            point
+        };
+        let mut draft = self.start_text(id, at, style);
+        draft.max_width = text_edit::get_max_text_width(
+            width,
+            TEXT_VIEWPORT_PADDING,
+            TEXT_VIEWPORT_PADDING,
+            zoom,
         );
-        self.replace(scene.into_elements());
-        self.group(text)
+        draft
     }
     pub fn copy(&self, ids: &Selection) -> String {
         let selected = clipboard::get_elements_to_copy(&self.elements, &self.state(ids));
@@ -805,5 +839,130 @@ impl Style {
             Property::Fill(v) => o.fill_style == *v,
             Property::Opacity(v) => o.opacity == *v,
         }
+    }
+}
+
+pub fn drawing_fonts() -> impl Iterator<Item = &'static [u8]> {
+    [font_family::EXCALIFONT, font_family::VIRGIL]
+        .into_iter()
+        .filter_map(fonts::bundled)
+}
+
+pub struct TextDraft {
+    scene: Scene,
+    session: text_edit::TextEditSession,
+    max_width: f64,
+    repaint: bool,
+}
+
+impl TextDraft {
+    pub fn set_width(&mut self, end_x: f64, zoom: f64) {
+        let id = &self.session.element_id;
+        let Some(t) = self.scene.get_element(id) else {
+            return;
+        };
+        let x = t.x;
+        quiet_board::board::drag::drag_new_text_element(
+            &mut self.scene,
+            id,
+            x,
+            0.,
+            end_x,
+            None,
+            zoom,
+            &Metrics,
+            true,
+        );
+    }
+    pub fn caret(layout: &EditorLayout, value: &str, at: Point) -> usize {
+        text_edit::caret_index_at(&Metrics, &layout.text, value, at, layout.wraps)
+    }
+    pub fn width(&self, layout: &EditorLayout) -> f64 {
+        let Some(container) = self
+            .session
+            .container_id
+            .as_deref()
+            .and_then(|id| self.scene.get_element(id))
+        else {
+            return layout.text.width;
+        };
+        quiet_board::board::text::get_bound_text_max_width(
+            container,
+            self.scene.get_element(&self.session.element_id),
+        )
+        .max(layout.text.width)
+    }
+    pub fn family(layout: &EditorLayout) -> &'static str {
+        quiet_board::board::text_measure::font_family_name(layout.font.family).unwrap_or("Arial")
+    }
+    pub fn ink(layout: &EditorLayout, dark: bool) -> [u8; 4] {
+        let c = quiet_board::board::display::theme_color(
+            quiet_board::board::color::color_or_black(&layout.color),
+            ElementType::Text,
+            dark,
+        );
+        [c.r, c.g, c.b, (c.a as f64 * layout.opacity) as u8]
+    }
+    pub fn update(&mut self, value: &str) -> Option<EditorLayout> {
+        let view = text_edit::EditView {
+            viewport: viewport::Viewport {
+                scroll_x: 0.,
+                scroll_y: 0.,
+                zoom: 1.,
+            },
+            canvas: Default::default(),
+        };
+        let result =
+            self.session
+                .on_change(&mut self.scene, &Metrics, value, self.max_width, &view);
+        for id in result
+            .style
+            .resized_containers
+            .iter()
+            .chain(result.sticky_container.iter())
+        {
+            self.repaint = true;
+            quiet_board::board::binding::update_bound_elements(
+                id,
+                &mut self.scene,
+                &Default::default(),
+                &Metrics,
+            );
+        }
+        result.style.layout
+    }
+    pub fn backdrop(&mut self, drawing: &Drawing) -> Option<Drawing> {
+        if !std::mem::take(&mut self.repaint) {
+            return None;
+        }
+        let mut preview = drawing.clone();
+        let mut elements = self.scene.elements_including_deleted().to_vec();
+        elements[self.scene.get_element_index(&self.session.element_id)?].opacity = 0.;
+        preview.replace(elements);
+        Some(preview)
+    }
+    pub fn commit(mut self, drawing: &mut Drawing, value: &str) -> Selection {
+        let text = self.session.element_id.clone();
+        if value.trim().is_empty() {
+            if self.session.is_existing_element {
+                drawing.delete([text].into());
+            }
+            return Selection::new();
+        }
+        if drawing.text(&text) == Some(value) {
+            return drawing.group(text);
+        }
+        let outcome = self
+            .session
+            .submit(&mut self.scene, &Metrics, value, true, self.max_width);
+        let container = outcome.and_then(|out| out.sticky_container);
+        quiet_board::board::binding::update_bound_elements(
+            container.as_deref().unwrap_or(&text),
+            &mut self.scene,
+            &Default::default(),
+            &Metrics,
+        );
+        drawing.replace(self.scene.into_elements());
+        drawing.group(text)
     }
 }

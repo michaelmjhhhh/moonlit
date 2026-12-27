@@ -6,10 +6,16 @@ enum ImageSource {
 
 pub(super) struct TextEdit {
     pub field: Entity<TextareaState>,
-    pub at: XY,
+    pub draft: board::TextDraft,
+    pub layout: board::EditorLayout,
     pub dirty: bool,
     target: Option<String>,
     _events: Subscription,
+}
+
+pub(super) fn text_ink(layout: &board::EditorLayout, dark: bool) -> gpui_kit::Hsla {
+    let [r, g, b, a] = board::TextDraft::ink(layout, dark).map(|v| v as f32 / 255.);
+    gpui_kit::Rgba { r, g, b, a }.into()
 }
 
 impl BoardView {
@@ -17,6 +23,7 @@ impl BoardView {
         &mut self,
         p: XY,
         id: Option<String>,
+        end_x: Option<f64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -25,38 +32,86 @@ impl BoardView {
             .and_then(|id| self.drawing.text(id))
             .unwrap_or("")
             .to_owned();
-        let at = id
-            .as_deref()
-            .and_then(|id| self.drawing.bounds(id))
-            .map_or(p, |b| [b[0], b[1]]);
+        self.styles_open = false;
+        let mut draft =
+            self.drawing
+                .edit_label(id.as_deref(), p, &self.style, self.size()[0], self.zoom);
+        if let Some(end) = end_x {
+            draft.set_width(end, self.zoom);
+        }
+        let Some(layout) = draft.update(&value) else {
+            return;
+        };
+        let caret = (self.tool == Tool::Text && !value.is_empty())
+            .then(|| board::TextDraft::caret(&layout, &value, p));
+        let ink = text_ink(&layout, self.dark);
         let field = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 10)
+            let mut field = TextareaState::new(window, cx)
+                .auto_grow(1, 512)
+                .soft_wrap(layout.wraps)
                 .submit_on_enter(false)
-                .default_value(value)
+                .default_value(value);
+            field.set_text_align(
+                match layout.text_align {
+                    board::TextAlign::Left => gpui_kit::TextAlign::Left,
+                    board::TextAlign::Right => gpui_kit::TextAlign::Right,
+                    board::TextAlign::Center => gpui_kit::TextAlign::Center,
+                },
+                cx,
+            );
+            field.set_editor_paddings(Default::default());
+            field.set_editor_style(gpui_kit::base::input::InputEditorStyle {
+                foreground: ink,
+                caret: ink,
+                selection: cx.theme().selection,
+                ..Default::default()
+            });
+            field
         });
-        let events = cx.subscribe_in(&field, window, |v, input, event: &InputEvent, _, cx| {
-            if !v.editing.as_ref().is_some_and(|e| e.field == *input) {
-                return;
-            }
-            match event {
-                InputEvent::Change => {
-                    let edit = v.editing.as_mut().unwrap();
-                    let old = edit
-                        .target
-                        .as_deref()
-                        .and_then(|id| v.drawing.text(id))
-                        .unwrap_or("");
-                    let dirty = input.read(cx).value().as_ref() != old;
-                    if edit.dirty != dirty {
-                        edit.dirty = dirty;
-                        cx.emit(Changed);
-                    }
+        self.preview = draft.backdrop(&self.drawing);
+        if self.preview.is_some() {
+            self.refresh(false, cx);
+        }
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |v, input, event: &InputEvent, window, cx| {
+                if !v.editing.as_ref().is_some_and(|e| e.field == *input) {
+                    return;
                 }
-                InputEvent::Blur => v.commit_text(cx),
-                _ => {}
-            }
-        });
+                match event {
+                    InputEvent::Change => {
+                        let edit = v.editing.as_mut().unwrap();
+                        let old = edit
+                            .target
+                            .as_deref()
+                            .and_then(|id| v.drawing.text(id))
+                            .unwrap_or("");
+                        let value = input.read(cx).value();
+                        let dirty = value.as_ref() != old;
+                        if let Some(layout) = edit.draft.update(&value) {
+                            if layout.wraps != edit.layout.wraps {
+                                input.update(cx, |field, cx| {
+                                    field.set_soft_wrap(layout.wraps, window, cx)
+                                });
+                            }
+                            edit.layout = layout;
+                        }
+                        if edit.dirty != dirty {
+                            edit.dirty = dirty;
+                            cx.emit(Changed);
+                        }
+                        if let Some(preview) = edit.draft.backdrop(&v.drawing) {
+                            v.preview = Some(preview);
+                            v.refresh(false, cx);
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::Blur => v.commit_text(cx),
+                    _ => {}
+                }
+            },
+        );
         if !self.tool_locked {
             self.tool = Tool::Select;
         }
@@ -64,13 +119,41 @@ impl BoardView {
         self.editing = Some(TextEdit {
             field: field.clone(),
             target: id,
-            at,
+            draft,
+            layout,
             dirty: false,
             _events: events,
         });
         cx.notify();
-        cx.defer_in(window, move |_, window, cx| {
-            field.update(cx, |s, cx| s.focus(window, cx))
+        cx.defer_in(window, move |v, window, cx| {
+            if v.editing.as_ref().is_some_and(|e| e.field == field) {
+                field.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    if let Some(i) = caret {
+                        s.set_selected_range(i..i, cx);
+                    } else {
+                        s.select_all(window, cx);
+                    }
+                });
+            }
+        });
+    }
+
+    pub(super) fn indent_text(&self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.editing else { return };
+        edit.field.update(cx, |field, cx| {
+            let range = field.selected_range();
+            let value = field.value();
+            let apply = if remove {
+                board::outdent
+            } else {
+                board::indent
+            };
+            let (next, start, end) = apply(&value, range.start, range.end);
+            if next != value.as_ref() {
+                field.replace_all(next, window, cx);
+                field.set_selected_range(start..end, cx);
+            }
         });
     }
 
@@ -87,10 +170,11 @@ impl BoardView {
         };
         let previous = self.revision;
         let value = edit.field.read(cx).value().to_string();
-        let style = self.style.clone();
-        self.change(cx, |d| {
-            d.write_text(edit.target.as_deref(), edit.at, value, &style)
-        });
+        let redraw = self.preview.take().is_some();
+        self.change(cx, |d| edit.draft.commit(d, &value));
+        if redraw && previous == self.revision {
+            self.refresh(false, cx);
+        }
         if previous == self.revision && edit.dirty {
             cx.emit(Changed);
         }
@@ -115,6 +199,7 @@ impl BoardView {
         match key {
             "space" => self.space = true,
             "escape" | "enter" if !self.polyline.is_empty() => self.finish_line(cx),
+            "escape" if self.styles_open => self.styles_open = false,
             "escape" => self.cancel(cx),
             "enter" if self.selected.len() == 1 && self.editable() => {
                 if let Some(id) = self
@@ -122,7 +207,7 @@ impl BoardView {
                     .first()
                     .and_then(|id| self.drawing.text_target(id))
                 {
-                    self.edit_text(self.center, Some(id), window, cx);
+                    self.edit_text(self.center, Some(id), None, window, cx);
                 }
             }
             "delete" | "backspace" => self.delete(cx),

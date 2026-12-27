@@ -164,11 +164,7 @@ impl BoardView {
         }
         cx.notify();
     }
-    pub(super) fn style_panel(
-        &self,
-        right: Option<bool>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn style_panel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let style = self
             .drawing
@@ -235,18 +231,12 @@ impl BoardView {
         div()
             .occlude()
             .absolute()
-            .top_16()
-            .map(|panel| {
-                if right.unwrap_or_else(|| {
-                    self.drawing
-                        .selected_bounds(&self.selected)
-                        .any(|r| r[0] < self.center[0])
-                }) {
-                    panel.right_3()
-                } else {
-                    panel.left_3()
-                }
-            })
+            .id("drawing-styles")
+            .top(gpui_kit::relative(1.))
+            .mt_4()
+            .right_3()
+            .max_h(px((self.size()[1] as f32 - 140.).max(80.)))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_2()

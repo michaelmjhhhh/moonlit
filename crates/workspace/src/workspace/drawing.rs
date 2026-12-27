@@ -1,7 +1,7 @@
 use super::*;
 use board::viewport;
 use futures::{StreamExt as _, channel::mpsc};
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::base::input::{Textarea, TextareaState};
 mod commands;
 mod controls;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -288,6 +288,7 @@ impl DragLayers {
     }
 }
 enum GestureKind {
+    Text(Option<String>),
     Pan,
     Move,
     Transform(Grip),
@@ -332,7 +333,7 @@ pub(super) struct BoardView {
     hover_point: Option<XY>,
     space: bool,
     style: board::Style,
-    styles_open: Option<bool>,
+    styles_open: bool,
     editing: Option<commands::TextEdit>,
     layers: Option<DragLayers>,
     landed: Option<XY>,
@@ -389,7 +390,7 @@ impl BoardView {
             hover_point: None,
             space: false,
             style: Default::default(),
-            styles_open: None,
+            styles_open: false,
             editing: None,
             layers: None,
             landed: None,
@@ -594,6 +595,7 @@ impl BoardView {
         if !self.editable() {
             return;
         }
+        self.commit_text(cx);
         self.clear_drag(cx);
         let before = self.drawing.clone();
         self.selected = f(&mut self.drawing);
@@ -639,6 +641,7 @@ impl BoardView {
             self.cancel(cx);
             return;
         }
+        self.commit_text(cx);
         self.clear_drag(cx);
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
@@ -760,6 +763,7 @@ impl BoardView {
         self.commit_text(cx);
         self.focus.focus(window, cx);
         self.clear_drag(cx);
+        self.styles_open = false;
         let pointer_down = self.world(e.position);
         let mut p = pointer_down;
         let kind = if e.button == MouseButton::Middle
@@ -778,6 +782,16 @@ impl BoardView {
                 return;
             }
             GestureKind::Draw
+        } else if self.tool == Tool::Text {
+            let id = self.drawing.hit(p, 5. / self.zoom).and_then(|id| {
+                self.drawing
+                    .text_tool_target(&id, p, e.modifiers.secondary())
+            });
+            if id.as_deref().and_then(|id| self.drawing.text(id)).is_some() {
+                self.edit_text(p, id, None, window, cx);
+                return;
+            }
+            GestureKind::Text(id)
         } else if self.tool == Tool::Erase {
             self.selected.clear();
             let mut trail = board::EraserTrail::default();
@@ -803,10 +817,10 @@ impl BoardView {
             GestureKind::Transform(grip)
         } else {
             let hit = self.drawing.hit(p, 5. / self.zoom);
-            if self.tool == Tool::Text || e.click_count == 2 {
+            if e.click_count == 2 {
                 let id = hit.as_deref().and_then(|id| self.drawing.text_target(id));
-                if id.is_some() || hit.is_none() || self.tool == Tool::Text {
-                    self.edit_text(p, id, window, cx);
+                if id.is_some() || hit.is_none() {
+                    self.edit_text(p, id, None, window, cx);
                     return;
                 }
             }
@@ -884,6 +898,7 @@ impl BoardView {
         let grid = (self.drawing.grid && !secondary).then_some(self.drawing.grid_size);
         g.current = p;
         match &mut g.kind {
+            GestureKind::Text(_) => {}
             GestureKind::Pan => {
                 self.center = minus(self.center, minus(p, g.start));
                 self.refresh(true, cx);
@@ -1068,6 +1083,15 @@ impl BoardView {
         let delta = minus(g.current, g.start);
         let selection = self.selected.clone();
         match g.kind {
+            GestureKind::Text(id) => {
+                if delta[0].abs() * self.zoom > board::TEXT_AUTOWRAP_THRESHOLD {
+                    let mut at = g.start;
+                    at[0] = g.start[0].min(p[0]);
+                    self.edit_text(at, None, Some(g.start[0].max(p[0])), window, cx);
+                } else {
+                    self.edit_text(g.start, id, None, window, cx);
+                }
+            }
             GestureKind::Move if !moved && g.shift_down => {
                 if let Some(id) = self.drawing.hit(g.start, 5. / self.zoom) {
                     let group = self.drawing.group(id);
@@ -1161,7 +1185,7 @@ impl BoardView {
                     && !self.tool_locked
                     && let Some(id) = self.selected.first().cloned()
                 {
-                    self.edit_text(p, Some(id), window, cx);
+                    self.edit_text(p, Some(id), None, window, cx);
                 }
             }
             _ => {
@@ -1220,7 +1244,7 @@ impl BoardView {
         self.clear_drag(cx);
         self.selected.clear();
         self.tool = Tool::Select;
-        self.styles_open = None;
+        self.styles_open = false;
         if redraw {
             self.refresh(false, cx)
         }
@@ -1230,7 +1254,6 @@ impl BoardView {
         if !self.polyline.is_empty() && (t != self.tool || t != Tool::Draw(Shape::Arrow)) {
             self.finish_line(cx);
         }
-        let open = self.styles_open;
         if t == self.tool && t == Tool::Draw(Shape::Arrow) {
             self.arrow_type = self.arrow_type.next();
             cx.notify();
@@ -1243,7 +1266,6 @@ impl BoardView {
             t
         };
         self.cancel(cx);
-        self.styles_open = open;
         self.tool = t;
     }
     fn paint(&self, window: &mut Window, cx: &App) {
@@ -1341,6 +1363,12 @@ impl BoardView {
         }
         if let Some(g) = gesture {
             match g.kind {
+                GestureKind::Text(_)
+                    if (g.current[0] - g.start[0]).abs() * self.zoom
+                        > board::TEXT_AUTOWRAP_THRESHOLD =>
+                {
+                    stroke(window, &[g.start, [g.current[0], g.start[1]]], 1.);
+                }
                 GestureKind::Marquee(_) => {
                     let area = rect(marquee(g.start, g.current));
                     window.paint_quad(gpui_kit::fill(area, color.opacity(0.1)));
@@ -1527,25 +1555,8 @@ impl Render for BoardView {
         let options = cx.entity().downgrade();
         let context = options.clone();
         self.wrap_memory.observe(&self.selected);
-        let [width, height] = self.size();
-        let palette_side = if self.styles_open.is_none()
-            && width >= 800.
-            && height >= 560.
-            && self.gesture.is_none()
-            && (!self.selected.is_empty() || matches!(self.tool, Tool::Draw(_) | Tool::Text))
-        {
-            let [x, _, r, _] = self.drawing.extent();
-            let left = width / 2. + (x - self.center[0]) * self.zoom;
-            let right = width / 2. - (r - self.center[0]) * self.zoom;
-            (left.max(right) >= 248.).then_some(right > left)
-        } else {
-            None
-        };
-        let show_styles = self.styles_open.unwrap_or(palette_side.is_some())
-            && self.editable()
-            && self.editing.is_none();
-        let panel =
-            (show_styles && self.gesture.is_none()).then(|| self.style_panel(palette_side, cx));
+        let show_styles = self.styles_open && self.editable() && self.editing.is_none();
+        let panel = show_styles.then(|| self.style_panel(cx));
         let theme = cx.theme();
         let bar = || {
             div()
@@ -1616,7 +1627,7 @@ impl Render for BoardView {
                 button("Style", AssetIcon::Palette)
                     .selected(show_styles)
                     .on_click(cx.listener(move |v, _, w, cx| {
-                        v.styles_open = Some(!show_styles);
+                        v.styles_open = !show_styles;
                         v.focus.focus(w, cx);
                         cx.notify()
                     })),
@@ -1726,6 +1737,7 @@ impl Render for BoardView {
                         MouseButton::Right,
                         cx.listener(|v, e: &MouseDownEvent, w, cx| {
                             v.commit_text(cx);
+                            v.styles_open = false;
                             v.focus.focus(w, cx);
                             if let Some(id) = v.drawing.hit(v.world(e.position), 5. / v.zoom) {
                                 let ids = v.drawing.group(id);
@@ -1782,6 +1794,7 @@ impl Render for BoardView {
                     .right_0()
                     .flex()
                     .justify_center()
+                    .children(panel)
                     .when_else(
                         self.drawing.readonly(),
                         |el| {
@@ -1799,20 +1812,45 @@ impl Render for BoardView {
             .when(self.editable(), |el| {
                 el.child(div().absolute().bottom_3().right_3().child(actions))
             })
-            .children(panel)
             .when_some(self.editing.as_ref(), |el, edit| {
-                let [x, y] = pair(self.screen(edit.at) - self.bounds.origin);
-                let [w, h] = self.size();
+                let layout = &edit.layout;
+                let [x, y] = pair(self.screen([layout.text.x, layout.text.y]) - self.bounds.origin);
+                let zoom = self.zoom;
+                let size = layout.font.size * zoom;
+                let line = layout.line_height * size;
+                const CARET_SPACE: f64 = 14.;
+                let width = (edit.draft.width(layout) * zoom).max(size * 0.6) + CARET_SPACE;
+                let offset = match layout.text_align {
+                    board::TextAlign::Left => 0.,
+                    board::TextAlign::Center => 0.5,
+                    board::TextAlign::Right => 1.,
+                };
+                let x = x - (width - layout.text.width * zoom) * offset;
+                let height = (layout.height * zoom).max(line) + 2.;
                 el.child(
                     div()
                         .absolute()
-                        .left(px(x.clamp(0., (w - 248.).max(0.)) as f32))
-                        .top(px(y.clamp(0., (h - 54.).max(0.)) as f32))
-                        .w(px(240.))
-                        .bg(theme.popover)
-                        .rounded(theme.radius)
-                        .shadow(crate::chrome::floating_surface_shadow(cx))
+                        .left(px(x as f32))
+                        .top(px(y as f32))
+                        .w(px(width as f32))
+                        .h(px(height as f32))
+                        .text_color(commands::text_ink(layout, self.dark))
+                        .font_family(board::TextDraft::family(layout))
+                        .text_size(px(size as f32))
+                        .line_height(px(line as f32))
                         .occlude()
+                        .capture_action(cx.listener(
+                            |v, _: &gpui_kit::base::input::IndentInline, w, cx| {
+                                cx.stop_propagation();
+                                v.indent_text(false, w, cx);
+                            },
+                        ))
+                        .capture_action(cx.listener(
+                            |v, _: &gpui_kit::base::input::OutdentInline, w, cx| {
+                                cx.stop_propagation();
+                                v.indent_text(true, w, cx);
+                            },
+                        ))
                         .capture_action(cx.listener(|v, e: &Enter, w, cx| {
                             if e.secondary {
                                 cx.stop_propagation();

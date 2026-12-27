@@ -45,8 +45,14 @@ Groups, in this order:
 - Embed a drawing with `![Sketch](sketch.excalidraw)`, set its width with `![Sketch|480](sketch.excalidraw)` and click the preview to edit the original.
 - Drag a drawing into a note to reference the original file, including drawings outside the current folder.
 
+### Changed
+
+- Open drawing styles with the palette button. The panel stays closed when you select or move shapes.
+- Edit labels directly on the canvas, drag to set text width and use Tab or Shift+Tab to adjust indentation.
+
 ### Fixed
 
+- Keep both the new image and your text when an image finishes loading while you edit a label.
 - Undo a drawing reload to recover unsaved changes, including images, after choosing the file’s version.
 - Keep imported shapes in place after reopening, preserve grid settings and respect photo orientation.
 - Keep pasted images after reopening a drawing and let active drags finish before inserting images.

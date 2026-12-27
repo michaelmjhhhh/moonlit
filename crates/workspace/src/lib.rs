@@ -175,6 +175,11 @@ pub fn window_options() -> WindowOptions {
 
 pub fn init(cx: &mut App) {
     theme::install(cx);
+    let _ = cx.text_system().add_fonts(
+        board::drawing_fonts()
+            .map(std::borrow::Cow::Borrowed)
+            .collect(),
+    );
     cx.on_action(|_: &ClearRecentFolders, cx| recent_folders::clear(cx));
     cx.on_action(|_: &ToggleVimMode, cx| {
         settings_file::update(cx, |settings| settings.vim_mode = !settings.vim_mode)
@@ -347,6 +352,16 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-]", GoForward, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-[", GoBack, Some(INPUT_KEY_CONTEXT)),
         KeyBinding::new("secondary-]", GoForward, Some(INPUT_KEY_CONTEXT)),
+        KeyBinding::new(
+            "secondary-[",
+            gpui_kit::base::input::OutdentInline,
+            Some("Drawing > Input"),
+        ),
+        KeyBinding::new(
+            "secondary-]",
+            gpui_kit::base::input::IndentInline,
+            Some("Drawing > Input"),
+        ),
         KeyBinding::new("ctrl-tab", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-}", NextTab, Some(KEY_CONTEXT)),
