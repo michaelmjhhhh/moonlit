@@ -330,6 +330,24 @@ impl Drawing {
         els.push(e);
         id
     }
+    fn add_batch(&mut self, elements: Vec<Element>) -> Selection {
+        if elements.is_empty() {
+            return Selection::new();
+        }
+        let mut ids = Selection::new();
+        let mut next = (*self.elements).clone();
+        for mut element in elements {
+            element.index = quiet_board::order_key::generate_key_between(
+                next.last().and_then(|e| e.index.as_deref()),
+                None,
+            )
+            .ok();
+            ids.insert(element.id.clone());
+            next.push(element);
+        }
+        self.replace(next);
+        ids
+    }
     pub fn draw(&mut self, kind: Shape, points: &[Point]) -> String {
         self.draw_with(kind, points, &Style::default(), 1.)
     }
@@ -338,40 +356,44 @@ impl Drawing {
         let [a, b] = *points.last().unwrap();
         let mut o = ElementOpts::at(x, y);
         style.configure(&mut o);
-        let line = points.iter().map(|p| [p[0] - x, p[1] - y]).collect();
-        o.width = (a - x).abs();
-        o.height = (b - y).abs();
+        use quiet_board::board::{
+            consts::FrameStyle,
+            types::{Roundness, roundness},
+        };
+        if !matches!(kind, Shape::Pen | Shape::Frame) {
+            o.roundness = Some(Roundness {
+                kind: if kind == Shape::Rect {
+                    roundness::ADAPTIVE_RADIUS
+                } else {
+                    roundness::PROPORTIONAL_RADIUS
+                },
+                value: None,
+            });
+        }
+        if kind == Shape::Pen {
+            o.stroke_width *= 0.5;
+        }
+        let line: Vec<_> = points.iter().map(|p| [p[0] - x, p[1] - y]).collect();
+        (o.width, o.height) = quiet_board::board::utils::get_size_from_points(&line);
         let e = match kind {
             Shape::Arrow => new_arrow_element(o, line, None, Some(Arrowhead::Arrow), false, None),
             Shape::Line => new_linear_element(o, line, None),
-            Shape::Pen => {
-                let pts: Vec<_> = points.iter().map(|p| [p[0] - x, p[1] - y]).collect();
-                for i in 0..2 {
-                    let (min, max) = pts
-                        .iter()
-                        .fold((0f64, 0f64), |(l, h), p| (l.min(p[i]), h.max(p[i])));
-                    if i == 0 {
-                        o.width = max - min
-                    } else {
-                        o.height = max - min
-                    }
-                }
-                new_free_draw_element(o, pts, vec![], true, None)
-            }
+            Shape::Pen => new_free_draw_element(o, line, vec![], true, None),
             _ => {
                 o.x = x.min(a);
                 o.y = y.min(b);
                 match kind {
-                    Shape::Sticky => {
-                        if o.background_color == "transparent" {
-                            o.background_color = "#ffec99".into();
-                        }
-                        o.stroke_color = "transparent".into();
-                        o.roughness = 0.;
-                        o.fill_style = FillStyle::Solid;
-                        new_element(ElementType::Rectangle, o)
-                    }
-                    Shape::Frame => new_frame_element(o, None),
+                    Shape::Sticky => new_sticky_note_element(o, None),
+                    Shape::Frame => new_frame_element(
+                        ElementOpts {
+                            stroke_color: FrameStyle::STROKE_COLOR.into(),
+                            stroke_width: FrameStyle::STROKE_WIDTH,
+                            roughness: 0.,
+                            background_color: "transparent".into(),
+                            ..o
+                        },
+                        None,
+                    ),
                     _ => new_element(
                         match kind {
                             Shape::Ellipse => ElementType::Ellipse,
@@ -385,8 +407,7 @@ impl Drawing {
         };
         let id = self.add(e);
         if kind == Shape::Arrow {
-            self.attach(&id, points[0], true, zoom);
-            self.attach(&id, *points.last().unwrap(), false, zoom);
+            self.bind_endpoints(&id, &[(true, points[0]), (false, [a, b])], zoom);
         }
         if kind == Shape::Frame {
             self.capture_frame(&id);

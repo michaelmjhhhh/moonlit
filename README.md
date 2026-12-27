@@ -33,10 +33,11 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 **Drawings**
 
 - Open an `.excalidraw` file or choose **File → New Drawing**. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
-- Draw shapes, arrows, lines, strokes, frames and sticky notes from the toolbar. Hold **Shift** to constrain a shape or line. Double-click a shape to add a label. **Enter** commits text and **Shift+Enter** starts a new line.
-- Drag from empty space with **Select (V)** or draw around objects with **Lasso (Q)**. Hold **Shift** to extend the selection. Use **⌘D** to duplicate, **⌘G** to group and **⇧⌘G** to ungroup. Right-click to arrange, align, distribute or lock objects.
-- Move a selection, drag its handles to resize or rotate, or open the palette to change its style. Hold **Option** while moving to bypass snapping. Drag a line’s midpoint to bend it, then choose **Toggle curve** in the context menu. Drop an arrow endpoint onto a shape to connect it.
-- Hold **Space** and drag to pan, pinch to zoom and press **0** to fit. Find tool keys in **Settings → Shortcuts → Drawing**.
+- Press **Q** to keep drawing with the same tool. Hold **Shift** for a square, circle or constrained line. Click to place line or arrow points, then double-click or press **Enter** to finish. Drag an arrow endpoint onto a shape to connect it.
+- Press **N** to add a sticky note or double-click a shape to edit its label. **Enter** starts a new line. **⌘Enter** or **Esc** finishes editing.
+- With **Select (V)**, drag from empty space to draw a selection box. **Option**-drag from empty space to lasso, or from a shape to duplicate it. Hold **Shift** to extend the selection. Drag handles to resize or rotate.
+- Right-click to group, arrange, align or flip objects. Use the palette to change styles. Press **Option+S** for object snapping or **⌘'** for the grid. Hold **⌘** during a drag to temporarily toggle snapping.
+- Hold **Space** and drag to pan. Press **Shift+1** to fit the drawing, **Shift+2** to zoom to a selection or **⌘0** for 100%. See **Settings → Shortcuts → Drawing** for more keys.
 - Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Use `![Sketch|480](assets/sketch.excalidraw)` for a 480 px preview. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
 - Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
 

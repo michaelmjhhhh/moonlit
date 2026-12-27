@@ -144,3 +144,49 @@ pub fn add_missing_files(store: &mut BTreeMap<String, FileData>, files: &BTreeMa
         if store.get(id).is_none_or(|s| s.data_url.is_none() && s.path.is_none()) { store.insert(id.clone(), f.clone()); }
     }
 }
+
+use super::new_element::{ElementOpts, TextOpts, new_text_element};
+use super::text_measure::{Font, get_line_height, get_line_height_in_px, measure_text, normalize_text};
+use super::text_wrapping::wrap_text;
+use super::types::{TextAlign, VerticalAlign};
+
+
+/// `addTextFromPaste`'s elements: one text element per non-empty line
+/// (the whole text when `is_plain_paste`), centered on the point and
+/// stacked 10px apart (a blank line leaves a line's space), wrapped past
+/// `max_text_width` (`getMaxTextWidth`). `frame_at`: the top-layer frame at
+/// a point.
+pub fn text_elements_from_paste(text: &str, is_plain_paste: bool, at: Point, app: &AppState, max_text_width: f64, m: &dyn Measure,
+    frame_at: &dyn Fn(Point) -> Option<String>) -> Vec<Element> {
+    const LINE_GAP: f64 = 10.;
+    let font = Font::new(app.current_item_font_size, app.current_item_font_family);
+    let line_height = get_line_height(font.family);
+    let lines: Vec<&str> = if is_plain_paste { vec![text] } else { text.split('\n').collect() };
+    let mut y = at[1];
+    let mut out = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        let original = normalize_text(line).trim().to_string();
+        if original.is_empty() {
+            // a paragraph, but no more than one empty line
+            if i > 0 && !lines[i - 1].trim().is_empty() { y += get_line_height_in_px(font.size, line_height) + LINE_GAP; }
+            continue;
+        }
+        let mut metrics = measure_text(m, &original, font, line_height);
+        let unwrapped = metrics.width > max_text_width;
+        let text = if unwrapped { wrap_text(m, &original, font, max_text_width) } else { original.clone() };
+        if unwrapped { metrics = measure_text(m, &text, font, line_height); }
+        let e = new_text_element(TextOpts {
+            text, original_text: Some(original), font_size: Some(font.size), font_family: Some(font.family), line_height: Some(line_height),
+            text_align: Some(TextAlign::Left), vertical_align: Some(VerticalAlign::Top), auto_resize: Some(!unwrapped), ..Default::default()
+        }, ElementOpts {
+            x: at[0] - metrics.width / 2., y: y - metrics.height / 2.,
+            stroke_color: app.current_item_stroke_color.clone(), background_color: app.current_item_background_color.clone(),
+            fill_style: app.current_item_fill_style, stroke_width: app.current_item_stroke_width(false), stroke_style: app.current_item_stroke_style,
+            roundness: None, roughness: app.current_item_roughness, opacity: app.current_item_opacity, locked: false,
+            frame_id: frame_at([at[0], y]), ..Default::default()
+        }, m);
+        y += e.height + LINE_GAP;
+        out.push(e);
+    }
+    out
+}

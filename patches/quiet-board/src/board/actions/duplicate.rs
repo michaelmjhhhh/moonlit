@@ -21,13 +21,18 @@ use rustc_hash::FxHashSet;
 
 /// `actionDuplicateSelection` (Cmd+D).
 pub fn action_duplicate_selection(elements: &[Element], a: &AppState, hooks: &dyn BindingHooks) -> ActionResult {
+    duplicate_with_offset(elements,a,hooks,DEFAULT_GRID_SIZE/2.)
+}
+
+pub fn duplicate_with_offset(elements:&[Element],a:&AppState,hooks:&dyn BindingHooks,offset:f64)->ActionResult {
     if a.selected_linear_element.as_ref().is_some_and(|s| s.is_editing) { return ActionResult::none(); }
     let ids: FxHashSet<String> = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts { include_bound_text_element: true, include_elements_in_frames: true })
         .into_iter().map(|e| e.id.clone()).collect();
     let mode = DuplicateMode::InPlace { ids: &ids, editing_group_id: a.editing_group_id.as_deref(), selected_group_ids: &a.selected_group_ids };
     let mut overrides = |d: &mut Element, o: &Element, o2d: &rustc_hash::FxHashMap<String, String>| {
-        d.x = o.x + DEFAULT_GRID_SIZE / 2.;
-        d.y = o.y + DEFAULT_GRID_SIZE / 2.;
+        d.x = o.x + offset;
+        d.y = o.y + offset;
+        if offset == 0. { d.seed = crate::board::random::random_integer(); }
         d.frame_id = o.frame_id.as_ref().map(|f| o2d.get(f).unwrap_or(f).clone());
     };
     let dup = duplicate_elements(elements, mode, true, Some(&mut overrides), hooks);

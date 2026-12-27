@@ -186,6 +186,29 @@ fn rows(cx: &App) -> [ShortcutGroupSpec; 11] {
                 row("Group", &[&GroupDrawing]),
                 row("Ungroup", &[&UngroupDrawing]),
                 row("Lock", &[&LockDrawing]),
+                row("Bring forward", &[&BoardForward]),
+                row("Send backward", &[&BoardBackward]),
+                row("Bring to front", &[&BoardFront]),
+                row("Send to back", &[&BoardBack]),
+                row("Flip horizontal", &[&BoardFlipH]),
+                row("Flip vertical", &[&BoardFlipV]),
+                row("Align left", &[&BoardLeft]),
+                row("Align right", &[&BoardRight]),
+                row("Align top", &[&BoardTop]),
+                row("Align bottom", &[&BoardBottom]),
+                row("Distribute horizontally", &[&BoardDistributeX]),
+                row("Distribute vertically", &[&BoardDistributeY]),
+                row("Increase font size", &[&BoardGrowFont]),
+                row("Decrease font size", &[&BoardShrinkFont]),
+                row("Copy styles", &[&BoardCopyStyle]),
+                row("Paste styles", &[&BoardPasteStyle]),
+                row("Paste as plain text", &[&BoardPlain]),
+                row("Snap to objects", &[&BoardSnap]),
+                row("Show grid", &[&BoardGrid]),
+                row("Fit drawing", &[&BoardFit]),
+                row("Zoom to selection", &[&BoardFocus]),
+                row("Fit selection", &[&BoardFill]),
+                row("Reset zoom", &[&BoardReset]),
             ],
         },
         ShortcutGroupSpec {
@@ -237,10 +260,13 @@ pub(super) fn all(cx: &App) -> Vec<Group> {
                 })
                 .collect();
             if group.title == "Drawing" {
-                shortcuts.extend(crate::workspace::drawing::shortcuts().map(|(label, key)| {
+                shortcuts.extend(crate::workspace::drawing::shortcuts().map(|(label, keys)| {
                     Shortcut {
                         label,
-                        keys: vec![vec![Keystroke::parse(key).unwrap()]],
+                        keys: keys
+                            .into_iter()
+                            .map(|key| vec![Keystroke::parse(key).unwrap()])
+                            .collect(),
                     }
                 }));
             }

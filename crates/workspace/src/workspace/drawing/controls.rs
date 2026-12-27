@@ -39,6 +39,10 @@ pub(super) fn menu(
     let available = |op| can && v.drawing.can_edit(&v.selected, op);
     let order = view.clone();
     let align = view.clone();
+    let style = view.clone();
+    let frame = available(Edit::SelectFrameContents);
+    let paste = sel && v.copied_style.is_some();
+    let (snap, grid) = (v.snap, v.grid);
     menu.item(item(&view, "Copy", sel, |v, _, cx| v.copy(false, cx)))
         .item(item(&view, "Cut", sel, |v, _, cx| v.copy(true, cx)))
         .item(item(&view, "Paste", can, BoardView::paste))
@@ -65,6 +69,31 @@ pub(super) fn menu(
             available(Edit::Curve),
             Edit::Curve,
         ))
+        .submenu("Edit selection", window, cx, move |menu, _, _| {
+            menu.item(item(&style, "Copy styles", sel, |v, _, cx| {
+                v.copy_style(cx)
+            }))
+            .item(item(&style, "Paste styles", paste, |v, _, cx| {
+                v.paste_style(cx)
+            }))
+            .item(op(&style, "Flip horizontally", sel, Edit::FlipH))
+            .item(op(&style, "Flip vertically", sel, Edit::FlipV))
+            .item(item(&style, "Wrap or unwrap", sel, |v, _, cx| {
+                v.toggle_wrap(cx)
+            }))
+            .item(op(
+                &style,
+                "Select frame contents",
+                frame,
+                Edit::SelectFrameContents,
+            ))
+            .item(op(
+                &style,
+                "Remove from frame",
+                frame,
+                Edit::RemoveFrameContents,
+            ))
+        })
         .submenu("Arrange", window, cx, move |menu, _, _| {
             [
                 ("Bring to front", Edit::Front),
@@ -99,6 +128,22 @@ pub(super) fn menu(
             })
         })
         .separator()
+        .item(item(
+            &view,
+            if snap {
+                "Disable snapping"
+            } else {
+                "Snap to objects"
+            },
+            can,
+            |v, _, cx| v.toggle_snap(cx),
+        ))
+        .item(item(
+            &view,
+            if grid { "Hide grid" } else { "Show grid" },
+            can,
+            |v, _, cx| v.toggle_grid(cx),
+        ))
         .item(item(&view, "Export PNG…", true, |v, w, cx| {
             v.export(false, w, cx)
         }))
@@ -119,7 +164,11 @@ impl BoardView {
         }
         cx.notify();
     }
-    pub(super) fn style_panel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn style_panel(
+        &self,
+        right: Option<bool>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let style = self
             .drawing
@@ -187,7 +236,17 @@ impl BoardView {
             .occlude()
             .absolute()
             .top_16()
-            .left_3()
+            .map(|panel| {
+                if right.unwrap_or_else(|| {
+                    self.drawing
+                        .selected_bounds(&self.selected)
+                        .any(|r| r[0] < self.center[0])
+                }) {
+                    panel.right_3()
+                } else {
+                    panel.left_3()
+                }
+            })
             .flex()
             .flex_col()
             .gap_2()

@@ -1437,6 +1437,7 @@ impl Workspace {
         }
         if let Some(board) = self.tab().board.clone() {
             let revision = board.update(cx, |v, cx| {
+                v.finish_line(cx);
                 v.commit_text(cx);
                 if v.focus.contains_focused(window, cx) {
                     v.focus.focus(window, cx);

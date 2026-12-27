@@ -39,7 +39,9 @@ Groups, in this order:
 - Select shapes with a box or lasso, then move, resize, rotate, copy, group, lock or align them together.
 - Connect shapes with arrows that follow them, double-click to edit labels and use the palette to change colors, lines and fills.
 - Add sticky notes, frames and images, erase objects and export drawings as PNG or SVG.
-- Hold Space to pan and Option to move without snapping. Find drawing keys in Settings → Shortcuts.
+- Hold Space to pan. Option-drag a shape to duplicate it or empty space to lasso objects.
+- Press Q to keep a tool active, click to add points to a line and press Enter to finish.
+- Snap to nearby objects or a grid, copy styles and flip selections. Find drawing keys in Settings → Shortcuts.
 - Embed a drawing with `![Sketch](sketch.excalidraw)`, set its width with `![Sketch|480](sketch.excalidraw)` and click the preview to edit the original.
 - Drag a drawing into a note to reference the original file, including drawings outside the current folder.
 

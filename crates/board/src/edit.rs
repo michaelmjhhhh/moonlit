@@ -1,5 +1,12 @@
 use super::*;
 pub use quiet_board::board::types::{FillStyle, StrokeStyle};
+pub use quiet_board::board::{
+    actions::WrapMemory,
+    app_state::ArrowType,
+    consts::{DEFAULT_GRID_SIZE, DEFAULT_GRID_STEP, DEFAULT_STICKY_NOTE_SIZE, DRAGGING_THRESHOLD},
+    grid, viewport,
+};
+use quiet_board::board::{app_state::StrokeWidthKey, consts::*};
 use quiet_board::board::{
     clipboard, frame, groups, image as assets,
     text::bind_text_to_container,
@@ -26,6 +33,12 @@ pub enum Edit {
     DistributeX,
     DistributeY,
     Curve,
+    FlipH,
+    FlipV,
+    GrowFont,
+    ShrinkFont,
+    SelectFrameContents,
+    RemoveFrameContents,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +52,17 @@ pub enum Property {
 }
 #[derive(Clone, Default)]
 pub struct Style(ElementOpts);
+fn width_key(width: f64) -> StrokeWidthKey {
+    if width <= 1. {
+        StrokeWidthKey::Thin
+    } else if width >= 4. {
+        StrokeWidthKey::Bold
+    } else {
+        StrokeWidthKey::Medium
+    }
+}
+pub struct CopiedStyle(Vec<Element>);
+
 impl Style {
     pub fn set(&mut self, prop: &Property) {
         let o = &mut self.0;
@@ -49,6 +73,18 @@ impl Style {
             Property::Pattern(v) => o.stroke_style = *v,
             Property::Fill(v) => o.fill_style = *v,
             Property::Opacity(v) => o.opacity = *v,
+        }
+    }
+    fn app(&self) -> AppState {
+        let o = &self.0;
+        AppState {
+            current_item_stroke_color: o.stroke_color.clone(),
+            current_item_background_color: o.background_color.clone(),
+            current_item_opacity: o.opacity,
+            current_item_fill_style: o.fill_style,
+            current_item_stroke_style: o.stroke_style,
+            current_item_stroke_width_key: width_key(o.stroke_width),
+            ..Default::default()
         }
     }
     pub fn configure(&self, o: &mut ElementOpts) {
@@ -68,7 +104,8 @@ pub struct Picture {
 }
 impl Picture {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        use image::ImageFormat;
+        use image::{ImageDecoder as _, ImageFormat};
+        let id = assets::generate_id_from_file(bytes);
         let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
@@ -77,7 +114,8 @@ impl Picture {
             options.image_href_resolver.resolve_string = Box::new(|_, _| None);
             let svg = usvg::Tree::from_data(bytes, &options).map_err(|_| "Unknown image format")?;
             let size = svg.size().to_int_size();
-            let scale = (3072. / size.width().max(size.height()) as f32).min(1.);
+            let scale =
+                (MAX_IMAGE_WIDTH_OR_HEIGHT as f32 / size.width().max(size.height()) as f32).min(1.);
             let mut pixels = tiny_skia::Pixmap::new(
                 (size.width() as f32 * scale).ceil() as u32,
                 (size.height() as f32 * scale).ceil() as u32,
@@ -89,28 +127,55 @@ impl Picture {
                 &mut pixels.as_mut(),
             );
             let png = pixels.encode_png().map_err(|e| e.to_string())?;
-            return Self::decode(&png);
+            let mut picture = Self::decode(&png)?;
+            picture.file.id = id;
+            return Ok(picture);
         };
         let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
         if w == 0 || h == 0 || w as u64 * h as u64 > 32_000_000 {
             return Err("Unsupported image dimensions".into());
         }
         let mut output = std::io::Cursor::new(Vec::new());
-        let (bytes, mime) = match format {
-            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP => {
-                (bytes, format.to_mime_type())
+        let mut size = (w, h);
+        let max = MAX_IMAGE_WIDTH_OR_HEIGHT as u32;
+        let (bytes, mime) = if format == ImageFormat::Gif
+            || (w.max(h) <= max
+                && matches!(
+                    format,
+                    ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+                )) {
+            (bytes, format.to_mime_type())
+        } else {
+            let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+                .into_decoder()
+                .map_err(|e| e.to_string())?;
+            let orientation = decoder.orientation().ok();
+            let mut im = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+            if let Some(o) = orientation {
+                im.apply_orientation(o);
             }
-            _ => {
-                image::load_from_memory(bytes)
-                    .and_then(|i| i.write_to(&mut output, ImageFormat::Png))
+            if w.max(h) > max {
+                im = im.resize(max, max, image::imageops::FilterType::Lanczos3);
+            }
+            size = (im.width(), im.height());
+            let mime = if format == ImageFormat::Jpeg {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 92)
+                    .encode_image(&im.to_rgb8())
                     .map_err(|e| e.to_string())?;
-                (output.get_ref().as_slice(), "image/png")
-            }
+                "image/jpeg"
+            } else {
+                im.write_to(&mut output, ImageFormat::Png)
+                    .map_err(|e| e.to_string())?;
+                "image/png"
+            };
+            (output.get_ref().as_slice(), mime)
         };
-        let k = (560. / w.max(h) as f64).min(1.);
+        if bytes.len() > MAX_IMAGE_FILE_SIZE_BYTES {
+            return Err("Image exceeds 4 MB after resizing.".into());
+        }
         Ok(Self {
             file: FileData {
-                id: assets::generate_id_from_file(bytes),
+                id,
                 mime_type: mime.into(),
                 data_url: Some(assets::get_data_url(bytes, mime)),
                 created: quiet_board::board::mutate::get_updated_timestamp(),
@@ -119,8 +184,8 @@ impl Picture {
                 version: None,
                 extra: Default::default(),
             },
-            width: w as f64 * k,
-            height: h as f64 * k,
+            width: size.0 as f64,
+            height: size.1 as f64,
         })
     }
 }
@@ -131,12 +196,95 @@ impl Drawing {
         a
     }
     pub fn select_all(&self) -> Selection {
-        self.select_in([
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::INFINITY,
-        ])
+        let a = actions::action_select_all(&self.elements, &AppState::default())
+            .app_state
+            .unwrap_or_default();
+        self.expand_groups(&a.selected_element_ids)
+    }
+    pub fn copy_style(&self, ids: &Selection) -> CopiedStyle {
+        CopiedStyle(actions::action_copy_styles(
+            &self.elements,
+            &self.state(ids),
+        ))
+    }
+    pub fn paste_style(&mut self, ids: &Selection, style: &CopiedStyle) {
+        if let Some(next) = actions::action_paste_styles(
+            &self.elements,
+            &self.state(ids),
+            &style.0,
+            &Metrics,
+            &NoBindingHooks,
+        )
+        .elements
+        {
+            self.replace(next);
+        }
+    }
+    pub fn wrap(&mut self, ids: Selection, memory: &mut WrapMemory) -> Selection {
+        let a = self.state(&ids);
+        if !actions::can_toggle_wrap(&self.elements, &a) {
+            return ids;
+        }
+        let r = actions::action_toggle_wrap(&self.elements, &a, memory, &Metrics, &NoBindingHooks);
+        if let Some(next) = r.elements {
+            self.replace(next);
+        }
+        r.app_state.map_or(ids, |a| a.selected_element_ids)
+    }
+    pub fn duplicate_at_origin(&mut self, ids: &Selection) -> Selection {
+        let result =
+            actions::duplicate_with_offset(&self.elements, &self.state(ids), &NoBindingHooks, 0.);
+        if let Some(es) = result.elements {
+            self.replace(es);
+        }
+        result
+            .app_state
+            .map(|a| self.expand_groups(&a.selected_element_ids))
+            .unwrap_or_default()
+    }
+    pub fn fit_view(
+        &self,
+        selection: &Selection,
+        canvas: viewport::Canvas,
+        fill: bool,
+    ) -> viewport::Viewport {
+        let app = self.state(selection);
+        let offsets = Some(viewport::Offsets {
+            left: 32.,
+            right: 32.,
+            top: 72.,
+            bottom: 72.,
+        });
+        let result = if selection.is_empty() {
+            actions::action_zoom_to_fit(&self.elements, &app, canvas, offsets, None)
+        } else if fill {
+            actions::action_zoom_to_fit_selection(&self.elements, &app, canvas, offsets, None)
+        } else {
+            actions::action_zoom_to_fit_selection_in_viewport(
+                &self.elements,
+                &app,
+                canvas,
+                offsets,
+                None,
+            )
+        };
+        result.app_state.unwrap_or_default().viewport()
+    }
+    pub fn erase(&mut self, ids: &Selection) {
+        let mut scene = Scene::new((*self.elements).clone());
+        if quiet_board::board::eraser::erase_elements(&mut scene, &ids.iter().cloned().collect()) {
+            self.replace(scene.into_elements());
+        }
+    }
+    pub fn faded(&self, ids: &Selection) -> Self {
+        let mut scene = self.clone();
+        for e in Arc::make_mut(&mut scene.elements)
+            .iter_mut()
+            .filter(|e| ids.contains(&e.id))
+        {
+            e.opacity = ELEMENT_READY_TO_ERASE_OPACITY;
+        }
+        scene
     }
     pub fn group(&self, id: String) -> Selection {
         self.expand_groups(&[self.selection_target(id)].into())
@@ -153,6 +301,9 @@ impl Drawing {
     }
     pub fn can_edit(&self, ids: &Selection, op: Edit) -> bool {
         match op {
+            Edit::SelectFrameContents | Edit::RemoveFrameContents => {
+                actions::is_single_frame_selected(&self.elements, &self.state(ids))
+            }
             Edit::Group => actions::can_group(&self.elements, &self.state(ids)),
             Edit::Ungroup => actions::can_ungroup(&self.state(ids)),
             Edit::UnlockAll => self.elements.iter().any(|e| e.locked && !e.is_deleted),
@@ -173,6 +324,12 @@ impl Drawing {
             return ids;
         }
         let result = match op {
+            FlipH => action_flip_horizontal(es, &a, &Metrics, h),
+            FlipV => action_flip_vertical(es, &a, &Metrics, h),
+            GrowFont => action_increase_font_size(es, &a, &Metrics, h),
+            ShrinkFont => action_decrease_font_size(es, &a, &Metrics, h),
+            SelectFrameContents => action_select_all_elements_in_frame(es, &a),
+            RemoveFrameContents => action_remove_all_elements_from_frame(es, &a),
             Duplicate => action_duplicate_selection(es, &a, h),
             Group if can_group(es, &a) => action_group(es, &a),
             Ungroup if can_ungroup(&a) => action_ungroup(es, &a),
@@ -225,21 +382,26 @@ impl Drawing {
         self.expand_groups(&selected)
     }
     pub fn style(&mut self, ids: &Selection, prop: &Property) {
-        let mut next = (*self.elements).clone();
-        for e in next
-            .iter_mut()
-            .filter(|e| ids.contains(&e.id) && !e.locked && !e.is_deleted)
-        {
-            mutate_element(e, |e| match prop {
-                Property::Stroke(v) => e.stroke_color = v.clone(),
-                Property::Background(v) => e.background_color = v.clone(),
-                Property::Width(v) => e.stroke_width = *v,
-                Property::Pattern(v) => e.stroke_style = *v,
-                Property::Fill(v) => e.fill_style = *v,
-                Property::Opacity(v) => e.opacity = *v,
-            });
+        use actions::*;
+        let a = self.state(ids);
+        let es = &self.elements;
+        let result = match prop {
+            Property::Stroke(c) => action_change_stroke_color(es, &a, c),
+            Property::Background(c) => action_change_background_color(es, &a, c),
+            Property::Width(w) => action_change_stroke_width(es, &a, width_key(*w)),
+            Property::Fill(v) => action_change_fill_style(es, &a, *v),
+            Property::Pattern(v) => action_change_stroke_style(es, &a, *v),
+            Property::Opacity(v) => action_change_opacity(es, &a, *v),
+        };
+        if let Some(next) = result.elements {
+            self.replace(next);
         }
-        self.replace(next);
+    }
+    pub fn change_arrow(&mut self, id: &str, kind: ArrowType) {
+        let a = self.state(&[id.to_string()].into());
+        if let Some(es) = actions::action_change_arrow_type(&self.elements, &a, kind).elements {
+            self.replace(es);
+        }
     }
     pub fn text_target(&self, id: &str) -> Option<String> {
         let e = self.elements.iter().find(|e| e.id == id)?;
@@ -258,15 +420,22 @@ impl Drawing {
         value: String,
         style: &Style,
     ) -> Selection {
-        let existing = id.is_some_and(|id| self.text(id).is_some());
+        let existing = id.filter(|id| self.text(id).is_some());
         if value.trim().is_empty() {
-            if let Some(id) = id.filter(|_| existing) {
+            if let Some(id) = existing {
                 self.delete([id.to_owned()].into());
             }
             return Selection::new();
         }
-        let text = self.label(id, at, value);
-        if !existing {
+        if let Some(id) = existing
+            && self.text(id) == Some(value.as_str())
+        {
+            return self.group(id.to_owned());
+        }
+        let text = existing
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.label(id, at, value.clone()));
+        if existing.is_none() {
             let mut scene = Scene::new((*self.elements).clone());
             scene.mutate_element(&text, true, |e| {
                 e.stroke_color = style.0.stroke_color.clone();
@@ -280,6 +449,18 @@ impl Drawing {
                 self.join_frame(&text);
             }
         }
+        let mut scene = Scene::new((*self.elements).clone());
+        let mut session =
+            quiet_board::board::text_edit::TextEditSession::new(&scene, &text, existing.is_some());
+        let outcome = session.submit(&mut scene, &Metrics, &value, true, f64::INFINITY);
+        let container = outcome.and_then(|out| out.sticky_container);
+        quiet_board::board::binding::update_bound_elements(
+            container.as_deref().unwrap_or(&text),
+            &mut scene,
+            &Default::default(),
+            &NoBindingHooks,
+        );
+        self.replace(scene.into_elements());
         self.group(text)
     }
     pub fn copy(&self, ids: &Selection) -> String {
@@ -287,19 +468,31 @@ impl Drawing {
         clipboard::serialize_as_clipboard_json(&selected, Some(&self.files))
     }
     pub fn paste(&mut self, text: &str, at: Point, style: &Style) -> Selection {
-        if let Ok(data) = serde_json::from_str::<Value>(text)
+        self.paste_at(text, at, style, false, 800.)
+    }
+    pub fn paste_at(
+        &mut self,
+        text: &str,
+        at: Point,
+        style: &Style,
+        plain: bool,
+        width: f64,
+    ) -> Selection {
+        if !plain
+            && let Ok(data) = serde_json::from_str::<Value>(text)
             && data["type"] == "excalidraw/clipboard"
         {
             let mut elements = clipboard::restore_pasted_elements(&data["elements"]);
             elements.retain(|e| !e.is_deleted);
             let files = restore::restore_files(data.get("files"));
             let mut scene = Scene::new((*self.elements).clone());
+            let frame = self.frame_at(at);
             let opts = clipboard::PasteOpts {
                 scene_point: at,
                 grid_size: None,
                 retain_seed: true,
                 preserve_frame_children_order: true,
-                top_layer_frame: None,
+                top_layer_frame: frame.as_deref(),
                 whole: false,
                 measure: &Metrics,
                 hooks: &NoBindingHooks,
@@ -317,48 +510,94 @@ impl Drawing {
             }
             return Selection::new();
         }
-        self.write_text(None, at, text.to_owned(), style)
-    }
-    pub fn picture(&mut self, image: Picture, at: Point) -> String {
-        let Picture {
-            file,
+        let pasted = clipboard::text_elements_from_paste(
+            text,
+            plain,
+            at,
+            &style.app(),
             width,
-            height,
-        } = image;
-        let mut o = ElementOpts::at(at[0] - width / 2., at[1] - height / 2.);
-        o.width = width;
-        o.height = height;
-        let id = file.id.clone();
-        Arc::make_mut(&mut self.files)
-            .entry(id.clone())
-            .or_insert(file);
-        let id = self.add(new_image_element(
-            o,
-            Some(ImageStatus::Saved),
-            Some(id),
-            None,
-            None,
-        ));
-        self.join_frame(&id);
-        id
+            &Metrics,
+            &|p| self.frame_at(p),
+        );
+        self.add_batch(pasted)
     }
-    pub(super) fn capture_frame(&mut self, id: &str) {
-        let Some(bounds) = self.bounds(id) else {
-            return;
-        };
-        let ids: Vec<_> = self
-            .elements
+    fn frame_at(&self, at: Point) -> Option<String> {
+        self.elements
             .iter()
             .zip(self.bounds.iter())
-            .filter(|(e, b)| {
+            .rev()
+            .find(|(e, b)| {
                 !e.is_deleted
                     && !e.locked
-                    && !e.is_frame_like()
-                    && e.frame_id.is_none()
-                    && quiet_board::board::bounds::bounds_contain_bounds(bounds, **b)
+                    && e.is_frame_like()
+                    && at[0] >= b[0]
+                    && at[0] <= b[2]
+                    && at[1] >= b[1]
+                    && at[1] <= b[3]
             })
             .map(|(e, _)| e.id.clone())
+    }
+    pub fn picture(&mut self, image: Picture, at: Point) -> String {
+        self.pictures(vec![image], at, 1120., 1.)
+            .pop_first()
+            .unwrap()
+    }
+    pub fn pictures(
+        &mut self,
+        images: Vec<Picture>,
+        at: Point,
+        height: f64,
+        zoom: f64,
+    ) -> Selection {
+        let frame = self.frame_at(at);
+        let units: Vec<_> = images
+            .into_iter()
+            .map(
+                |Picture {
+                     file,
+                     width,
+                     height: h,
+                 }| {
+                    let ph = assets::new_image_placeholder(
+                        &AppState::default(),
+                        at[0],
+                        at[1],
+                        None,
+                        frame.clone(),
+                    );
+                    let mut e = assets::initialize_image_element(
+                        &ph,
+                        &file.id,
+                        Some((width, h)),
+                        height,
+                        zoom,
+                    );
+                    if let Some(i) = e.image_mut() {
+                        i.status = ImageStatus::Saved;
+                    }
+                    Arc::make_mut(&mut self.files)
+                        .entry(file.id.clone())
+                        .or_insert(file);
+                    vec![e]
+                },
+            )
             .collect();
+        self.add_batch(assets::position_elements_on_grid(
+            &units,
+            at[0],
+            at[1],
+            50. / zoom,
+        ))
+    }
+    pub(super) fn capture_frame(&mut self, id: &str) {
+        let Some(f) = self.elements.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let ids: Vec<_> =
+            frame::get_elements_in_new_frame(&self.elements, f, &array_to_map(&self.elements))
+                .iter()
+                .map(|e| e.id.clone())
+                .collect();
         if !ids.is_empty() {
             let mut next = (*self.elements).clone();
             frame::add_elements_to_frame(&mut next, &ids, id);
@@ -424,7 +663,8 @@ impl Drawing {
         Some(Style(ElementOpts {
             stroke_color: e.stroke_color.clone(),
             background_color: e.background_color.clone(),
-            stroke_width: e.stroke_width,
+            stroke_width: actions::get_stroke_width_key_for_element(e)
+                .map_or(e.stroke_width, |w| w.stroke_width(false)),
             stroke_style: e.stroke_style,
             fill_style: e.fill_style,
             opacity: e.opacity,

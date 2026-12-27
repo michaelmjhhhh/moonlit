@@ -52,3 +52,6 @@ pub mod lasso;
 pub mod snapping;
 pub mod clipboard;
 pub mod image;
+pub mod viewport;
+pub mod grid;
+pub mod text_edit;

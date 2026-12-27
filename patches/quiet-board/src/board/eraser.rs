@@ -117,6 +117,7 @@ pub fn eraser_test(seg: Segment, e: &Element, map: &dyn ElementsMap, zoom: f64) 
 /// `getFreedrawOutlineAsSegments`: the outline as global segments, rotated
 /// about the unrotated bounds' center.
 pub fn get_freedraw_outline_as_segments(e: &Element, points: &[Point], map: &dyn ElementsMap) -> Vec<Segment> {
+    if points.len() < 2 { return vec![]; }
     let mut un = e.clone();
     un.angle = 0.;
     let b = get_element_bounds(&un, map, false);
@@ -132,6 +133,13 @@ pub fn get_freedraw_outline_as_segments(e: &Element, points: &[Point], map: &dyn
 /// and shapes, without history entries upstream (raw `mutateElement`).
 /// Returns whether anything was deleted (the app then captures history).
 pub fn erase_elements(scene: &mut Scene, pending: &FxHashSet<String>) -> bool {
+    // Include frame contents before detaching arrows to or from those children.
+    let mut pending = pending.clone();
+    for e in scene.elements_including_deleted() {
+        if e.frame_id.as_ref().is_some_and(|id| pending.contains(id)) {
+            pending.insert(e.id.clone());
+        }
+    }
     let mut ids: Vec<&String> = pending.iter().collect();
     ids.sort();
     for id in ids {

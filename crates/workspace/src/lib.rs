@@ -76,6 +76,8 @@ const TREE_OUTSIDE_INPUT_KEY_CONTEXT: &str = "(Workspace > Tree) && !Input";
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        Lock,
+        LockOpen,
         Eraser,
         Lasso,
         StickyNote,
@@ -253,7 +255,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", palette::Choose, Some("QuickOpen > Input")),
         KeyBinding::new("up", palette::Previous, Some("QuickOpen > Input")),
         KeyBinding::new("down", palette::Next, Some("QuickOpen > Input")),
-        KeyBinding::new("secondary-enter", palette::OpenBeside, Some("QuickOpen > Input")),
+        KeyBinding::new(
+            "secondary-enter",
+            palette::OpenBeside,
+            Some("QuickOpen > Input"),
+        ),
         KeyBinding::new("secondary-shift-o", OpenFolder, Some(KEY_CONTEXT)),
         // EXTERNAL(gpui-kit): menus show an action's first binding while tooltips show its last, so keep a single binding.
         KeyBinding::new("secondary-shift-p", SwitchFolder, Some(KEY_CONTEXT)),
@@ -364,6 +370,134 @@ pub fn init(cx: &mut App) {
             "secondary-shift-l",
             workspace::drawing::LockDrawing,
             Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-y",
+            gpui_kit::component::input::Redo,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-]",
+            workspace::drawing::BoardForward,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-[",
+            workspace::drawing::BoardBackward,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "secondary-alt-]"
+            } else {
+                "secondary-shift-]"
+            },
+            workspace::drawing::BoardFront,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "secondary-alt-["
+            } else {
+                "secondary-shift-["
+            },
+            workspace::drawing::BoardBack,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "shift-h",
+            workspace::drawing::BoardFlipH,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "shift-v",
+            workspace::drawing::BoardFlipV,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-left",
+            workspace::drawing::BoardLeft,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-right",
+            workspace::drawing::BoardRight,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-up",
+            workspace::drawing::BoardTop,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-down",
+            workspace::drawing::BoardBottom,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "alt-h",
+            workspace::drawing::BoardDistributeX,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "alt-v",
+            workspace::drawing::BoardDistributeY,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-.",
+            workspace::drawing::BoardGrowFont,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-,",
+            workspace::drawing::BoardShrinkFont,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-alt-c",
+            workspace::drawing::BoardCopyStyle,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-alt-v",
+            workspace::drawing::BoardPasteStyle,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-v",
+            workspace::drawing::BoardPlain,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "alt-s",
+            workspace::drawing::BoardSnap,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "secondary-'",
+            workspace::drawing::BoardGrid,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "shift-1",
+            workspace::drawing::BoardFit,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "shift-2",
+            workspace::drawing::BoardFocus,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "shift-3",
+            workspace::drawing::BoardFill,
+            Some("Drawing && !Input && !Menu"),
+        ),
+        KeyBinding::new(
+            "shift-0",
+            workspace::drawing::BoardReset,
+            Some("Drawing && !Input && !Menu"),
         ),
         KeyBinding::new("secondary-shift-d", SplitLeft, Some(KEY_CONTEXT)),
         KeyBinding::new("alt-secondary-left", FocusLeftPane, Some(KEY_CONTEXT)),

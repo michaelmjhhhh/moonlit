@@ -250,12 +250,13 @@ fn geometry_and_document_styles_survive_reload() {
         false,
         1.,
     );
+    assert!(save(&d)["elements"][1]["roundness"].is_object());
     d.edit(selected, board::Edit::Curve);
     let doc = save(&Drawing::parse(&d.serialize().unwrap()).unwrap());
     assert!(doc["elements"][0]["angle"].as_f64().unwrap() > 0.);
     assert_eq!(doc["elements"][0]["opacity"].as_f64(), Some(50.));
     assert_eq!(doc["elements"][1]["points"].as_array().unwrap().len(), 3);
-    assert!(doc["elements"][1]["roundness"].is_object());
+    assert!(doc["elements"][1]["roundness"].is_null());
 }
 
 #[test]
@@ -273,7 +274,7 @@ fn frame_membership_and_lock_do_not_change_groups() {
         .iter()
         .find(|e| e["id"] == id)
         .unwrap();
-    assert_eq!(note["type"], "rectangle");
+    assert_eq!(note["type"], "stickynote");
     assert_eq!(note["frameId"], frame);
     d.translate(&[frame.clone()].into(), [40., 20.]);
     assert_eq!(d.bounds(&id).unwrap()[0], 40.);
@@ -328,4 +329,88 @@ fn imported_artwork_is_visible_in_png_export() {
         .into_rgba8();
     let pixel = image.get_pixel(image.width() / 2, image.height() / 2);
     assert_eq!(pixel.0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn duplicate_sticky_keeps_its_own_multiline_label_after_reopen() {
+    let mut scene = Drawing::parse(EMPTY).unwrap();
+    let center = [180., 150.];
+    let corners = board::shape_corners(
+        Shape::Sticky,
+        center,
+        center,
+        board::TransformKeys {
+            shift: false,
+            alt: false,
+            zoom: 2.,
+        },
+    );
+    assert_eq!(corners, [[55., 25.], [305., 275.]]);
+    let original = scene.draw(Shape::Sticky, &corners);
+    scene.write_text(
+        Some(&original),
+        center,
+        "first\nsecond".into(),
+        &Default::default(),
+    );
+    let ids = scene.duplicate_at_origin(&[original.clone()].into());
+    let copy = ids.first().unwrap().clone();
+    assert_ne!(copy, original);
+    assert_eq!(scene.bounds(&original), scene.bounds(&copy));
+    scene.translate(&ids, [300., 0.]);
+    let mut scene = Drawing::parse(&scene.serialize().unwrap()).unwrap();
+    assert!(!scene.readonly());
+    let label = scene.text_target(&copy).unwrap();
+    assert_eq!(scene.text(&label), Some("first\nsecond"));
+    scene.write_text(Some(&label), center, "changed".into(), &Default::default());
+    assert_eq!(
+        scene.text(&scene.text_target(&original).unwrap()),
+        Some("first\nsecond")
+    );
+    assert_eq!(scene.text(&label), Some("changed"));
+}
+
+#[test]
+fn paste_plain_preserves_paragraphs_in_one_element() {
+    let mut scene = Drawing::parse(EMPTY).unwrap();
+    let text = "first\nsecond";
+    let ids = scene.paste_at(text, [0., 0.], &Default::default(), false, 800.);
+    assert_eq!(ids.len(), 2);
+    let plain = scene.paste_at(text, [0., 0.], &Default::default(), true, 800.);
+    assert_eq!(plain.len(), 1);
+    let scene = Drawing::parse(&scene.serialize().unwrap()).unwrap();
+    assert_eq!(scene.text(plain.first().unwrap()), Some(text));
+}
+
+#[test]
+fn erasing_a_frame_detaches_external_connectors() {
+    let mut scene = Drawing::parse(EMPTY).unwrap();
+    scene.draw(Shape::Rect, &[[0., 0.], [100., 100.]]);
+    let frame = scene.draw(Shape::Frame, &[[-10., -10.], [110., 110.]]);
+    let target = scene.draw(Shape::Rect, &[[300., 0.], [400., 100.]]);
+    let arrow = scene.draw(Shape::Arrow, &[[102., 50.], [298., 50.]]);
+    let connector = |scene: &Drawing| {
+        save(scene)["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == arrow)
+            .unwrap()
+            .clone()
+    };
+    assert!(connector(&scene)["startBinding"].is_object());
+    scene.erase(&[frame].into());
+    let scene = Drawing::parse(&scene.serialize().unwrap()).unwrap();
+    let line = connector(&scene);
+    assert!(line["startBinding"].is_null());
+    assert_eq!(line["endBinding"]["elementId"], target);
+}
+
+#[test]
+fn polyline_size_includes_intermediate_vertices() {
+    let mut scene = Drawing::parse(EMPTY).unwrap();
+    scene.draw(Shape::Line, &[[50., 20.], [170., 77.], [270., 19.]]);
+    let element = &save(&scene)["elements"][0];
+    assert_eq!(element["width"], 220);
+    assert_eq!(element["height"], 58);
 }

@@ -1,21 +1,78 @@
 use super::*;
+use board::viewport;
 use gpui_kit::component::input::{Textarea, TextareaState};
 mod commands;
 mod controls;
 use gpui_kit::component::menu::ContextMenuExt as _;
 gpui_kit::actions!(
     drawing,
-    [DuplicateDrawing, GroupDrawing, UngroupDrawing, LockDrawing]
+    [
+        DuplicateDrawing,
+        GroupDrawing,
+        UngroupDrawing,
+        LockDrawing,
+        BoardForward,
+        BoardBackward,
+        BoardFront,
+        BoardBack,
+        BoardFlipH,
+        BoardFlipV,
+        BoardLeft,
+        BoardRight,
+        BoardTop,
+        BoardBottom,
+        BoardDistributeX,
+        BoardDistributeY,
+        BoardGrowFont,
+        BoardShrinkFont,
+        BoardCopyStyle,
+        BoardPasteStyle,
+        BoardPlain,
+        BoardSnap,
+        BoardGrid,
+        BoardFit,
+        BoardFocus,
+        BoardFill,
+        BoardReset
+    ]
 );
-pub(crate) fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
+const TOOL_ALIASES: [(&str, &str); 10] = [
+    ("1", "v"),
+    ("2", "r"),
+    ("3", "d"),
+    ("4", "o"),
+    ("5", "a"),
+    ("6", "l"),
+    ("7", "p"),
+    ("x", "p"),
+    ("8", "t"),
+    ("0", "e"),
+];
+pub(crate) fn shortcuts() -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
     TOOLS
         .into_iter()
-        .map(|(_, _, label, key)| (label, key))
-        .chain([
-            ("Insert image", "i"),
-            ("Pan while held", "space"),
-            ("Fit drawing", "0"),
-        ])
+        .filter(|t| !t.3.is_empty())
+        .map(|(_, _, label, key)| {
+            (
+                label,
+                std::iter::once(key)
+                    .chain(
+                        TOOL_ALIASES
+                            .into_iter()
+                            .filter_map(|(alias, k)| (k == key).then_some(alias)),
+                    )
+                    .collect(),
+            )
+        })
+        .chain(
+            [
+                ("Insert image", "9"),
+                ("Pan while held", "space"),
+                ("Lock tool", "q"),
+                ("Wrap or unwrap", "w"),
+            ]
+            .map(|(label, key)| (label, vec![key])),
+        )
 }
 use board::{Drawing, Edit, Grip, HandleType, Point as XY, Rect, Selection, Shape, SnapLine};
 use gpui_kit::component::Selectable as _;
@@ -133,10 +190,10 @@ const TOOLS: [(Tool, AssetIcon, &str, &str); 13] = [
         Tool::Draw(Shape::Sticky),
         AssetIcon::StickyNote,
         "Sticky note",
-        "s",
+        "n",
     ),
     (Tool::Draw(Shape::Frame), AssetIcon::Frame, "Frame", "f"),
-    (Tool::Lasso, AssetIcon::Lasso, "Lasso", "q"),
+    (Tool::Lasso, AssetIcon::Lasso, "Lasso", ""),
     (Tool::Erase, AssetIcon::Eraser, "Eraser", "e"),
 ];
 struct Tile {
@@ -154,6 +211,11 @@ enum GestureKind {
 }
 struct Gesture {
     start: XY,
+    pointer_down: XY,
+    shift_down: bool,
+    draw_from: XY,
+    duplicate: Option<(Drawing, Selection)>,
+    grid_bounds: Option<Rect>,
     current: XY,
     points: Vec<XY>,
     kind: GestureKind,
@@ -165,9 +227,18 @@ pub(super) struct BoardView {
     pub(super) focus: FocusHandle,
     pub(super) busy: bool,
     tool: Tool,
+    tool_locked: bool,
+    previous_tool: Tool,
+    arrow_type: board::ArrowType,
+    grid: bool,
+    snap: bool,
+    wrap_memory: board::WrapMemory,
+    copied_style: Option<Arc<board::CopiedStyle>>,
+    polyline: Vec<XY>,
+    hover_point: Option<XY>,
     space: bool,
     style: board::Style,
-    styles_open: bool,
+    styles_open: Option<bool>,
     editing: Option<commands::TextEdit>,
     drag_task: Option<Task<()>>,
     layers: Option<(Tile, Tile)>,
@@ -214,9 +285,18 @@ impl BoardView {
             drawing,
             busy: false,
             tool: Tool::Select,
+            tool_locked: false,
+            previous_tool: Tool::Select,
+            arrow_type: board::ArrowType::Round,
+            grid: false,
+            snap: false,
+            wrap_memory: Default::default(),
+            copied_style: None,
+            polyline: Vec::new(),
+            hover_point: None,
             space: false,
             style: Default::default(),
-            styles_open: false,
+            styles_open: None,
             editing: None,
             drag_task: None,
             layers: None,
@@ -247,6 +327,8 @@ impl BoardView {
         self.task = None;
         self.clear_drag(cx);
         self.editing = None;
+        self.polyline.clear();
+        self.hover_point = None;
         self.drawing = d;
         self.undo.clear();
         self.tool = Tool::Select;
@@ -259,14 +341,62 @@ impl BoardView {
     fn size(&self) -> XY {
         pair(point(self.bounds.size.width, self.bounds.size.height))
     }
-    fn fit(&mut self, cx: &mut Context<Self>) {
-        let [x, y, r, b] = self.drawing.extent();
+    fn camera(&self) -> (viewport::Viewport, viewport::Canvas) {
+        let [width, height] = self.size();
+        let [left, top] = pair(self.bounds.origin);
+        (
+            viewport::Viewport {
+                scroll_x: width / (2. * self.zoom) - self.center[0],
+                scroll_y: height / (2. * self.zoom) - self.center[1],
+                zoom: self.zoom,
+            },
+            viewport::Canvas {
+                width,
+                height,
+                offset_left: left,
+                offset_top: top,
+            },
+        )
+    }
+    fn show_view(&mut self, v: viewport::Viewport, cx: &mut Context<Self>) {
         let [w, h] = self.size();
-        self.center = [(x + r) / 2., (y + b) / 2.];
-        self.zoom = ((w - 64.) / (r - x))
-            .min((h - 144.) / (b - y))
-            .clamp(0.001, 1.);
+        if !v.scroll_x.is_finite() || !v.scroll_y.is_finite() || !v.zoom.is_finite() {
+            return;
+        }
+        self.zoom = v.zoom;
+        self.center = [
+            w / (2. * v.zoom) - v.scroll_x,
+            h / (2. * v.zoom) - v.scroll_y,
+        ];
         self.refresh(false, cx)
+    }
+    fn fit(&mut self, cx: &mut Context<Self>) {
+        if self.drawing.select_all().is_empty() {
+            let [x, y, r, b] = self.drawing.extent();
+            self.center = [(x + r) / 2., (y + b) / 2.];
+            self.zoom = 1.;
+            self.refresh(false, cx);
+        } else {
+            self.show_view(
+                self.drawing
+                    .fit_view(&Selection::new(), self.camera().1, false),
+                cx,
+            )
+        }
+    }
+    fn fit_selected(&mut self, fill: bool, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            self.fit(cx)
+        } else {
+            self.show_view(
+                self.drawing.fit_view(&self.selected, self.camera().1, fill),
+                cx,
+            )
+        }
+    }
+    fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        let (v, c) = self.camera();
+        self.show_view(viewport::reset_zoom(v, c, None, None), cx)
     }
     fn screen(&self, p: XY) -> Point<Pixels> {
         let [x, y] = minus(p, self.center);
@@ -279,11 +409,14 @@ impl BoardView {
             self.center[1] + y / self.zoom,
         ]
     }
-    fn zoom_by(&mut self, f: f64, p: Point<Pixels>, cx: &mut Context<Self>) {
-        let old = self.world(p);
-        self.zoom = (self.zoom * f).clamp(0.001, 20.);
-        self.center = minus(self.center, minus(self.world(p), old));
-        self.refresh(true, cx)
+    fn step_zoom(&mut self, inward: bool, cx: &mut Context<Self>) {
+        let (v, c) = self.camera();
+        let f = if inward {
+            viewport::zoom_in
+        } else {
+            viewport::zoom_out
+        };
+        self.show_view(f(v, c, None, None), cx)
     }
     fn refresh(&mut self, delay: bool, cx: &mut Context<Self>) {
         cx.notify();
@@ -368,6 +501,18 @@ impl BoardView {
         if !self.editable() {
             return;
         }
+        if !self.polyline.is_empty() {
+            if !redo {
+                self.polyline.pop();
+                cx.emit(Changed);
+                cx.notify();
+            }
+            return;
+        }
+        if self.gesture.is_some() {
+            self.cancel(cx);
+            return;
+        }
         self.clear_drag(cx);
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
@@ -441,10 +586,22 @@ impl BoardView {
         self.commit_text(cx);
         self.focus.focus(window, cx);
         self.clear_drag(cx);
-        let p = self.world(e.position);
-        let kind = if self.space || self.tool == Tool::Pan || !self.editable() {
+        let pointer_down = self.world(e.position);
+        let mut p = pointer_down;
+        let kind = if e.button == MouseButton::Middle
+            || self.space
+            || self.tool == Tool::Pan
+            || !self.editable()
+        {
             GestureKind::Pan
         } else if matches!(self.tool, Tool::Draw(_)) {
+            if self.grid && !e.modifiers.secondary() && self.tool != Tool::Draw(Shape::Pen) {
+                p = board::grid_point(p, Some(board::DEFAULT_GRID_SIZE));
+            }
+            if !self.polyline.is_empty() && e.click_count >= 2 {
+                self.finish_line(cx);
+                return;
+            }
             GestureKind::Draw
         } else if self.tool == Tool::Erase {
             self.selected.clear();
@@ -481,15 +638,12 @@ impl BoardView {
             if let Some(id) = hit {
                 let group = self.drawing.group(id);
                 if e.modifiers.shift {
-                    if group.is_subset(&self.selected) {
-                        self.selected.retain(|id| !group.contains(id));
-                    } else {
+                    if !group.is_subset(&self.selected) {
                         self.selected.extend(group);
+                        cx.notify();
+                        return;
                     }
-                    cx.notify();
-                    return;
-                }
-                if !group.is_subset(&self.selected) {
+                } else if !group.is_subset(&self.selected) {
                     self.selected = group;
                 }
                 GestureKind::Move {
@@ -499,11 +653,22 @@ impl BoardView {
                 if !e.modifiers.shift {
                     self.selected.clear();
                 }
-                GestureKind::Marquee(self.selected.clone())
+                if e.modifiers.alt {
+                    let mut trail = board::LassoTrail::default();
+                    trail.start_path(p[0], p[1], e.modifiers.shift);
+                    GestureKind::Lasso(trail, self.selected.clone())
+                } else {
+                    GestureKind::Marquee(self.selected.clone())
+                }
             }
         };
         self.gesture = Some(Gesture {
             start: p,
+            pointer_down,
+            shift_down: e.modifiers.shift,
+            draw_from: p,
+            duplicate: None,
+            grid_bounds: None,
             current: p,
             points: vec![p],
             kind,
@@ -514,6 +679,10 @@ impl BoardView {
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.gesture.is_none() {
+            if !self.polyline.is_empty() {
+                self.hover_point = Some(self.world(e.position));
+                cx.notify();
+            }
             return;
         }
         if !e.dragging() {
@@ -524,13 +693,15 @@ impl BoardView {
             self.world(e.position),
             e.modifiers.shift,
             e.modifiers.alt,
+            e.modifiers.secondary(),
             cx,
         );
     }
-    fn track(&mut self, p: XY, shift: bool, alt: bool, cx: &mut Context<Self>) {
+    fn track(&mut self, p: XY, shift: bool, alt: bool, secondary: bool, cx: &mut Context<Self>) {
         let tl = self.world(self.bounds.origin);
         let br = self.world(self.bounds.bottom_right());
         let Some(g) = &mut self.gesture else { return };
+        let grid = (self.grid && !secondary).then_some(board::DEFAULT_GRID_SIZE);
         g.current = p;
         match &mut g.kind {
             GestureKind::Pan => {
@@ -542,8 +713,33 @@ impl BoardView {
                 if let Tool::Draw(kind) = self.tool {
                     if kind == Shape::Pen {
                         g.points.push(p);
-                    } else if shift {
-                        g.current = board::constrain(kind, g.start, p);
+                    } else {
+                        let start = self.polyline.last().copied().unwrap_or(g.start);
+                        let p = if self.snap != secondary
+                            && !self.grid
+                            && !matches!(kind, Shape::Line | Shape::Arrow)
+                        {
+                            let (at, lines) = self.drawing.snap_pointer(
+                                p,
+                                self.zoom,
+                                [tl[0], tl[1], br[0], br[1]],
+                            );
+                            g.guides = lines;
+                            at
+                        } else {
+                            g.guides.clear();
+                            p
+                        };
+                        [g.draw_from, g.current] = board::shape_corners(
+                            kind,
+                            start,
+                            board::grid_point(p, grid),
+                            board::TransformKeys {
+                                shift,
+                                alt,
+                                zoom: self.zoom,
+                            },
+                        );
                     }
                 }
             }
@@ -552,8 +748,14 @@ impl BoardView {
                 self.selected.extend(base.iter().cloned());
             }
             GestureKind::Erase(t) => {
-                self.selected = self.drawing.erase_at(t, p, self.zoom, alt);
+                let hits = self.drawing.erase_at(t, p, self.zoom, alt);
                 g.points.push(p);
+                if self.selected != hits {
+                    self.selected = hits;
+                    self.preview = Some(self.drawing.faded(&self.selected));
+                    self.refresh(false, cx);
+                    return;
+                }
             }
             GestureKind::Lasso(t, base) => {
                 self.selected = self.drawing.lasso(t, p, self.zoom, base);
@@ -561,15 +763,65 @@ impl BoardView {
             }
             GestureKind::Transform(grip) => {
                 let mut next = self.drawing.clone();
-                next.transform(&self.selected, *grip, g.start, p, shift, self.zoom);
+                next.transform_from(
+                    &self.selected,
+                    *grip,
+                    g.start,
+                    board::grid_point(p, grid),
+                    board::TransformKeys {
+                        shift,
+                        alt,
+                        zoom: self.zoom,
+                    },
+                );
                 self.preview = Some(next);
                 self.refresh(false, cx);
                 return;
             }
             GestureKind::Move { connected } => {
-                let d = minus(p, g.start);
-                if d[0].hypot(d[1]) * self.zoom >= 2. && !alt {
-                    let (d, lines) = self.drawing.snap(
+                let mut d = minus(p, g.start);
+                if shift {
+                    if d[0].abs() < d[1].abs() {
+                        d[0] = 0.
+                    } else if d[1].abs() < d[0].abs() {
+                        d[1] = 0.
+                    }
+                }
+                if alt
+                    && g.duplicate.is_none()
+                    && d[0].hypot(d[1]) * self.zoom >= board::DRAGGING_THRESHOLD
+                {
+                    let mut copy = self.drawing.clone();
+                    let ids = copy.duplicate_at_origin(&self.selected);
+                    if ids.is_empty() {
+                        return;
+                    }
+                    g.duplicate = Some((copy, std::mem::replace(&mut self.selected, ids)));
+                    *connected = true;
+                    self.drag_task = None;
+                    g.cache = Default::default();
+                }
+                let source = g.duplicate.as_ref().map_or(&self.drawing, |(copy, _)| copy);
+                g.current = [g.start[0] + d[0], g.start[1] + d[1]];
+                if grid.is_some() {
+                    let bounds = g.grid_bounds.get_or_insert_with(|| {
+                        source
+                            .selected_bounds(&self.selected)
+                            .reduce(|a, b| {
+                                [
+                                    a[0].min(b[0]),
+                                    a[1].min(b[1]),
+                                    a[2].max(b[2]),
+                                    a[3].max(b[3]),
+                                ]
+                            })
+                            .unwrap_or([0.; 4])
+                    });
+                    let offset = board::calculate_offset(*bounds, d, [0.; 2], grid);
+                    g.current = [g.start[0] + offset[0], g.start[1] + offset[1]];
+                }
+                if d[0].hypot(d[1]) * self.zoom >= 2. && (self.snap != secondary) && !self.grid {
+                    let (d, lines) = source.snap(
                         &self.selected,
                         d,
                         self.zoom,
@@ -581,8 +833,12 @@ impl BoardView {
                 } else {
                     g.guides.clear();
                 }
+                if shift {
+                    let axis = usize::from(d[1] == 0.);
+                    g.current[axis] = g.start[axis];
+                }
                 if *connected {
-                    let mut next = self.drawing.clone();
+                    let mut next = source.clone();
                     next.translate(&self.selected, minus(g.current, g.start));
                     self.preview = Some(next);
                     self.refresh(false, cx);
@@ -595,10 +851,10 @@ impl BoardView {
         }
         cx.notify()
     }
-    fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.world(e.position);
         let Some(g) = &self.gesture else { return };
-        let [x, y] = minus(p, g.start);
+        let [x, y] = minus(p, g.pointer_down);
         let moved = x.hypot(y) * self.zoom >= 2.;
         if moved
             || matches!(
@@ -606,7 +862,13 @@ impl BoardView {
                 GestureKind::Marquee(_) | GestureKind::Lasso(..) | GestureKind::Erase(_)
             )
         {
-            self.track(p, e.modifiers.shift, e.modifiers.alt, cx);
+            self.track(
+                p,
+                e.modifiers.shift,
+                e.modifiers.alt,
+                e.modifiers.secondary(),
+                cx,
+            );
         }
         let Some(mut g) = self.gesture.take() else {
             return;
@@ -619,12 +881,29 @@ impl BoardView {
         };
         self.clear_drag(cx);
         cx.notify();
+        if !moved && let Some((_, original)) = g.duplicate.take() {
+            self.selected = original;
+            self.refresh(false, cx);
+            return;
+        }
         let delta = minus(g.current, g.start);
         let selection = self.selected.clone();
         match g.kind {
+            GestureKind::Move { .. } if !moved && g.shift_down => {
+                if preview.is_some() {
+                    self.refresh(false, cx);
+                }
+                if let Some(id) = self.drawing.hit(g.start, 5. / self.zoom) {
+                    let group = self.drawing.group(id);
+                    self.selected.retain(|id| !group.contains(id));
+                }
+            }
             GestureKind::Move { .. } if moved => {
                 let revision = self.revision;
                 self.change(cx, |d| {
+                    if let Some((source, _)) = g.duplicate {
+                        *d = source;
+                    }
                     d.translate(&selection, delta);
                     d.drop_into_frame(&selection, g.current);
                     selection
@@ -654,23 +933,59 @@ impl BoardView {
                 {
                     self.selected = self.drawing.group(id);
                 }
-                self.delete(cx);
+                let ids = std::mem::take(&mut self.selected);
+                if !ids.is_empty() {
+                    self.change(cx, |d| {
+                        d.erase(&ids);
+                        Selection::new()
+                    })
+                } else if preview.is_some() {
+                    self.refresh(false, cx)
+                }
             }
-            GestureKind::Lasso(..) => self.tool = Tool::Select,
+            GestureKind::Lasso(..) => {}
             GestureKind::Draw => {
                 let Tool::Draw(kind) = self.tool else { return };
-                if !moved && g.points.len() < 3 {
-                    if kind != Shape::Sticky {
-                        return;
+                if matches!(kind, Shape::Line | Shape::Arrow)
+                    && (!moved || !self.polyline.is_empty())
+                {
+                    if self.polyline.is_empty() {
+                        self.polyline.push(g.start);
+                    } else if self.polyline.last() != Some(&g.current) {
+                        self.polyline.push(g.current);
+                        cx.emit(Changed);
                     }
-                    g.current = [p[0] + 180., p[1] + 180.];
+                    self.hover_point = None;
+                    cx.notify();
+                    return;
                 }
-                g.points.push(g.current);
-                let style = self.style.clone();
-                let zoom = self.zoom;
-                self.change(cx, |d| [d.draw_with(kind, &g.points, &style, zoom)].into());
-                if kind != Shape::Pen {
-                    self.tool = Tool::Select;
+                let points = match kind {
+                    Shape::Sticky if !moved => board::shape_corners(
+                        kind,
+                        g.start,
+                        g.start,
+                        board::TransformKeys {
+                            shift: false,
+                            alt: false,
+                            zoom: self.zoom,
+                        },
+                    )
+                    .to_vec(),
+                    Shape::Pen => {
+                        if g.points.last() == Some(&g.start) {
+                            g.points.push([g.start[0] + 0.0001, g.start[1] + 0.0001]);
+                        }
+                        g.points
+                    }
+                    _ if !moved => return,
+                    _ => vec![g.draw_from, g.current],
+                };
+                self.place(kind, &points, cx);
+                if kind == Shape::Sticky
+                    && !self.tool_locked
+                    && let Some(id) = self.selected.first().cloned()
+                {
+                    self.edit_text(p, Some(id), window, cx);
                 }
             }
             _ => {
@@ -680,19 +995,74 @@ impl BoardView {
             }
         }
     }
+    fn place(&mut self, kind: Shape, points: &[XY], cx: &mut Context<Self>) {
+        let (style, zoom, arrow, locked) = (
+            self.style.clone(),
+            self.zoom,
+            self.arrow_type,
+            self.tool_locked,
+        );
+        self.change(cx, |d| {
+            let id = d.draw_with(kind, points, &style, zoom);
+            if kind == Shape::Arrow && arrow != board::ArrowType::Round {
+                d.change_arrow(&id, arrow);
+            }
+            if locked || kind == Shape::Pen {
+                Selection::new()
+            } else {
+                [id].into()
+            }
+        });
+        if !locked && kind != Shape::Pen {
+            self.tool = Tool::Select;
+        }
+    }
+    pub(super) fn finish_line(&mut self, cx: &mut Context<Self>) {
+        if self.polyline.is_empty() {
+            return;
+        }
+        let points = std::mem::take(&mut self.polyline);
+        self.hover_point = None;
+        if points.len() > 1
+            && let Tool::Draw(kind) = self.tool
+        {
+            self.place(kind, &points, cx);
+        }
+        cx.notify()
+    }
     fn cancel(&mut self, cx: &mut Context<Self>) {
+        let dirty_line = self.polyline.len() > 1;
+        self.polyline.clear();
+        self.hover_point = None;
+        if dirty_line {
+            cx.emit(Changed);
+        }
         let redraw = self.preview.is_some();
         self.clear_drag(cx);
         self.selected.clear();
         self.tool = Tool::Select;
-        self.styles_open = false;
+        self.styles_open = None;
         if redraw {
             self.refresh(false, cx)
         }
         cx.notify()
     }
     fn pick(&mut self, t: Tool, cx: &mut Context<Self>) {
+        if !self.polyline.is_empty() && (t != self.tool || t != Tool::Draw(Shape::Arrow)) {
+            self.finish_line(cx);
+        }
         let open = self.styles_open;
+        if t == self.tool && t == Tool::Draw(Shape::Arrow) {
+            self.arrow_type = self.arrow_type.next();
+            cx.notify();
+            return;
+        }
+        let t = if t == self.tool && matches!(t, Tool::Pan | Tool::Erase) {
+            self.previous_tool
+        } else {
+            self.previous_tool = self.tool;
+            t
+        };
         self.cancel(cx);
         self.styles_open = open;
         self.tool = t;
@@ -743,6 +1113,39 @@ impl BoardView {
                 w.paint_path(p, color)
             }
         };
+        if self.grid {
+            let (view, canvas) = self.camera();
+            let lines = board::grid::grid_lines(
+                board::DEFAULT_GRID_SIZE,
+                board::DEFAULT_GRID_STEP as f64,
+                view.scroll_x,
+                view.scroll_y,
+                self.zoom,
+                canvas.width,
+                canvas.height,
+                1.,
+            );
+            for l in lines {
+                let at = |a: f64, b: f64| self.bounds.origin + point(px(a as f32), px(b as f32));
+                let (a, b) = if l.vertical {
+                    (at(l.pos, l.start), at(l.pos + l.width, l.end))
+                } else {
+                    (at(l.start, l.pos), at(l.end, l.pos + l.width))
+                };
+                window.paint_quad(gpui_kit::fill(
+                    Bounds::from_corners(a, b),
+                    cx.theme()
+                        .foreground
+                        .opacity(if l.bold { 0.14 } else { 0.06 }),
+                ));
+            }
+        }
+        if !self.polyline.is_empty() {
+            stroke(window, &self.polyline, 2.);
+            if let Some(at) = self.hover_point {
+                stroke(window, &[*self.polyline.last().unwrap(), at], 1.);
+            }
+        }
         if let Some(g) = gesture {
             match g.kind {
                 GestureKind::Marquee(_) => {
@@ -776,7 +1179,7 @@ impl BoardView {
                 stroke(window, pts, 1.);
             }
         }
-        if !self.selected.is_empty() {
+        if self.tool != Tool::Erase && !self.selected.is_empty() {
             let handles = if self.tool == Tool::Select
                 && gesture.is_none_or(|g| matches!(g.kind, GestureKind::Transform(_)))
             {
@@ -856,7 +1259,7 @@ impl BoardView {
         if let (Some(g), Tool::Draw(kind)) = (&self.gesture, self.tool)
             && matches!(g.kind, GestureKind::Draw)
         {
-            let [x, y] = g.start;
+            let [x, y] = g.draw_from;
             let [r, b] = g.current;
             let pts = match kind {
                 Shape::Rect | Shape::Frame | Shape::Sticky => {
@@ -879,7 +1282,7 @@ impl BoardView {
                     })
                     .collect(),
                 Shape::Pen => g.points.clone(),
-                _ => vec![g.start, g.current],
+                _ => vec![g.draw_from, g.current],
             };
             let mut path = PathBuilder::stroke(px(2.));
             path.move_to(self.screen(pts[0]));
@@ -930,7 +1333,26 @@ impl Render for BoardView {
         .size_full();
         let options = cx.entity().downgrade();
         let context = options.clone();
-        let panel = (self.styles_open && self.editable()).then(|| self.style_panel(cx));
+        self.wrap_memory.observe(&self.selected);
+        let [width, height] = self.size();
+        let palette_side = if self.styles_open.is_none()
+            && width >= 800.
+            && height >= 560.
+            && self.gesture.is_none()
+            && (!self.selected.is_empty() || matches!(self.tool, Tool::Draw(_) | Tool::Text))
+        {
+            let [x, _, r, _] = self.drawing.extent();
+            let left = width / 2. + (x - self.center[0]) * self.zoom;
+            let right = width / 2. - (r - self.center[0]) * self.zoom;
+            (left.max(right) >= 248.).then_some(right > left)
+        } else {
+            None
+        };
+        let show_styles = self.styles_open.unwrap_or(palette_side.is_some())
+            && self.editable()
+            && self.editing.is_none();
+        let panel =
+            (show_styles && self.gesture.is_none()).then(|| self.style_panel(palette_side, cx));
         let theme = cx.theme();
         let bar = || {
             div()
@@ -955,10 +1377,34 @@ impl Render for BoardView {
         let tools = bar()
             .max_w_full()
             .flex_wrap()
+            .child(
+                button(
+                    "Lock tool",
+                    if self.tool_locked {
+                        AssetIcon::Lock
+                    } else {
+                        AssetIcon::LockOpen
+                    },
+                )
+                .tooltip("Lock tool  Q")
+                .selected(self.tool_locked)
+                .on_click(cx.listener(|v, _, w, cx| {
+                    v.focus.focus(w, cx);
+                    v.tool_locked = !v.tool_locked;
+                    cx.notify()
+                })),
+            )
             .children(TOOLS.into_iter().map(|(tool, icon, name, key)| {
                 let selected = tool == self.tool;
+                let hint = if matches!(tool, Tool::Draw(Shape::Arrow)) {
+                    format!("Arrow · {}  A", self.arrow_type.as_str())
+                } else if tool == Tool::Lasso {
+                    "Lasso · Option-drag".to_owned()
+                } else {
+                    format!("{name}  {}", key.to_uppercase())
+                };
                 button(name, icon)
-                    .tooltip(format!("{name}  {}", key.to_uppercase()))
+                    .tooltip(hint)
                     .selected(selected)
                     .when(selected, |b| {
                         b.bg(theme.primary.opacity(0.13)).text_color(theme.primary)
@@ -970,14 +1416,14 @@ impl Render for BoardView {
             }))
             .child(
                 button("Insert image", AssetIcon::Image)
-                    .tooltip("Insert image  I")
+                    .tooltip("Insert image  9")
                     .on_click(cx.listener(|v, _, w, cx| v.choose_images(w, cx))),
             )
             .child(
                 button("Style", AssetIcon::Palette)
-                    .selected(self.styles_open)
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.styles_open = !v.styles_open;
+                    .selected(show_styles)
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.styles_open = Some(!show_styles);
                         v.focus.focus(w, cx);
                         cx.notify()
                     })),
@@ -1007,7 +1453,7 @@ impl Render for BoardView {
         let zoom = bar()
             .child(
                 button("Zoom out", AssetIcon::Minus)
-                    .on_click(cx.listener(|v, _, _, cx| v.zoom_by(0.8, v.bounds.center(), cx))),
+                    .on_click(cx.listener(|v, _, _, cx| v.step_zoom(false, cx))),
             )
             .child(
                 Button::new("fit")
@@ -1019,7 +1465,7 @@ impl Render for BoardView {
             )
             .child(
                 button("Zoom in", AssetIcon::Plus)
-                    .on_click(cx.listener(|v, _, _, cx| v.zoom_by(1.25, v.bounds.center(), cx))),
+                    .on_click(cx.listener(|v, _, _, cx| v.step_zoom(true, cx))),
             );
         div()
             .id("drawing")
@@ -1028,9 +1474,9 @@ impl Render for BoardView {
             .overflow_hidden()
             .track_focus(&self.focus)
             .key_context("Drawing")
-            .on_action(cx.listener(|v, _: &ZoomIn, _, cx| v.zoom_by(1.25, v.bounds.center(), cx)))
-            .on_action(cx.listener(|v, _: &ZoomOut, _, cx| v.zoom_by(0.8, v.bounds.center(), cx)))
-            .on_action(cx.listener(|v, _: &ResetZoom, _, cx| v.fit(cx)))
+            .on_action(cx.listener(|v, _: &ZoomIn, _, cx| v.step_zoom(true, cx)))
+            .on_action(cx.listener(|v, _: &ZoomOut, _, cx| v.step_zoom(false, cx)))
+            .on_action(cx.listener(|v, _: &ResetZoom, _, cx| v.reset_zoom(cx)))
             .on_action(cx.listener(|v, _: &input::Undo, _, cx| v.history(false, cx)))
             .on_action(cx.listener(|v, _: &input::Redo, _, cx| v.history(true, cx)))
             .on_action(cx.listener(|v, _: &input::Copy, _, cx| v.copy(false, cx)))
@@ -1045,6 +1491,29 @@ impl Render for BoardView {
             .on_action(cx.listener(|v, _: &GroupDrawing, _, cx| v.run(Edit::Group, cx)))
             .on_action(cx.listener(|v, _: &UngroupDrawing, _, cx| v.run(Edit::Ungroup, cx)))
             .on_action(cx.listener(|v, _: &LockDrawing, _, cx| v.run(Edit::Lock, cx)))
+            .on_action(cx.listener(|v, _: &BoardForward, _, cx| v.run(Edit::Forward, cx)))
+            .on_action(cx.listener(|v, _: &BoardBackward, _, cx| v.run(Edit::Backward, cx)))
+            .on_action(cx.listener(|v, _: &BoardFront, _, cx| v.run(Edit::Front, cx)))
+            .on_action(cx.listener(|v, _: &BoardBack, _, cx| v.run(Edit::Back, cx)))
+            .on_action(cx.listener(|v, _: &BoardFlipH, _, cx| v.run(Edit::FlipH, cx)))
+            .on_action(cx.listener(|v, _: &BoardFlipV, _, cx| v.run(Edit::FlipV, cx)))
+            .on_action(cx.listener(|v, _: &BoardLeft, _, cx| v.run(Edit::Left, cx)))
+            .on_action(cx.listener(|v, _: &BoardRight, _, cx| v.run(Edit::Right, cx)))
+            .on_action(cx.listener(|v, _: &BoardTop, _, cx| v.run(Edit::Top, cx)))
+            .on_action(cx.listener(|v, _: &BoardBottom, _, cx| v.run(Edit::Bottom, cx)))
+            .on_action(cx.listener(|v, _: &BoardDistributeX, _, cx| v.run(Edit::DistributeX, cx)))
+            .on_action(cx.listener(|v, _: &BoardDistributeY, _, cx| v.run(Edit::DistributeY, cx)))
+            .on_action(cx.listener(|v, _: &BoardGrowFont, _, cx| v.run(Edit::GrowFont, cx)))
+            .on_action(cx.listener(|v, _: &BoardShrinkFont, _, cx| v.run(Edit::ShrinkFont, cx)))
+            .on_action(cx.listener(|v, _: &BoardCopyStyle, _, cx| v.copy_style(cx)))
+            .on_action(cx.listener(|v, _: &BoardPasteStyle, _, cx| v.paste_style(cx)))
+            .on_action(cx.listener(|v, _: &BoardPlain, w, cx| v.paste_mode(true, w, cx)))
+            .on_action(cx.listener(|v, _: &BoardSnap, _, cx| v.toggle_snap(cx)))
+            .on_action(cx.listener(|v, _: &BoardGrid, _, cx| v.toggle_grid(cx)))
+            .on_action(cx.listener(|v, _: &BoardFit, _, cx| v.fit(cx)))
+            .on_action(cx.listener(|v, _: &BoardFocus, _, cx| v.fit_selected(false, cx)))
+            .on_action(cx.listener(|v, _: &BoardFill, _, cx| v.fit_selected(true, cx)))
+            .on_action(cx.listener(|v, _: &BoardReset, _, cx| v.reset_zoom(cx)))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|v, e: &KeyUpEvent, _, cx| {
                 if e.keystroke.key == "space" {
@@ -1077,20 +1546,33 @@ impl Render for BoardView {
                     .on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| {
                         v.drop_images(paths.paths().to_vec(), v.world(w.mouse_position()), w, cx)
                     }))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+                    .on_mouse_up(MouseButton::Middle, cx.listener(Self::up))
+                    .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::up))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
                     .on_mouse_move(cx.listener(Self::motion))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
                     .on_pinch(cx.listener(|v, e: &gpui_kit::PinchEvent, _, cx| {
-                        v.zoom_by(1. + e.delta as f64, e.position, cx)
+                        let (view, c) = v.camera();
+                        let [x, y] = pair(e.position);
+                        v.show_view(viewport::zoom_by_pinch(x, y, e.delta as f64, view, c), cx);
                     }))
                     .on_scroll_wheel(cx.listener(|v, e: &gpui_kit::ScrollWheelEvent, _, cx| {
-                        let d = pair(e.delta.pixel_delta(px(24.)));
-                        if e.modifiers.platform || e.modifiers.control {
-                            v.zoom_by((d[1] * 0.008).exp(), e.position, cx)
-                        } else {
-                            v.center = minus(v.center, [d[0] / v.zoom, d[1] / v.zoom]);
-                            v.refresh(true, cx)
+                        let (view, c) = v.camera();
+                        let [dx, dy] = pair(e.delta.pixel_delta(px(40.)));
+                        let wheel = viewport::Wheel {
+                            dx: -dx,
+                            dy: -dy,
+                            shift: e.modifiers.shift,
+                            zoom_modifier: e.modifiers.platform || e.modifiers.control,
+                            panning: v.gesture.is_some(),
+                            ..Default::default()
+                        };
+                        if let Some(next) =
+                            viewport::wheel_viewport(wheel, pair(e.position), view, c)
+                        {
+                            v.show_view(next, cx);
                         }
                     }))
                     .child(surface)
@@ -1136,7 +1618,7 @@ impl Render for BoardView {
                         .shadow(crate::chrome::floating_surface_shadow(cx))
                         .occlude()
                         .capture_action(cx.listener(|v, e: &Enter, w, cx| {
-                            if !e.shift {
+                            if e.secondary {
                                 cx.stop_propagation();
                                 v.commit_text(cx);
                                 v.focus.focus(w, cx);
@@ -1144,8 +1626,7 @@ impl Render for BoardView {
                         }))
                         .capture_action(cx.listener(|v, _: &Escape, w, cx| {
                             cx.stop_propagation();
-                            v.editing = None;
-                            cx.emit(Changed);
+                            v.commit_text(cx);
                             v.focus.focus(w, cx);
                             cx.notify();
                         }))

@@ -1,15 +1,10 @@
 use super::*;
 use quiet_board::board::{
-    binding::*,
-    bounds::*,
-    collision::is_point_on_element_outline,
-    handles::*,
-    lasso::BoxSelectionMode,
-    resize::*,
-    snapping::*,
-    types::{BindMode, StartOrEnd},
+    binding::*, bounds::*, collision::get_hovered_element_for_binding, handles::*,
+    lasso::BoxSelectionMode, resize::*, snapping::*, types::StartOrEnd,
 };
 pub use quiet_board::board::{
+    drag::calculate_offset,
     eraser::EraserTrail,
     handles::HandleType,
     lasso::LassoTrail,
@@ -91,6 +86,27 @@ impl Drawing {
         shift: bool,
         zoom: f64,
     ) {
+        self.transform_from(
+            ids,
+            grip,
+            from,
+            to,
+            TransformKeys {
+                shift,
+                alt: false,
+                zoom,
+            },
+        )
+    }
+    pub fn transform_from(
+        &mut self,
+        ids: &Selection,
+        grip: Grip,
+        from: Point,
+        to: Point,
+        keys: TransformKeys,
+    ) {
+        let TransformKeys { shift, alt, zoom } = keys;
         let Grip::Size(handle) = grip else {
             if let Some(id) = ids.first() {
                 self.vertex(id, grip, to, zoom);
@@ -108,11 +124,13 @@ impl Drawing {
         }
         let offset = get_resize_offset_xy(Some(handle), &selected, &map, from[0], from[1]);
         let center = get_center_for_bounds(get_common_bounds(selected.iter().copied(), &map));
-        let maintain = shift || selected.iter().any(|e| e.is_image());
+        let proportional = selected.iter().any(|e| e.is_image())
+            || (selected.len() == 1 && selected[0].is_sticky_note() && handle.as_str().len() == 2);
+        let maintain = shift != proportional;
         let opts = TransformOpts {
             rotate_with_discrete_angle: shift,
             maintain_aspect_ratio: maintain,
-            resize_from_center: false,
+            resize_from_center: alt,
         };
         let cursor = if handle == HandleType::Rotation {
             to
@@ -212,44 +230,44 @@ impl Drawing {
         }
         self.replace(es);
         if let Some(start) = attach {
-            self.attach(id, to, start, zoom);
+            self.bind_endpoints(id, &[(start, to)], zoom);
         }
     }
     fn target_at(&self, p: Point, zoom: f64) -> Option<&Element> {
-        let map = array_to_map(&self.elements);
-        self.elements.iter().rev().find(|e| {
-            !e.is_deleted
-                && e.is_bindable(false)
-                && !e.is_frame_like()
-                && (is_point_on_element_outline(p, e, &map, 12. / zoom)
-                    || is_point_in_element(p, e, &map))
-        })
+        get_hovered_element_for_binding(p, &self.elements, &array_to_map(&self.elements), zoom)
     }
     pub fn binding_hint(&self, p: Point, zoom: f64) -> Option<Rect> {
         self.bounds(&self.target_at(p, zoom)?.id)
     }
-    pub(super) fn attach(&mut self, id: &str, p: Point, start: bool, zoom: f64) {
-        let Some(target) = self.target_at(p, zoom) else {
-            return;
-        };
+    pub(super) fn bind_endpoints(&mut self, id: &str, endpoints: &[(bool, Point)], zoom: f64) {
         let mut scene = Scene::new((*self.elements).clone());
-        let end = if start {
-            StartOrEnd::Start
-        } else {
-            StartOrEnd::End
+        let new_arrow = endpoints.len() == 2;
+        let drag = LinearDragState {
+            origin: endpoints.first().filter(|_| new_arrow).map(|(_, p)| *p),
+            ..Default::default()
         };
-        bind_binding_element(
-            id,
-            &target.id,
-            BindMode::Orbit,
-            end,
-            &mut scene,
+        let ctx = BindingCtx {
             zoom,
-            Some(p),
-            true,
-            true,
-        );
-        update_bound_elements(&target.id, &mut scene, &Default::default(), &NoBindingHooks);
+            drag: Some(&drag),
+            ..Default::default()
+        };
+        for &(start, p) in endpoints {
+            let Some(points) = scene
+                .get_element(id)
+                .and_then(Element::points)
+                .filter(|pts| pts.len() >= 2)
+            else {
+                return;
+            };
+            let i = if start { 0 } else { points.len() - 1 };
+            let dragging = PointsPositionUpdates::from([(i, PointUpdate::at(points[i]))]);
+            let opts = BindOpts {
+                new_arrow,
+                initial_binding: new_arrow && start,
+                ..Default::default()
+            };
+            bind_or_unbind_binding_element(id, &dragging, p, &mut scene, &ctx, &opts);
+        }
         self.replace(scene.into_elements());
     }
     pub fn erase_at(
@@ -282,6 +300,24 @@ impl Drawing {
                 None,
             )
             .selected_element_ids
+    }
+    pub fn snap_pointer(&self, p: Point, zoom: f64, area: Rect) -> (Point, Vec<SnapLine>) {
+        let app = AppState {
+            objects_snap_mode_enabled: true,
+            zoom,
+            scroll_x: -area[0],
+            scroll_y: -area[1],
+            ..Default::default()
+        };
+        let ctx = SnapCtx {
+            app: &app,
+            width: (area[2] - area[0]) * zoom,
+            height: (area[3] - area[1]) * zoom,
+            dragging_selection: false,
+        };
+        let (offset, lines) =
+            get_snap_lines_at_pointer(&self.elements, &ctx, p, None, &array_to_map(&self.elements));
+        ([p[0] + offset[0], p[1] + offset[1]], lines)
     }
     pub fn snap(
         &self,
@@ -324,4 +360,80 @@ impl Drawing {
             snap.snap_lines,
         )
     }
+}
+
+pub struct TransformKeys {
+    pub shift: bool,
+    pub alt: bool,
+    pub zoom: f64,
+}
+
+pub fn grid_point(p: Point, grid: Option<f64>) -> Point {
+    quiet_board::board::utils::get_grid_point(p[0], p[1], grid)
+}
+
+pub fn shape_corners(kind: Shape, start: Point, end: Point, keys: TransformKeys) -> [Point; 2] {
+    use quiet_board::board::{
+        app_state::ToolType,
+        consts::{DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE},
+        drag::{DragNewOpts, drag_new_element},
+        sticky::get_sticky_note_min_size,
+    };
+    let tool = match kind {
+        Shape::Rect => ToolType::Rectangle,
+        Shape::Diamond => ToolType::Diamond,
+        Shape::Ellipse => ToolType::Ellipse,
+        Shape::Sticky => ToolType::StickyNote,
+        Shape::Frame => ToolType::Frame,
+        _ => {
+            return [
+                start,
+                if keys.shift {
+                    constrain(kind, start, end)
+                } else {
+                    end
+                },
+            ];
+        }
+    };
+    let ty = ElementType::parse(tool.as_str()).unwrap_or(ElementType::Rectangle);
+    let o = ElementOpts::at(start[0], start[1]);
+    let e = match kind {
+        Shape::Sticky => new_sticky_note_element(o, None),
+        Shape::Frame => new_frame_element(o, None),
+        _ => new_element(ty, o),
+    };
+    let id = e.id.clone();
+    let mut scene = Scene::new(vec![e]);
+    let mut opts = DragNewOpts::new(tool, start, end, keys.zoom);
+    opts.maintain_aspect_ratio = keys.shift != (kind == Shape::Sticky);
+    opts.resize_from_center = keys.alt;
+    drag_new_element(&mut scene, &id, &opts, &Metrics);
+    let Some(e) = scene.get_element(&id) else {
+        return [start, end];
+    };
+    let (mut x, mut y, mut w, mut h) = (e.x, e.y, e.width, e.height);
+    if kind == Shape::Sticky {
+        if w * keys.zoom < DRAGGING_THRESHOLD && h * keys.zoom < DRAGGING_THRESHOLD {
+            let size = DEFAULT_STICKY_NOTE_SIZE;
+            return [
+                [start[0] - size / 2., start[1] - size / 2.],
+                [start[0] + size / 2., start[1] + size / 2.],
+            ];
+        }
+        let (mw, mh) = get_sticky_note_min_size(DEFAULT_FONT_SIZE, DEFAULT_FONT_FAMILY);
+        w = w.max(mw);
+        h = h.max(mh);
+        if !keys.shift {
+            w = w.max(h);
+            h = w;
+        }
+        if x < start[0] {
+            x = start[0] - w;
+        }
+        if y < start[1] {
+            y = start[1] - h;
+        }
+    }
+    [[x, y], [x + w, y + h]]
 }

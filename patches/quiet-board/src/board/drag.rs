@@ -107,7 +107,7 @@ pub fn drag_selected_elements(ds: &DragState, selected: &[String], offset: Point
     move_frame_arrows(&frame_arrows, adjusted, scene, Some(&ds.original_elements), hooks);
 }
 
-fn calculate_offset(b: Bounds, drag: Point, snap: Point, grid_size: Option<f64>) -> Point {
+pub fn calculate_offset(b: Bounds, drag: Point, snap: Point, grid_size: Option<f64>) -> Point {
     let [x, y, ..] = b;
     let (mut nx, mut ny) = (x + drag[0] + snap[0], y + drag[1] + snap[1]);
     if snap[0] == 0. || snap[1] == 0. {

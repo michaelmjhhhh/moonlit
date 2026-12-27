@@ -32,40 +32,34 @@ impl BoardView {
         let field = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 10)
-                .submit_on_enter(true)
+                .submit_on_enter(false)
                 .default_value(value)
         });
-        let events = cx.subscribe_in(
-            &field,
-            window,
-            |v, input, event: &InputEvent, window, cx| {
-                if !v.editing.as_ref().is_some_and(|e| e.field == *input) {
-                    return;
-                }
-                match event {
-                    InputEvent::PressEnter { shift: false, .. } => {
-                        v.commit_text(cx);
-                        v.focus.focus(window, cx);
+        let events = cx.subscribe_in(&field, window, |v, input, event: &InputEvent, _, cx| {
+            if !v.editing.as_ref().is_some_and(|e| e.field == *input) {
+                return;
+            }
+            match event {
+                InputEvent::Change => {
+                    let edit = v.editing.as_mut().unwrap();
+                    let old = edit
+                        .target
+                        .as_deref()
+                        .and_then(|id| v.drawing.text(id))
+                        .unwrap_or("");
+                    let dirty = input.read(cx).value().as_ref() != old;
+                    if edit.dirty != dirty {
+                        edit.dirty = dirty;
+                        cx.emit(Changed);
                     }
-                    InputEvent::Change => {
-                        let edit = v.editing.as_mut().unwrap();
-                        let old = edit
-                            .target
-                            .as_deref()
-                            .and_then(|id| v.drawing.text(id))
-                            .unwrap_or("");
-                        let dirty = input.read(cx).value().as_ref() != old;
-                        if edit.dirty != dirty {
-                            edit.dirty = dirty;
-                            cx.emit(Changed);
-                        }
-                    }
-                    InputEvent::Blur => v.commit_text(cx),
-                    _ => {}
                 }
-            },
-        );
-        self.tool = Tool::Select;
+                InputEvent::Blur => v.commit_text(cx),
+                _ => {}
+            }
+        });
+        if !self.tool_locked {
+            self.tool = Tool::Select;
+        }
         self.selected.clear();
         self.editing = Some(TextEdit {
             field: field.clone(),
@@ -81,7 +75,7 @@ impl BoardView {
     }
 
     pub(in crate::workspace) fn document_revision(&self) -> u64 {
-        if self.editing.as_ref().is_some_and(|e| e.dirty) {
+        if self.polyline.len() > 1 || self.editing.as_ref().is_some_and(|e| e.dirty) {
             self.next_revision
         } else {
             self.revision
@@ -108,8 +102,7 @@ impl BoardView {
         let m = e.keystroke.modifiers;
         if self.editing.is_some() {
             if key == "escape" {
-                self.editing = None;
-                cx.emit(Changed);
+                self.commit_text(cx);
                 self.focus.focus(window, cx);
                 cx.notify();
                 cx.stop_propagation();
@@ -121,9 +114,25 @@ impl BoardView {
         }
         match key {
             "space" => self.space = true,
+            "escape" | "enter" if !self.polyline.is_empty() => self.finish_line(cx),
             "escape" => self.cancel(cx),
+            "enter" if self.selected.len() == 1 && self.editable() => {
+                if let Some(id) = self
+                    .selected
+                    .first()
+                    .and_then(|id| self.drawing.text_target(id))
+                {
+                    self.edit_text(self.center, Some(id), window, cx);
+                }
+            }
             "delete" | "backspace" => self.delete(cx),
-            "0" => self.fit(cx),
+            "pageup" | "pagedown" => {
+                let (view, c) = self.camera();
+                self.show_view(
+                    viewport::page_scroll(view, c, key == "pagedown", m.shift),
+                    cx,
+                );
+            }
             "left" | "right" | "up" | "down" if !self.selected.is_empty() => {
                 let n = if m.shift { 10. } else { 1. };
                 let delta = match key {
@@ -138,9 +147,16 @@ impl BoardView {
                     ids
                 })
             }
-            "i" if self.editable() => self.choose_images(window, cx),
+            _ if !self.editable() || m.shift || e.is_held || self.gesture.is_some() => return,
+            "9" => self.choose_images(window, cx),
+            "q" => self.tool_locked = !self.tool_locked,
+            "w" => self.toggle_wrap(cx),
             _ => {
-                if let Some((tool, ..)) = TOOLS.iter().find(|t| t.3 == key) {
+                let key = TOOL_ALIASES
+                    .iter()
+                    .find_map(|&(alias, k)| (alias == key).then_some(k))
+                    .unwrap_or(key);
+                if let Some((tool, ..)) = TOOLS.iter().find(|t| !key.is_empty() && t.3 == key) {
                     self.pick(*tool, cx)
                 } else {
                     return;
@@ -149,6 +165,41 @@ impl BoardView {
         }
         cx.stop_propagation();
         cx.notify()
+    }
+    pub(super) fn toggle_grid(&mut self, cx: &mut Context<Self>) {
+        self.grid = !self.grid;
+        if self.grid {
+            self.snap = false;
+        }
+        cx.notify();
+    }
+    pub(super) fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        self.snap = !self.snap;
+        if self.snap {
+            self.grid = false;
+        }
+        cx.notify()
+    }
+    pub(super) fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        let mut memory = std::mem::take(&mut self.wrap_memory);
+        let ids = self.selected.clone();
+        self.change(cx, |d| d.wrap(ids, &mut memory));
+        self.wrap_memory = memory;
+    }
+    pub(super) fn copy_style(&mut self, cx: &mut Context<Self>) {
+        if !self.selected.is_empty() {
+            self.copied_style = Some(Arc::new(self.drawing.copy_style(&self.selected)));
+            cx.notify();
+        }
+    }
+    pub(super) fn paste_style(&mut self, cx: &mut Context<Self>) {
+        if let Some(style) = self.copied_style.clone() {
+            let ids = self.selected.clone();
+            self.change(cx, |d| {
+                d.paste_style(&ids, &style);
+                ids
+            });
+        }
     }
     pub(super) fn run(&mut self, op: Edit, cx: &mut Context<Self>) {
         let ids = self.selected.clone();
@@ -164,6 +215,9 @@ impl BoardView {
         }
     }
     pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_mode(false, window, cx)
+    }
+    pub(super) fn paste_mode(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editable() {
             return;
         }
@@ -175,7 +229,7 @@ impl BoardView {
         } else {
             self.center
         };
-        for entry in item.entries() {
+        for entry in item.entries().iter().filter(|_| !plain) {
             match entry {
                 ClipboardEntry::Image(im) => {
                     self.insert_images(vec![ImageSource::Bytes(im.bytes.clone())], at, window, cx);
@@ -190,8 +244,10 @@ impl BoardView {
         }
         if let Some(text) = item.text() {
             let style = self.style.clone();
+            self.finish_line(cx);
             self.tool = Tool::Select;
-            self.change(cx, |d| d.paste(&text, at, &style));
+            let width = self.size()[0] * 0.8 / self.zoom;
+            self.change(cx, |d| d.paste_at(&text, at, &style, plain, width));
         }
     }
     pub(super) fn choose_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,29 +307,34 @@ impl BoardView {
                     };
                     board::Picture::decode(&bytes)
                 })
-                .collect::<Result<Vec<_>, String>>()
+                .collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = load.await;
-            this.update_in(cx, |v, window, cx| match result {
-                Ok(images) => {
+            let results = load.await;
+            this.update_in(cx, |v, window, cx| {
+                let mut images = Vec::new();
+                let mut error = None;
+                for result in results {
+                    match result {
+                        Ok(image) => images.push(image),
+                        Err(e) => {
+                            error.get_or_insert(e);
+                        }
+                    }
+                }
+                if !images.is_empty() && v.editable() {
+                    v.finish_line(cx);
                     v.tool = Tool::Select;
-                    v.change(cx, |d| {
-                        images
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, image)| {
-                                let offset = i as f64 * 24.;
-                                d.picture(image, [at[0] + offset, at[1] + offset])
-                            })
-                            .collect()
-                    });
+                    let (height, zoom) = (v.size()[1], v.zoom);
+                    v.change(cx, |d| d.pictures(images, at, height, zoom));
                     v.focus.focus(window, cx)
                 }
-                Err(e) => window.push_notification(
-                    Notification::error(format!("Couldn’t insert image. {e}")),
-                    cx,
-                ),
+                if let Some(e) = error {
+                    window.push_notification(
+                        Notification::error(format!("Couldn’t insert image. {e}")),
+                        cx,
+                    );
+                }
             })
             .ok();
         })
