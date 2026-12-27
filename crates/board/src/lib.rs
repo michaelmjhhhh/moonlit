@@ -600,11 +600,20 @@ impl Drawing {
         let pix = self.pixmap(area, k, w, h, dark)?;
         let mut data = pix.take();
         for px in data.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
+            let [r, g, b, a] = *px;
+            if a != 0
+                && a != 255
+                && let Some(pixel) = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)
+            {
+                let color = pixel.demultiply();
+                *px = [color.blue(), color.green(), color.red(), a];
+            } else {
+                px.swap(0, 2);
+            }
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
     }
-    fn svg(&self, area: Rect, dark: bool, inline_fonts: bool) -> String {
+    fn svg(&self, area: Rect, dark: bool, standalone: bool) -> String {
         let [x, y, r, b] = area;
         let visible: Vec<_> = self
             .elements
@@ -626,8 +635,8 @@ impl Drawing {
             &Metrics,
             &SvgExportOpts {
                 area: Some(area),
-                inline_fonts,
-                paint_background: !self.transparent,
+                inline_fonts: standalone,
+                paint_background: standalone && !self.transparent,
                 background: self.source.background.clone(),
                 dark,
                 ..Default::default()
@@ -636,6 +645,10 @@ impl Drawing {
     }
     fn pixmap(&self, area: Rect, k: f64, w: u32, h: u32, dark: bool) -> Option<tiny_skia::Pixmap> {
         let mut pix = tiny_skia::Pixmap::new(w, h)?;
+        if !self.transparent {
+            let [r, g, b, a] = self.background(dark);
+            pix.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
+        }
         let svg = self.svg(area, dark, false);
         let opt = fonts::svg_options();
         let tree = usvg::Tree::from_str(&svg, &opt).ok()?;

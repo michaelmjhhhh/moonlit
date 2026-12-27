@@ -52,6 +52,7 @@ Groups, in this order:
 - Keep pasted images after reopening a drawing and let active drags finish before inserting images.
 - Include unfinished lines and arrows when exporting PNG or SVG.
 - Rewrap arrow labels and preview attached connectors while dragging frames.
+- Remove faint gray lines that appeared behind shapes while dragging them.
 - Skip shapes that collapse to a point when snapped to the grid.
 - Refresh only the drawings that changed in Markdown previews.
 - Keep text visible in imported SVGs and include bundled drawing fonts in SVG exports.
