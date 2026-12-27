@@ -65,31 +65,39 @@ pub struct Drawing {
 }
 pub struct DragPreview {
     drawing: Drawing,
+    scene: Scene,
+    state: DragState,
     ids: Vec<String>,
-    session: std::sync::Mutex<Option<(Scene, DragState)>>,
 }
 impl DragPreview {
     pub fn new(drawing: &Drawing, selected: &Selection) -> Self {
+        let scene = Scene::new((*drawing.elements).clone());
         Self {
             drawing: drawing.clone(),
+            state: DragState::new(&scene),
+            scene,
             ids: drawing
                 .elements
                 .iter()
                 .filter(|e| selected.contains(&e.id))
                 .map(|e| e.id.clone())
                 .collect(),
-            session: Default::default(),
         }
     }
-    pub fn render(&self, delta: Point, area: Rect, scale: f64, dark: bool) -> Option<image::Frame> {
-        let mut session = self.session.lock().ok()?;
-        let (scene, state) = session.get_or_insert_with(|| {
-            let scene = Scene::new((*self.drawing.elements).clone());
-            let state = DragState::new(&scene);
-            (scene, state)
-        });
-        drag_selected_elements(state, &self.ids, delta, scene, [0., 0.], None, &Metrics);
-        self.drawing.render_view(area, scale, dark, Some(scene))
+    pub fn move_to(&mut self, delta: Point) {
+        drag_selected_elements(
+            &self.state,
+            &self.ids,
+            delta,
+            &mut self.scene,
+            [0., 0.],
+            None,
+            &Metrics,
+        );
+    }
+    pub fn finish(mut self) -> Drawing {
+        self.drawing.replace(self.scene.into_elements());
+        self.drawing
     }
 }
 pub enum Undo {
@@ -289,6 +297,12 @@ impl Drawing {
         self.elements.iter().all(|e| e.is_deleted)
     }
     pub fn extent(&self) -> Rect {
+        self.padded_bounds(|e| if e.is_frame_like() { 36. } else { 12. })
+    }
+    pub fn layer_extent(&self) -> Rect {
+        self.padded_bounds(paint_padding)
+    }
+    fn padded_bounds(&self, padding: impl Fn(&Element) -> f64) -> Rect {
         let mut b = [
             f64::INFINITY,
             f64::INFINITY,
@@ -301,7 +315,7 @@ impl Drawing {
             .zip(self.bounds.iter())
             .filter(|(e, _)| !e.is_deleted)
         {
-            let pad = if e.is_frame_like() { 36. } else { 12. };
+            let pad = padding(e);
             for i in 0..2 {
                 b[i] = b[i].min(r[i] - pad);
                 b[i + 2] = b[i + 2].max(r[i + 2] + pad)
@@ -560,23 +574,9 @@ impl Drawing {
         self.replace(scene.into_elements());
     }
     pub fn translate(&mut self, selected: &Selection, delta: Point) {
-        let mut scene = Scene::new((*self.elements).clone());
-        let targets: Vec<_> = self
-            .elements
-            .iter()
-            .filter(|e| selected.contains(&e.id))
-            .map(|e| e.id.clone())
-            .collect();
-        drag_selected_elements(
-            &DragState::new(&scene),
-            &targets,
-            delta,
-            &mut scene,
-            [0., 0.],
-            None,
-            &Metrics,
-        );
-        self.replace(scene.into_elements());
+        let mut drag = DragPreview::new(self, selected);
+        drag.move_to(delta);
+        *self = drag.finish();
     }
     pub fn delete(&mut self, selected: Selection) {
         let a = AppState {
@@ -592,51 +592,31 @@ impl Drawing {
         [c.r, c.g, c.b, c.a]
     }
     pub fn render(&self, area: Rect, scale: f64, dark: bool) -> Option<image::Frame> {
-        self.render_view(area, scale, dark, None)
-    }
-    fn render_view(
-        &self,
-        area: Rect,
-        scale: f64,
-        dark: bool,
-        drag: Option<&Scene>,
-    ) -> Option<image::Frame> {
         let [x, y, r, b] = area;
         let longest = (r - x).max(b - y);
         let k = scale.min(3072. / longest);
         let w = ((r - x) * k).ceil() as u32;
         let h = ((b - y) * k).ceil() as u32;
-        let pix = self.pixmap(area, k, w, h, dark, drag)?;
+        let pix = self.pixmap(area, k, w, h, dark)?;
         let mut data = pix.take();
         for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
     }
-    fn svg(&self, area: Rect, dark: bool, inline_fonts: bool, drag: Option<&Scene>) -> String {
+    fn svg(&self, area: Rect, dark: bool, inline_fonts: bool) -> String {
         let [x, y, r, b] = area;
-        let elements = drag.map_or(self.elements.as_slice(), Scene::elements_including_deleted);
-        let visible: Vec<_> = elements
+        let visible: Vec<_> = self
+            .elements
             .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let bounds = match drag {
-                    Some(scene)
-                        if e.version != self.elements[i].version
-                            || e.version_nonce != self.elements[i].version_nonce =>
-                    {
-                        get_element_bounds(e, scene, false)
-                    }
-                    _ => self.bounds[i],
-                };
-                (e, bounds)
-            })
+            .zip(self.bounds.iter())
             .filter(|(e, t)| {
+                let pad = paint_padding(e);
                 !e.is_deleted
                     && (e.is_frame_like()
                         || e.has_bound_text()
                         || e.container_id().is_some()
-                        || t[0] <= r + 36. && t[1] <= b + 36. && t[2] >= x - 36. && t[3] >= y - 36.)
+                        || t[0] <= r + pad && t[1] <= b + pad && t[2] >= x - pad && t[3] >= y - pad)
             })
             .map(|(e, _)| e.clone())
             .collect();
@@ -654,17 +634,9 @@ impl Drawing {
             },
         )
     }
-    fn pixmap(
-        &self,
-        area: Rect,
-        k: f64,
-        w: u32,
-        h: u32,
-        dark: bool,
-        drag: Option<&Scene>,
-    ) -> Option<tiny_skia::Pixmap> {
+    fn pixmap(&self, area: Rect, k: f64, w: u32, h: u32, dark: bool) -> Option<tiny_skia::Pixmap> {
         let mut pix = tiny_skia::Pixmap::new(w, h)?;
-        let svg = self.svg(area, dark, false, drag);
+        let svg = self.svg(area, dark, false);
         let opt = fonts::svg_options();
         let tree = usvg::Tree::from_str(&svg, &opt).ok()?;
         resvg::render(
@@ -674,6 +646,14 @@ impl Drawing {
         );
         Some(pix)
     }
+}
+
+fn paint_padding(element: &Element) -> f64 {
+    let margin = match element.ty() {
+        ElementType::Rectangle | ElementType::Diamond | ElementType::Ellipse => 12.,
+        _ => 36.,
+    };
+    (element.stroke_width * 2.).max(margin)
 }
 
 fn patch_record(record: &mut Value, before: &Value, after: &Value) {

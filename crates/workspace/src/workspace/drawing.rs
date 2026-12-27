@@ -1,5 +1,6 @@
 use super::*;
 use board::viewport;
+use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::component::input::{Textarea, TextareaState};
 mod commands;
 mod controls;
@@ -201,14 +202,103 @@ struct Tile {
     area: Rect,
     image: Arc<RenderImage>,
 }
+impl Tile {
+    fn layer(drawing: &Drawing, viewport: Rect, scale: f64, dark: bool) -> Option<Self> {
+        if drawing.is_empty() {
+            return None;
+        }
+        let [x, y, r, b] = drawing.layer_extent();
+        let area = [
+            x.max(viewport[0]),
+            y.max(viewport[1]),
+            r.min(viewport[2]),
+            b.min(viewport[3]),
+        ];
+        if area[0] >= area[2] || area[1] >= area[3] {
+            return None;
+        }
+        Self::render(drawing, area, scale, dark)
+    }
+    fn render(drawing: &Drawing, area: Rect, scale: f64, dark: bool) -> Option<Self> {
+        let frame = drawing.render(area, scale, dark)?;
+        Some(Self {
+            area,
+            image: Arc::new(RenderImage::new([frame])),
+        })
+    }
+    fn discard(self, cx: &mut App) {
+        cx.defer(move |cx| cx.drop_image(self.image, None));
+    }
+}
+struct DragLayers {
+    reuse_canvas: bool,
+    below: Option<Tile>,
+    moving: Tile,
+    links: Option<Tile>,
+}
+impl DragLayers {
+    fn render(
+        drawing: &Drawing,
+        ids: &Selection,
+        area: Rect,
+        scale: f64,
+        dark: bool,
+        reuse_canvas: bool,
+    ) -> Option<(Self, Option<board::ConnectorPreview>)> {
+        let (below, moving, mut connectors) = drawing.drag_layers(ids);
+        let [x, y, r, b] = area;
+        let reach = [x - (r - x), y - (b - y), r + (r - x), b + (b - y)];
+        let moving = Tile::layer(&moving, reach, scale, dark)?;
+        let links = connectors
+            .as_mut()
+            .and_then(|preview| Tile::layer(preview.at([0., 0.]), area, scale, dark));
+        let reuse_canvas = reuse_canvas && !below.is_empty();
+        let below = if reuse_canvas {
+            let mut patch = moving.area;
+            if let Some(tile) = &links {
+                for axis in 0..2 {
+                    patch[axis] = patch[axis].min(tile.area[axis]);
+                    patch[axis + 2] = patch[axis + 2].max(tile.area[axis + 2]);
+                }
+            }
+            let patch = [
+                patch[0].max(x),
+                patch[1].max(y),
+                patch[2].min(r),
+                patch[3].min(b),
+            ];
+            Some(Tile::render(&below, patch, scale, dark)?)
+        } else {
+            Tile::layer(&below, area, scale, dark)
+        };
+        let layers = Self {
+            reuse_canvas,
+            below,
+            moving,
+            links,
+        };
+        Some((layers, connectors))
+    }
+
+    fn discard(self, cx: &mut App) {
+        self.moving.discard(cx);
+        for tile in [self.below, self.links].into_iter().flatten() {
+            tile.discard(cx);
+        }
+    }
+}
 enum GestureKind {
     Pan,
-    Move { connected: bool },
+    Move,
     Transform(Grip),
     Erase(board::EraserTrail),
     Lasso(board::LassoTrail, Selection),
     Marquee(Selection),
     Draw,
+}
+struct DragTask {
+    wake: mpsc::Sender<()>,
+    _worker: Task<()>,
 }
 struct Gesture {
     start: XY,
@@ -218,7 +308,7 @@ struct Gesture {
     shift_down: bool,
     draw_from: XY,
     duplicate: Option<(Drawing, Selection)>,
-    drag: Option<Arc<board::DragPreview>>,
+    drag: Option<DragTask>,
     grid_bounds: Option<Rect>,
     current: XY,
     points: Vec<XY>,
@@ -244,8 +334,7 @@ pub(super) struct BoardView {
     style: board::Style,
     styles_open: Option<bool>,
     editing: Option<commands::TextEdit>,
-    drag_task: Option<Task<()>>,
-    layers: Option<(Tile, Tile)>,
+    layers: Option<DragLayers>,
     landed: Option<XY>,
     preview: Option<Drawing>,
     selected: Selection,
@@ -302,7 +391,6 @@ impl BoardView {
             style: Default::default(),
             styles_open: None,
             editing: None,
-            drag_task: None,
             layers: None,
             landed: None,
             preview: None,
@@ -324,7 +412,7 @@ impl BoardView {
     }
     fn discard_tile(&mut self, cx: &mut App) {
         if let Some(t) = self.tile.take() {
-            cx.defer(move |cx| cx.drop_image(t.image, None));
+            t.discard(cx);
         }
     }
     pub(super) fn finish_edit(&mut self, cx: &mut Context<Self>) {
@@ -437,6 +525,12 @@ impl BoardView {
         };
         self.show_view(f(v, c, None, None), cx)
     }
+    fn render_area(&self) -> Rect {
+        let [w, h] = self.size();
+        let [x, y] = self.center;
+        let (dx, dy) = (w * 0.65 / self.zoom, h * 0.65 / self.zoom);
+        [x - dx, y - dy, x + dx, y + dy]
+    }
     fn refresh(&mut self, delay: bool, cx: &mut Context<Self>) {
         cx.notify();
         if self.task.is_some() {
@@ -450,42 +544,24 @@ impl BoardView {
                     .timer(Duration::from_millis(45))
                     .await;
             }
-            let Ok((drawing, area, scale, dark, revision, drag)) = this.update(cx, |v, _| {
+            let Ok((drawing, area, scale, dark, revision)) = this.update(cx, |v, _| {
                 v.pending_view = false;
-                let [w, h] = v.size();
-                let [x, y] = v.center;
-                let (dx, dy) = (w * 0.65 / v.zoom, h * 0.65 / v.zoom);
                 (
                     v.preview.as_ref().unwrap_or(&v.drawing).clone(),
-                    [x - dx, y - dy, x + dx, y + dy],
+                    v.render_area(),
                     v.zoom * 2.,
                     v.dark,
                     v.revision,
-                    v.gesture
-                        .as_ref()
-                        .and_then(|g| Some((g.drag.clone()?, minus(g.current, g.start)))),
                 )
             }) else {
                 return;
             };
-            let active = drag.as_ref().map(|(session, _)| session.clone());
             let frame = cx
-                .background_spawn(async move {
-                    match drag {
-                        Some((session, delta)) => session.render(delta, area, scale, dark),
-                        None => drawing.render(area, scale, dark),
-                    }
-                })
+                .background_spawn(async move { Tile::render(&drawing, area, scale, dark) })
                 .await;
             this.update(cx, |v, cx| {
                 v.task = None;
-                let cancelled = active.is_some_and(|s| {
-                    v.gesture
-                        .as_ref()
-                        .and_then(|g| g.drag.as_ref())
-                        .is_none_or(|now| !Arc::ptr_eq(now, &s))
-                });
-                if cancelled || revision != v.revision || dark != v.dark {
+                if revision != v.revision || dark != v.dark {
                     v.refresh(false, cx);
                     return;
                 }
@@ -494,15 +570,9 @@ impl BoardView {
                 }
                 v.discard_tile(cx);
                 v.failed = frame.is_none();
-                v.tile = frame.map(|f| Tile {
-                    area,
-                    image: Arc::new(RenderImage::new([f])),
-                });
+                v.tile = frame;
                 if v.pending_view {
-                    v.refresh(
-                        v.preview.is_none() && v.gesture.as_ref().is_none_or(|g| g.drag.is_none()),
-                        cx,
-                    )
+                    v.refresh(v.preview.is_none(), cx)
                 }
                 cx.notify();
             })
@@ -597,48 +667,93 @@ impl BoardView {
         }
     }
     fn clear_drag(&mut self, cx: &mut App) {
-        self.drag_task = None;
         self.landed = None;
         self.preview = None;
         self.gesture = None;
-        if let Some((a, b)) = self.layers.take() {
-            cx.defer(move |cx| {
-                cx.drop_image(a.image, None);
-                cx.drop_image(b.image, None);
-            });
+        if let Some(layers) = self.layers.take() {
+            layers.discard(cx);
         }
     }
 
     fn prepare_drag(&mut self, cx: &mut Context<Self>) {
-        let drawing = self.drawing.clone();
-        let ids = self.selected.clone();
-        let Some(area) = self.tile.as_ref().map(|t| t.area) else {
+        let area = self.render_area();
+        let Some(g) = self.gesture.as_mut() else {
             return;
         };
-        let (zoom, dark) = (self.zoom, self.dark);
-        self.drag_task = Some(cx.spawn(async move |this, cx| {
-            let layers = cx
+        let drawing = g
+            .duplicate
+            .as_ref()
+            .map_or(&self.drawing, |(copy, _)| copy)
+            .clone();
+        let ids = self.selected.clone();
+        let (scale, dark) = (self.zoom * 2., self.dark);
+        let reuse_canvas = self.task.is_none()
+            && self.tile.as_ref().is_some_and(|tile| tile.area == area)
+            && drawing.background(dark)[3] == 255;
+        let (mut wake, mut changes) = mpsc::channel(0);
+        if g.current != g.start {
+            let _ = wake.try_send(());
+        }
+        let worker = cx.spawn(async move |this, cx| {
+            let Some((layers, connectors)) = cx
                 .background_spawn(async move {
-                    let (below, moving) = drawing.drag_layers(&ids);
-                    let make = |d: Drawing| {
-                        Some(Tile {
-                            area,
-                            image: Arc::new(RenderImage::new([d.render(
-                                area,
-                                zoom * 1.5,
-                                dark,
-                            )?])),
-                        })
-                    };
-                    Some((make(below)?, make(moving)?))
+                    DragLayers::render(&drawing, &ids, area, scale, dark, reuse_canvas)
                 })
-                .await;
-            this.update(cx, |v, cx| {
-                v.layers = layers;
-                cx.notify();
-            })
-            .ok();
-        }));
+                .await
+            else {
+                return;
+            };
+            if this
+                .update(cx, |v, cx| {
+                    if let Some(old) = v.layers.replace(layers) {
+                        old.discard(cx);
+                    }
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+            let Some(mut preview) = connectors else {
+                return;
+            };
+            let mut last = [0., 0.];
+            while changes.next().await.is_some() {
+                let Ok(Some(delta)) = this.update(cx, |v, _| {
+                    v.gesture.as_ref().map(|g| minus(g.current, g.start))
+                }) else {
+                    return;
+                };
+                if delta == last {
+                    continue;
+                }
+                last = delta;
+                let (next, tile) = cx
+                    .background_spawn(async move {
+                        let tile = Tile::layer(preview.at(delta), area, scale, dark);
+                        (preview, tile)
+                    })
+                    .await;
+                preview = next;
+                if this
+                    .update(cx, |v, cx| {
+                        if let Some(layers) = &mut v.layers {
+                            if let Some(old) = std::mem::replace(&mut layers.links, tile) {
+                                old.discard(cx);
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        g.drag = Some(DragTask {
+            wake,
+            _worker: worker,
+        });
     }
 
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -706,9 +821,7 @@ impl BoardView {
                 } else if !group.is_subset(&self.selected) {
                     self.selected = group;
                 }
-                GestureKind::Move {
-                    connected: self.drawing.moves_connectors(&self.selected),
-                }
+                GestureKind::Move
             } else {
                 if !e.modifiers.shift {
                     self.selected.clear();
@@ -722,6 +835,7 @@ impl BoardView {
                 }
             }
         };
+        let moving = matches!(kind, GestureKind::Move);
         self.gesture = Some(Gesture {
             start: p,
             button: e.button,
@@ -738,6 +852,9 @@ impl BoardView {
             cache: Default::default(),
             guides: vec![],
         });
+        if moving {
+            self.prepare_drag(cx);
+        }
         cx.notify()
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -841,7 +958,7 @@ impl BoardView {
                 self.refresh(false, cx);
                 return;
             }
-            GestureKind::Move { connected } => {
+            GestureKind::Move => {
                 let mut d = minus(p, g.start);
                 if shift {
                     if d[0].abs() < d[1].abs() {
@@ -861,8 +978,6 @@ impl BoardView {
                     }
                     g.drag = None;
                     g.duplicate = Some((copy, std::mem::replace(&mut self.selected, ids)));
-                    *connected = true;
-                    self.drag_task = None;
                     g.cache = Default::default();
                 }
                 let source = g.duplicate.as_ref().map_or(&self.drawing, |(copy, _)| copy);
@@ -904,14 +1019,9 @@ impl BoardView {
                     let axis = usize::from(d[1] == 0.);
                     g.current[axis] = g.start[axis];
                 }
-                if *connected {
-                    g.drag.get_or_insert_with(|| {
-                        Arc::new(board::DragPreview::new(source, &self.selected))
-                    });
-                    self.refresh(false, cx);
-                    return;
-                }
-                if self.drag_task.is_none() {
+                if let Some(drag) = &mut g.drag {
+                    let _ = drag.wake.try_send(());
+                } else {
                     self.prepare_drag(cx);
                 }
             }
@@ -944,10 +1054,7 @@ impl BoardView {
             return;
         };
         let preview = self.preview.take();
-        if g.drag.is_some() && !moved && g.duplicate.is_none() {
-            self.refresh(false, cx);
-        }
-        let layers = if matches!(g.kind, GestureKind::Move { connected: false }) && moved {
+        let layers = if matches!(g.kind, GestureKind::Move) && moved {
             self.layers.take()
         } else {
             None
@@ -956,22 +1063,18 @@ impl BoardView {
         cx.notify();
         if !moved && let Some((_, original)) = g.duplicate.take() {
             self.selected = original;
-            self.refresh(false, cx);
             return;
         }
         let delta = minus(g.current, g.start);
         let selection = self.selected.clone();
         match g.kind {
-            GestureKind::Move { .. } if !moved && g.shift_down => {
-                if preview.is_some() {
-                    self.refresh(false, cx);
-                }
+            GestureKind::Move if !moved && g.shift_down => {
                 if let Some(id) = self.drawing.hit(g.start, 5. / self.zoom) {
                     let group = self.drawing.group(id);
                     self.selected.retain(|id| !group.contains(id));
                 }
             }
-            GestureKind::Move { .. } if moved => {
+            GestureKind::Move if moved => {
                 let revision = self.revision;
                 self.change(cx, |d| {
                     if let Some((source, _)) = g.duplicate {
@@ -981,9 +1084,6 @@ impl BoardView {
                     d.drop_into_frame(&selection, g.current);
                     selection
                 });
-                if g.drag.is_some() && revision == self.revision {
-                    self.refresh(false, cx);
-                }
                 if layers.is_some() {
                     self.layers = layers;
                     if revision != self.revision {
@@ -1116,8 +1216,7 @@ impl BoardView {
         if dirty_line {
             cx.emit(Changed);
         }
-        let redraw =
-            self.preview.is_some() || self.gesture.as_ref().is_some_and(|g| g.drag.is_some());
+        let redraw = self.preview.is_some();
         self.clear_drag(cx);
         self.selected.clear();
         self.tool = Tool::Select;
@@ -1166,11 +1265,22 @@ impl BoardView {
         };
         let gesture = self.gesture.as_ref();
         let offset = gesture
-            .filter(|g| matches!(g.kind, GestureKind::Move { connected: false }))
+            .filter(|g| matches!(g.kind, GestureKind::Move))
             .map(|g| minus(g.current, g.start));
-        if let (Some((below, moving)), Some(delta)) = (&self.layers, offset.or(self.landed)) {
-            tile_at(window, below, [0.; 2]);
-            tile_at(window, moving, delta);
+        if let (Some(layers), Some(delta)) = (&self.layers, offset.or(self.landed))
+            && (delta != [0., 0.]
+                || gesture.is_some_and(|g| g.duplicate.is_some())
+                || self.tile.is_none())
+        {
+            if layers.reuse_canvas
+                && let Some(tile) = &self.tile
+            {
+                tile_at(window, tile, [0.; 2]);
+            }
+            for tile in [&layers.below, &layers.links].into_iter().flatten() {
+                tile_at(window, tile, [0.; 2]);
+            }
+            tile_at(window, &layers.moving, delta);
         } else if let Some(tile) = &self.tile {
             tile_at(window, tile, [0.; 2]);
         }
@@ -1178,9 +1288,6 @@ impl BoardView {
             .and_then(|g| g.duplicate.as_ref().map(|(drawing, _)| drawing))
             .or(self.preview.as_ref())
             .unwrap_or(&self.drawing);
-        let offset = gesture
-            .filter(|g| matches!(g.kind, GestureKind::Move { .. }))
-            .map(|g| minus(g.current, g.start));
         let color = if self.tool == Tool::Erase {
             cx.theme().danger
         } else {

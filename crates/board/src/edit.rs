@@ -675,7 +675,7 @@ impl Drawing {
         let area = self.extent();
         if svg {
             quiet_board::board::text_measure::set_font_source(fonts::bundled);
-            return Ok(self.svg(area, false, true, None).into_bytes());
+            return Ok(self.svg(area, false, true).into_bytes());
         }
         let w = area[2] - area[0];
         let h = area[3] - area[1];
@@ -686,7 +686,6 @@ impl Drawing {
             (w * scale).ceil() as u32,
             (h * scale).ceil() as u32,
             false,
-            None,
         )
         .ok_or("Unable to render drawing")?
         .encode_png()
@@ -694,32 +693,93 @@ impl Drawing {
     }
 }
 
-impl Drawing {
-    pub fn moves_connectors(&self, ids: &Selection) -> bool {
-        self.elements.iter().any(|e| {
-            let in_frame = e.frame_id.as_ref().is_some_and(|frame| ids.contains(frame));
-            !e.is_deleted
-                && (in_frame || ids.contains(&e.id))
-                && ((in_frame && e.is_arrow())
-                    || e.bound_elements.iter().flatten().any(|b| {
-                        b.kind == quiet_board::board::types::BoundType::Arrow
-                            && !ids.contains(&b.id)
-                    }))
-        })
-    }
+pub struct ConnectorPreview {
+    drag: DragPreview,
+    ids: Vec<String>,
+    layer: Drawing,
+    delta: Point,
+}
 
-    pub fn drag_layers(&self, ids: &Selection) -> (Self, Self) {
+impl ConnectorPreview {
+    pub fn at(&mut self, delta: Point) -> &Drawing {
+        if delta != self.delta {
+            self.drag.move_to(delta);
+            self.delta = delta;
+            self.update_layer();
+        }
+        &self.layer
+    }
+    fn update_layer(&mut self) {
+        let scene = &self.drag.scene;
+        let elements = self
+            .ids
+            .iter()
+            .filter_map(|id| {
+                let mut element = scene.get_non_deleted_element(id)?.clone();
+                if let Some(frame) = element
+                    .frame_id
+                    .take()
+                    .and_then(|id| scene.get_non_deleted_element(&id))
+                {
+                    element.opacity *= frame.opacity.clamp(0., 100.) / 100.;
+                }
+                Some(element)
+            })
+            .collect();
+        self.layer.replace(elements);
+    }
+}
+
+impl Drawing {
+    pub fn drag_layers(&self, ids: &Selection) -> (Self, Self, Option<ConnectorPreview>) {
+        let selected = |e: &Element| {
+            ids.contains(&e.id) || e.frame_id.as_ref().is_some_and(|id| ids.contains(id))
+        };
+        let picked: Vec<_> = self
+            .elements
+            .iter()
+            .filter(|e| !e.is_deleted && selected(e))
+            .collect();
+        let mut arrows = quiet_board::board::binding::get_frame_arrow_ids_to_reattach(&picked);
+        for e in &picked {
+            for bound in e.bound_elements.iter().flatten() {
+                if bound.kind == quiet_board::board::types::BoundType::Arrow
+                    && !ids.contains(&bound.id)
+                {
+                    arrows.insert(bound.id.clone());
+                }
+            }
+        }
+        let moved: Selection = picked.iter().map(|e| e.id.clone()).collect();
+        let mut rest = Vec::new();
+        let mut moving = Vec::new();
+        let mut live = Vec::new();
+        for e in self.elements.iter().filter(|e| !e.is_deleted) {
+            let owner = e.container_id().unwrap_or(&e.id);
+            if arrows.contains(owner) {
+                live.push(e.id.clone());
+            } else if moved.contains(owner) || selected(e) {
+                moving.push(e.clone());
+            } else {
+                rest.push(e.clone());
+            }
+        }
         let mut below = self.clone();
-        let mut moving = self.clone();
-        let (picked, rest) = self.elements.iter().cloned().partition(|e| {
-            ids.contains(&e.id)
-                || e.container_id().is_some_and(|id| ids.contains(id))
-                || e.frame_id.as_ref().is_some_and(|id| ids.contains(id))
-        });
         below.replace(rest);
-        moving.replace(picked);
-        moving.transparent = true;
-        (below, moving)
+        let mut layer = self.clone();
+        layer.transparent = true;
+        layer.replace(moving);
+        let connectors = (!live.is_empty()).then(|| {
+            let mut preview = ConnectorPreview {
+                drag: DragPreview::new(self, ids),
+                ids: live,
+                layer: layer.clone(),
+                delta: [0., 0.],
+            };
+            preview.update_layer();
+            preview
+        });
+        (below, layer, connectors)
     }
 }
 

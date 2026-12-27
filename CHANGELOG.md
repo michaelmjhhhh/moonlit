@@ -57,6 +57,10 @@ Groups, in this order:
 - Keep text visible in imported SVGs and include bundled drawing fonts in SVG exports.
 - Protect existing exports when Moonlit adds a filename extension.
 
+### Performance
+
+- Keep shapes and their labels under the pointer when dragging, even with arrows attached.
+
 ## [0.37.0] - 2026-12-26
 
 ### Highlights
