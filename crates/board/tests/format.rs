@@ -34,7 +34,7 @@ fn preserve_metadata_files_and_unknown_fields() {
     doc["elements"][0]["experimental"] = json!([1, 2]);
     let mut scene = Drawing::parse(&doc.to_string()).unwrap();
     assert_eq!(save(&scene), doc);
-    scene.translate(&id, [8., 12.]);
+    scene.translate(&[id].into(), [8., 12.]);
     let result = save(&scene);
     for key in ["vendor", "appState", "files"] {
         assert_eq!(result[key], doc[key])
@@ -63,7 +63,7 @@ fn editable_shapes_round_trip_and_undo() {
     let mut loaded = Drawing::parse(&scene.serialize().unwrap()).unwrap();
     assert_eq!(loaded.text(&id), Some("Moonlit"));
     let original = loaded.clone();
-    loaded.delete(&id);
+    loaded.delete([id].into());
     assert_eq!(save(&loaded)["elements"].as_array().unwrap().len(), 6);
     let undo = loaded.changes_since(&original).unwrap();
     let redo = loaded.apply(undo);
@@ -107,7 +107,7 @@ fn delete_one_binding_preserves_the_other_bindings_metadata() {
             json!({"elementId":container,"mode":"orbit","fixedPoint":[1.,0.5]});
     }
     let mut drawing = Drawing::parse(&doc.to_string()).unwrap();
-    drawing.delete(&first);
+    drawing.delete([first].into());
     let result = save(&drawing);
     assert_eq!(
         result["elements"][0]["boundElements"],

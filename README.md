@@ -34,6 +34,7 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 
 - Open an `.excalidraw` file or choose **File → New Drawing**. Use the toolbar to draw shapes, arrows, lines, freehand strokes and text. Double-click text to edit it. Press **⌘S** to save the drawing in place.
 - Pan with two fingers, pinch to zoom and press **0** to fit. Select a shape to move it or drag its lower-right handle to resize it.
+- With Select (**V**), drag from empty space to enclose shapes. Hold **Shift** to add another area or toggle individual shapes. Drag a selected shape to move the set, or press **Delete** to remove it.
 - Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
 - Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
 

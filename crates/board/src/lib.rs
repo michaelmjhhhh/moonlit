@@ -2,8 +2,8 @@ use quiet_board::board::{
     actions,
     app_state::AppState,
     binding::NoBindingHooks,
-    bounds::get_element_bounds,
-    collision::{HitTestArgs, hit_element_itself},
+    bounds::{BBoxMode, OverlapQuery, elements_overlapping_bbox_with_bounds, get_element_bounds},
+    collision::{HitTestArgs, hit_element_itself, is_point_in_element},
     drag::{DragState, drag_selected_elements},
     export_svg::{SvgExportOpts, export_to_svg},
     json::element_to_value,
@@ -11,6 +11,7 @@ use quiet_board::board::{
     new_element::*,
     restore::{self, RestoreOpts},
     scene::Scene,
+    selection::should_ignore_element_from_selection,
     text_measure::{Font, Measure},
     types::{Arrowhead, Element, ElementType},
     utils::array_to_map,
@@ -27,6 +28,7 @@ pub fn is_board(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("excalidraw"))
 }
+pub type Selection = std::collections::BTreeSet<String>;
 pub type Point = [f64; 2];
 pub type Rect = [f64; 4];
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -266,9 +268,48 @@ impl Drawing {
             .position(|e| e.id == id && !e.is_deleted)
             .map(|i| self.bounds[i])
     }
+    pub fn select_in(&self, bounds: Rect) -> Selection {
+        let ignore = |e: &Element| e.is_deleted || should_ignore_element_from_selection(e);
+        let query = OverlapQuery {
+            bounds,
+            mode: BBoxMode::Contain,
+            exclude_elements_in_frames: true,
+            ignore: Some(&ignore),
+            include_stroke: true,
+        };
+        elements_overlapping_bbox_with_bounds(
+            &self.elements,
+            &array_to_map(&self.elements),
+            &query,
+            &self.bounds,
+        )
+        .into_iter()
+        .map(|e| e.id.clone())
+        .collect()
+    }
+
+    pub fn selected_bounds<'a>(
+        &'a self,
+        selected: &'a Selection,
+    ) -> impl Iterator<Item = Rect> + 'a {
+        self.elements
+            .iter()
+            .zip(self.bounds.iter())
+            .filter_map(|(e, b)| (!e.is_deleted && selected.contains(&e.id)).then_some(*b))
+    }
+
+    pub fn selection_target(&self, id: String) -> String {
+        self.elements
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.container_id())
+            .map(str::to_owned)
+            .unwrap_or(id)
+    }
+
     pub fn hit(&self, p: Point, t: f64) -> Option<String> {
         let map = array_to_map(&self.elements);
-        let mut fallback = None;
+        let mut interior = None;
         for (e, b) in self.elements.iter().zip(self.bounds.iter()).rev() {
             if e.is_deleted
                 || e.locked
@@ -285,11 +326,17 @@ impl Drawing {
             if hit_element_itself(&HitTestArgs::new(p, e, t, &map)) {
                 return Some(e.id.clone());
             }
-            if !e.is_linear() && !e.is_frame_like() {
-                fallback.get_or_insert_with(|| e.id.clone());
+            if interior.is_none()
+                && matches!(
+                    e.ty(),
+                    ElementType::Rectangle | ElementType::Ellipse | ElementType::Diamond
+                )
+                && is_point_in_element(p, e, &map)
+            {
+                interior = Some(e.id.clone());
             }
         }
-        fallback
+        interior
     }
     fn add(&mut self, mut e: Element) -> String {
         let id = e.id.clone();
@@ -395,16 +442,17 @@ impl Drawing {
         self.replace(els);
         id
     }
-    pub fn translate(&mut self, id: &str, delta: Point) {
+    pub fn translate(&mut self, selected: &Selection, delta: Point) {
         let mut scene = Scene::new((*self.elements).clone());
-        let target = scene
-            .get_element(id)
-            .and_then(|e| e.container_id())
-            .unwrap_or(id)
-            .to_string();
+        let targets: Vec<_> = self
+            .elements
+            .iter()
+            .filter(|e| selected.contains(&e.id))
+            .map(|e| e.id.clone())
+            .collect();
         drag_selected_elements(
             &DragState::new(&scene),
-            &[target],
+            &targets,
             delta,
             &mut scene,
             [0., 0.],
@@ -413,9 +461,9 @@ impl Drawing {
         );
         self.replace(scene.elements_including_deleted().to_vec());
     }
-    pub fn delete(&mut self, id: &str) {
+    pub fn delete(&mut self, selected: Selection) {
         let a = AppState {
-            selected_element_ids: [id.to_string()].into(),
+            selected_element_ids: selected,
             ..Default::default()
         };
         if let Some(els) = actions::action_delete_selected(&self.elements, &a, false).elements {

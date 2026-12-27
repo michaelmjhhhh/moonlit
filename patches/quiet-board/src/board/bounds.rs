@@ -511,6 +511,10 @@ pub struct OverlapQuery<'a> {
 /// `elementsOverlappingBBox`: the elements a selection box picks, in their
 /// order. (Upstream also takes an element as the box; pass its bounds.)
 pub fn elements_overlapping_bbox<'e>(elements: &'e [Element], map: &dyn ElementsMap, q: &OverlapQuery) -> Vec<&'e Element> {
+    elements_overlapping_bbox_with_bounds(elements, map, q, &[])
+}
+
+pub fn elements_overlapping_bbox_with_bounds<'e>(elements: &'e [Element], map: &dyn ElementsMap, q: &OverlapQuery, cached: &[Bounds]) -> Vec<&'e Element> {
     let sel = q.bounds;
     let [sx1, sy1, sx2, sy2] = sel;
     let edges = [[[sx1, sy1], [sx2, sy1]], [[sx2, sy1], [sx2, sy2]], [[sx2, sy2], [sx1, sy2]], [[sx1, sy2], [sx1, sy1]]];
@@ -521,7 +525,7 @@ pub fn elements_overlapping_bbox<'e>(elements: &'e [Element], map: &dyn Elements
         if q.ignore.is_some_and(|f| f(e)) { continue; }
         if let Some(g) = e.group_ids.last() { groups.entry(g.as_str()).or_default().push(i); }
         let sw = if q.include_stroke { e.stroke_width } else { 0. };
-        let b = get_element_bounds(e, map, false);
+        let b = cached.get(i).copied().unwrap_or_else(|| get_element_bounds(e, map, false));
         let mut aabb = [b[0] - sw / 2., b[1] - sw / 2., b[2] + sw / 2., b[3] + sw / 2.];
         let mut label: Option<Bounds> = None;
         if e.is_arrow() && let Some(t) = get_bound_text_element(e, map) {

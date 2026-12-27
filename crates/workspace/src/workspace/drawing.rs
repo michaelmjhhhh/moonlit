@@ -1,5 +1,5 @@
 use super::*;
-use board::{Drawing, Point as XY, Rect, Shape};
+use board::{Drawing, Point as XY, Rect, Selection, Shape};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::{
     BorderStyle, Bounds, EventEmitter, KeyDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
@@ -104,19 +104,25 @@ struct Tile {
     area: Rect,
     image: Arc<RenderImage>,
 }
+enum GestureKind {
+    Pan,
+    Move,
+    Resize,
+    Marquee(Selection),
+    Draw,
+}
 struct Gesture {
     start: XY,
     current: XY,
     points: Vec<XY>,
-    pan: bool,
-    resize: bool,
+    kind: GestureKind,
 }
 pub(super) struct BoardView {
     pub(super) drawing: Drawing,
     pub(super) focus: FocusHandle,
     pub(super) busy: bool,
     tool: Tool,
-    selected: Option<String>,
+    selected: Selection,
     gesture: Option<Gesture>,
     revision: u64,
     next_revision: u64,
@@ -134,6 +140,14 @@ pub(super) struct BoardView {
 fn pair(p: Point<Pixels>) -> XY {
     [f32::from(p.x) as f64, f32::from(p.y) as f64]
 }
+fn marquee(a: XY, b: XY) -> Rect {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]
+}
 fn minus(a: XY, b: XY) -> XY {
     [a[0] - b[0], a[1] - b[1]]
 }
@@ -145,7 +159,7 @@ impl BoardView {
             drawing,
             busy: false,
             tool: Tool::Select,
-            selected: None,
+            selected: Selection::new(),
             gesture: None,
             revision: 0,
             next_revision: 1,
@@ -172,7 +186,7 @@ impl BoardView {
         self.undo.clear();
         self.tool = Tool::Select;
         self.redo.clear();
-        self.selected = None;
+        self.selected.clear();
         self.gesture = None;
         self.discard_tile(cx);
         self.fit(cx)
@@ -260,7 +274,7 @@ impl BoardView {
     fn editable(&self) -> bool {
         !self.busy && !self.drawing.readonly()
     }
-    fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Drawing) -> Option<String>) {
+    fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Drawing) -> Selection) {
         if !self.editable() {
             return;
         }
@@ -294,18 +308,25 @@ impl BoardView {
             to.push((self.revision, self.drawing.apply(next)));
             self.revision = revision;
             self.gesture = None;
-            self.selected = None;
+            self.selected.clear();
             cx.emit(Changed);
             self.refresh(false, cx)
         }
     }
     fn delete(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selected.clone() {
+        if !self.selected.is_empty() && self.editable() {
+            let selected = std::mem::take(&mut self.selected);
             self.change(cx, |d| {
-                d.delete(&id);
-                None
+                d.delete(selected);
+                Selection::new()
             })
         }
+    }
+    fn single_selected(&self) -> Option<&str> {
+        self.selected
+            .first()
+            .filter(|_| self.selected.len() == 1)
+            .map(String::as_str)
     }
     fn edit_text(&self, p: XY, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let value = id
@@ -355,7 +376,10 @@ impl BoardView {
                         }
                         view.update(cx, |v, cx| {
                             v.tool = Tool::Select;
-                            v.change(cx, |d| Some(d.label(id.as_deref(), p, text)))
+                            v.change(cx, |d| {
+                                let label = d.label(id.as_deref(), p, text);
+                                [d.selection_target(label)].into()
+                            })
                         })
                         .ok();
                         true
@@ -369,35 +393,54 @@ impl BoardView {
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let p = self.world(e.position);
-        let pan = self.tool == Tool::Pan || !self.editable();
-        let resize = !pan
-            && self.tool == Tool::Select
-            && self.selected.as_deref().is_some_and(|id| {
+        let kind = if self.tool == Tool::Pan || !self.editable() {
+            GestureKind::Pan
+        } else if matches!(self.tool, Tool::Draw(_)) {
+            GestureKind::Draw
+        } else if self.tool == Tool::Select
+            && self.single_selected().is_some_and(|id| {
                 self.drawing.can_resize(id)
                     && self.drawing.bounds(id).is_some_and(|b| {
                         let [dx, dy] = pair(e.position - self.screen([b[2], b[3]]));
                         (dx - 4.).abs() <= 7. && (dy - 4.).abs() <= 7.
                     })
-            });
-        if !resize && !pan && matches!(self.tool, Tool::Select | Tool::Text) {
-            self.selected = self.drawing.hit(p, 5. / self.zoom);
+            })
+        {
+            GestureKind::Resize
+        } else {
+            let hit = self.drawing.hit(p, 5. / self.zoom);
             if self.tool == Tool::Text || e.click_count == 2 {
-                let id = self
-                    .selected
-                    .clone()
-                    .filter(|id| self.drawing.text(id).is_some());
-                if id.is_some() || self.selected.is_none() || self.tool == Tool::Text {
+                let id = hit.clone().filter(|id| self.drawing.text(id).is_some());
+                if id.is_some() || hit.is_none() || self.tool == Tool::Text {
                     cx.defer_in(window, move |v, window, cx| v.edit_text(p, id, window, cx));
                     return;
                 }
             }
-        }
+            if let Some(id) = hit {
+                let id = self.drawing.selection_target(id);
+                if e.modifiers.shift {
+                    if !self.selected.remove(&id) {
+                        self.selected.insert(id);
+                    }
+                    cx.notify();
+                    return;
+                }
+                if !self.selected.contains(&id) {
+                    self.selected = [id].into();
+                }
+                GestureKind::Move
+            } else {
+                if !e.modifiers.shift {
+                    self.selected.clear();
+                }
+                GestureKind::Marquee(self.selected.clone())
+            }
+        };
         self.gesture = Some(Gesture {
             start: p,
             current: p,
             points: vec![p],
-            pan,
-            resize,
+            kind,
         });
         cx.notify()
     }
@@ -409,14 +452,19 @@ impl BoardView {
             cx.notify();
             return;
         }
-        if g.pan {
-            self.center = minus(self.center, minus(p, g.start));
-            self.refresh(true, cx);
-            return;
-        }
         g.current = p;
-        if self.tool == Tool::Draw(Shape::Pen) {
-            g.points.push(p)
+        match &g.kind {
+            GestureKind::Pan => {
+                self.center = minus(self.center, minus(p, g.start));
+                self.refresh(true, cx);
+                return;
+            }
+            GestureKind::Marquee(base) => {
+                self.selected = self.drawing.select_in(marquee(g.start, p));
+                self.selected.extend(base.iter().cloned());
+            }
+            GestureKind::Draw if self.tool == Tool::Draw(Shape::Pen) => g.points.push(p),
+            _ => {}
         }
         cx.notify()
     }
@@ -425,30 +473,37 @@ impl BoardView {
             return;
         };
         cx.notify();
-        if g.pan {
-            return;
-        }
         let p = self.world(e.position);
         let delta = minus(p, g.start);
+        if let GestureKind::Marquee(base) = g.kind {
+            self.selected = base;
+            self.selected
+                .extend(self.drawing.select_in(marquee(g.start, p)));
+            return;
+        }
         if delta[0].hypot(delta[1]) * self.zoom < 2. && g.points.len() < 3 {
             return;
         }
-        match self.tool {
-            Tool::Select => {
-                if let Some(id) = self.selected.clone() {
+        match g.kind {
+            GestureKind::Resize => {
+                if let Some(id) = self.single_selected().map(str::to_owned) {
                     self.change(cx, |d| {
-                        if g.resize {
-                            d.resize(&id, delta)
-                        } else {
-                            d.translate(&id, delta);
-                        }
-                        Some(id)
+                        d.resize(&id, delta);
+                        [id].into()
                     })
                 }
             }
-            Tool::Draw(kind) => {
+            GestureKind::Move => {
+                let selected = self.selected.clone();
+                self.change(cx, |d| {
+                    d.translate(&selected, delta);
+                    selected
+                })
+            }
+            GestureKind::Draw => {
+                let Tool::Draw(kind) = self.tool else { return };
                 g.points.push(p);
-                self.change(cx, |d| Some(d.draw(kind, &g.points)));
+                self.change(cx, |d| [d.draw(kind, &g.points)].into());
                 if kind != Shape::Pen {
                     self.tool = Tool::Select;
                 }
@@ -466,7 +521,7 @@ impl BoardView {
             "escape" => {
                 self.tool = Tool::Select;
                 self.gesture = None;
-                self.selected = None
+                self.selected.clear()
             }
             "backspace" | "delete" => self.delete(cx),
             "0" => self.fit(cx),
@@ -483,7 +538,7 @@ impl BoardView {
     }
     fn pick(&mut self, t: Tool, cx: &mut Context<Self>) {
         self.tool = t;
-        self.selected = None;
+        self.selected.clear();
         self.gesture = None;
         cx.notify()
     }
@@ -497,33 +552,58 @@ impl BoardView {
             let _ = window.paint_image(b, b, Default::default(), tile.image.clone(), 0, false);
         }
         let color = cx.theme().primary;
-        if let Some(mut b) = self
-            .selected
-            .as_deref()
-            .and_then(|id| self.drawing.bounds(id))
+        let selecting = self
+            .gesture
+            .as_ref()
+            .is_some_and(|g| matches!(g.kind, GestureKind::Marquee(_)));
+        if let Some(g) = &self.gesture
+            && selecting
         {
-            if let Some(g) = &self.gesture
-                && self.tool == Tool::Select
-            {
-                let d = minus(g.current, g.start);
-                if g.resize {
-                    b[2] = (b[2] + d[0]).max(b[0] + 8.);
-                    b[3] = (b[3] + d[1]).max(b[1] + 8.);
-                } else {
-                    for i in 0..4 {
-                        b[i] += d[i % 2]
+            let area = rect(marquee(g.start, g.current));
+            window.paint_quad(gpui_kit::fill(area, color.opacity(0.1)));
+            window.paint_quad(outline(area, color, BorderStyle::Solid));
+        }
+        if !self.selected.is_empty() {
+            let mut outer: Option<Bounds<Pixels>> = None;
+            for mut b in self.drawing.selected_bounds(&self.selected) {
+                if let Some(g) = &self.gesture {
+                    let d = minus(g.current, g.start);
+                    match g.kind {
+                        GestureKind::Resize => {
+                            b[2] = (b[2] + d[0]).max(b[0] + 8.);
+                            b[3] = (b[3] + d[1]).max(b[1] + 8.);
+                        }
+                        GestureKind::Move => {
+                            for i in 0..4 {
+                                b[i] += d[i % 2]
+                            }
+                        }
+                        _ => {}
                     }
                 }
+                let bounds = rect(b).dilate(px(4.));
+                outer = Some(outer.map_or(bounds, |all| all.union(&bounds)));
+                let stroke = if self.selected.len() > 1 {
+                    color.opacity(0.55)
+                } else {
+                    color
+                };
+                window.paint_quad(outline(bounds, stroke, BorderStyle::Solid));
             }
-            window.paint_quad(outline(rect(b).dilate(px(4.)), color, BorderStyle::Solid));
-            if self
-                .selected
-                .as_deref()
-                .is_some_and(|id| self.drawing.can_resize(id))
-            {
-                let handle = Bounds::new(self.screen([b[2], b[3]]), gpui_kit::size(px(8.), px(8.)));
-                window.paint_quad(gpui_kit::fill(handle, cx.theme().background));
-                window.paint_quad(outline(handle, color, BorderStyle::Solid));
+            if !selecting && let Some(bounds) = outer {
+                if self.selected.len() > 1 {
+                    window.paint_quad(outline(bounds.dilate(px(3.)), color, BorderStyle::Solid));
+                } else if self
+                    .single_selected()
+                    .is_some_and(|id| self.drawing.can_resize(id))
+                {
+                    let handle = Bounds::new(
+                        bounds.bottom_right() - point(px(4.), px(4.)),
+                        gpui_kit::size(px(8.), px(8.)),
+                    );
+                    window.paint_quad(gpui_kit::fill(handle, cx.theme().background));
+                    window.paint_quad(outline(handle, color, BorderStyle::Solid));
+                }
             }
         }
         if let (Some(g), Tool::Draw(kind)) = (&self.gesture, self.tool) {
@@ -636,7 +716,7 @@ impl Render for BoardView {
             )
             .child(
                 button("Delete", AssetIcon::Trash)
-                    .disabled(self.selected.is_none())
+                    .disabled(self.selected.is_empty())
                     .on_click(cx.listener(|v, _, _, cx| v.delete(cx))),
             );
         let zoom = bar()
