@@ -414,3 +414,113 @@ fn polyline_size_includes_intermediate_vertices() {
     assert_eq!(element["width"], 220);
     assert_eq!(element["height"], 58);
 }
+
+#[test]
+fn normalized_geometry_survives_translation_and_reopen() {
+    let input = json!({"type":"excalidraw","version":2,"elements":[
+        {"id":"rect","type":"rectangle","x":100,"y":20,"width":-40,"height":50},
+        {"id":"line","type":"line","x":10,"y":10,"width":95,"height":10,"points":[[5,0],[100,10]]}
+    ]});
+    let mut d = Drawing::parse(&input.to_string()).unwrap();
+    assert_eq!(save(&d), input);
+    d.translate(&["rect".into(), "line".into()].into(), [10., 0.]);
+    let out = save(&d);
+    assert_eq!(out["elements"][0]["x"].as_f64(), Some(70.));
+    assert_eq!(out["elements"][1]["x"].as_f64(), Some(25.));
+    let reopened = Drawing::parse(&out.to_string()).unwrap();
+    for id in ["rect", "line"] {
+        assert_eq!(reopened.bounds(id), d.bounds(id));
+    }
+}
+
+#[test]
+fn reload_undo_and_redo_restore_distinct_documents() {
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    d.picture(
+        board::Picture::decode(&d.export(false).unwrap()).unwrap(),
+        [0., 0.],
+    );
+    let before = save(&d);
+    let mut disk = json!({"type":"excalidraw","version":2,"elements":[],"vendor":42});
+    disk["appState"] = json!({"gridModeEnabled":true,"gridSize":32,"gridStep":4});
+    let mut current = Drawing::parse(&disk.to_string()).unwrap();
+    let redo = current.apply(board::Undo::Reload(d));
+    assert_eq!(save(&current), before);
+    current.apply(redo);
+    assert_eq!(save(&current), disk);
+    assert!(current.grid);
+    assert_eq!((current.grid_size, current.grid_step), (32., 4.));
+    let id = current.draw(Shape::Rect, &[[0., 0.], [64., 64.]]);
+    let ids = [id.clone()].into();
+    current.nudge(&ids, [1., 0.], false);
+    current.nudge(&ids, [0., 1.], true);
+    let before = current.clone();
+    current.grid = false;
+    current.nudge(&ids, [0., 1.], true);
+    let b = current.bounds(&id).unwrap();
+    assert_eq!([b[0], b[1]], [32., 6.]);
+    assert_eq!(save(&current)["appState"]["gridModeEnabled"], false);
+    current.apply(current.changes_since(&before).unwrap());
+    assert_eq!(save(&current), save(&before));
+}
+
+#[test]
+fn drag_preview_uses_absolute_distance_and_matches_commit() {
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let id = d.draw(Shape::Rect, &[[0., 0.], [60., 60.]]);
+    d.draw(Shape::Rect, &[[150., 0.], [210., 60.]]);
+    let arrow = d.draw(Shape::Arrow, &[[62., 30.], [148., 30.]]);
+    let ids = [id].into();
+    assert!(d.moves_connectors(&ids));
+    let area = [-10., -10., 240., 160.];
+    let preview = board::DragPreview::new(&d, &ids);
+    preview.render([40., 40.], area, 1., false).unwrap();
+    let frame = preview.render([12., 8.], area, 1., false).unwrap();
+    d.translate(&ids, [12., 8.]);
+    assert!(frame.buffer() == d.render(area, 1., false).unwrap().buffer());
+    let old = d.bounds(&arrow).unwrap();
+    d.nudge(&ids, [1., 0.], true);
+    assert!(d.bounds(&arrow).unwrap()[0] > old[0]);
+    let before = d.bounds(&arrow);
+    d.nudge(&[arrow.clone()].into(), [0., 1.], true);
+    assert_eq!(d.bounds(&arrow), before);
+}
+
+#[test]
+fn svg_text_is_rendered_and_exported_with_fonts() {
+    let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40"><text x="5" y="32" font-size="28">Moonlit</text></svg>"#;
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    d.picture(board::Picture::decode(svg).unwrap(), [0., 0.]);
+    let image = image::load_from_memory(&d.export(false).unwrap())
+        .unwrap()
+        .into_rgba8();
+    assert!(image.pixels().filter(|p| p[3] > 128 && p[0] < 100).count() > 100);
+    let wide = d.label(None, [0., 100.], "WWWW".into());
+    let narrow = d.label(None, [0., 160.], "iiii".into());
+    assert!(d.bounds(&wide).unwrap()[2] > d.bounds(&narrow).unwrap()[2]);
+    assert!(
+        String::from_utf8(d.export(true).unwrap())
+            .unwrap()
+            .contains("data:font/ttf;base64,")
+    );
+}
+
+#[test]
+fn small_camera_jpeg_respects_orientation() {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::RgbImage::new(24, 12))
+        .unwrap();
+    let exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let len = (exif.len() as u16 + 2).to_be_bytes();
+    jpeg.splice(
+        2..2,
+        [0xff, 0xe1, len[0], len[1]]
+            .into_iter()
+            .chain(exif.iter().copied()),
+    );
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let id = d.picture(board::Picture::decode(&jpeg).unwrap(), [0., 0.]);
+    let [x, y, r, b] = d.bounds(&id).unwrap();
+    assert_eq!(b - y, 2. * (r - x));
+}

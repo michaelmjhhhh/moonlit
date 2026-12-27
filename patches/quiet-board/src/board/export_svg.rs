@@ -32,6 +32,7 @@ use std::fmt::Write;
 pub struct SvgExportOpts<'a> {
     /// Space around the content (`DEFAULT_EXPORT_PADDING`).
     pub padding: f64,
+    pub inline_fonts: bool,
     /// The canvas color (`viewBackgroundColor`): fills the `*_outline`
     /// arrowheads, and the background when `paint_background`.
     pub background: String,
@@ -57,7 +58,7 @@ pub struct SvgExportOpts<'a> {
 }
 
 impl Default for SvgExportOpts<'_> {
-    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None, dark: false, exporting_frame: None, scale: 1., area: None } }
+    fn default() -> Self { SvgExportOpts { inline_fonts: true, padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None, dark: false, exporting_frame: None, scale: 1., area: None } }
 }
 
 /// `MAX_DECIMALS_FOR_SVG_EXPORT` rounding (`+n.toFixed(2)`).
@@ -284,7 +285,7 @@ pub fn export_to_svg(mut live: Vec<Element>, files: &BTreeMap<String, FileData>,
             js_number(f.x + offset[0]), js_number(f.y + offset[1]), js_number(f.angle.to_degrees()), js_number(cx), js_number(cy), js_number(f.width), js_number(f.height),
             r = js_number(FrameStyle::RADIUS));
     }
-    defs.push_str(&font_faces(&live));
+    if opts.inline_fonts { defs.push_str(&font_faces(&live)); }
 
     let mut body = String::new();
     {

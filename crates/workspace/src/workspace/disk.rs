@@ -52,7 +52,9 @@ impl Workspace {
         });
         self.watch_task = Some(cx.spawn_in(window, async move |this, cx| {
             while events.next().await.is_some() {
-                cx.background_executor().timer(WATCH_EVENT_SETTLE_DELAY).await;
+                cx.background_executor()
+                    .timer(WATCH_EVENT_SETTLE_DELAY)
+                    .await;
                 while events.try_recv().is_ok() {}
                 let checked =
                     this.update_in(cx, |this, window, cx| this.check_open_files(window, cx));
@@ -223,7 +225,8 @@ impl Workspace {
                     }
                     match result {
                         Ok(d) => {
-                            view.update(cx, |v, cx| v.reload(d, cx));
+                            let revision = view.update(cx, |v, cx| v.reload(d, discard_edits, cx));
+                            tab.document.set_drawing_revision(revision);
                             tab.text_version += 1;
                             tab.document.set_disk_stamp(stamp);
                             tab.noticed_change = None;
@@ -356,6 +359,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let version = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id && t.board.is_some())
+            .map(|t| t.text_version);
         let read = cx.background_spawn({
             let path = path.clone();
             async move { document_file::read_with_stamp(&path) }
@@ -370,7 +378,8 @@ impl Workspace {
                 let tab = &this.tabs[ix];
                 match result {
                     Ok((text, stamp))
-                        if (discard_edits || !tab.document.is_dirty())
+                        if version.is_none_or(|v| v == tab.text_version)
+                            && (discard_edits || !tab.document.is_dirty())
                             && tab.document.path() == Some(path.as_path()) =>
                     {
                         let drawing = tab.board.is_some();

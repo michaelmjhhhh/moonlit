@@ -1437,8 +1437,7 @@ impl Workspace {
         }
         if let Some(board) = self.tab().board.clone() {
             let revision = board.update(cx, |v, cx| {
-                v.finish_line(cx);
-                v.commit_text(cx);
+                v.finish_edit(cx);
                 if v.focus.contains_focused(window, cx) {
                     v.focus.focus(window, cx);
                 }
@@ -1488,6 +1487,10 @@ impl Workspace {
             .document
             .disk_stamp()
             .filter(|_| check && self.tab().document.path() == Some(path.as_path()));
+        let board_snapshot = self.tab().board.as_ref().map(|view| {
+            let view = view.read(cx);
+            (view.document_revision(), view.drawing.clone())
+        });
         let clean_board = self.tab().board.is_some() && !self.tab().document.is_dirty();
         let disk_check = expected.map(|expected| {
             let path = path.clone();
@@ -1536,11 +1539,10 @@ impl Workspace {
             let read = this.update(cx, |this, cx| {
                 let tab = this.tabs.iter().find(|tab| tab.id == tab_id)?;
                 let text = tab.editor.read(cx).text().clone();
-                Some((
-                    tab.document.edit_revision(),
-                    text,
-                    tab.board.as_ref().map(|v| v.read(cx).drawing.clone()),
-                ))
+                Some(match board_snapshot {
+                    Some((revision, drawing)) => (revision, text, Some(drawing)),
+                    None => (tab.document.edit_revision(), text, None),
+                })
             });
             let Ok(Some((revision, text, drawing))) = read else {
                 this.update(cx, |this, _| this.save_task = None).ok();

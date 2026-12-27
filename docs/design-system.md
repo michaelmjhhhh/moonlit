@@ -262,4 +262,8 @@ Drawing tabs fill the document pane. A centered tool strip sits above the canvas
 
 The palette and inline text field share the popover surface and floating shadow. The palette opens automatically for drawing tools and selections when the pane is at least 800 × 560 px with 248 px of clear space beside the drawing. It takes the wider margin and hides while dragging or typing. The palette button shows or hides the palette manually. The tool lock stays highlighted while a tool is set to repeat. Object snapping and grid snapping are mutually exclusive. The swatches represent saved document colors. The tool strip wraps in narrow panes. Both the overflow button and right-click open the same editing menu. Markdown drawing embeds accept a positive pixel width following a pipe in the alt text and stay within the preview column.
 
+Drawing tabs use the grid spacing and major line interval saved in each document. The middle mouse button pans the canvas. Arrow keys move the selection by one grid unit, or one pixel with the grid off. Shift changes the step to one pixel with the grid on and five pixels with it off. Holding a key creates a single undo step.
+
+Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh when another app changes a referenced drawing.
+
 Drawing colors come from the document. The Excalidraw dark filter applies only when rendering, including embedded previews, and leaves the saved colors unchanged.

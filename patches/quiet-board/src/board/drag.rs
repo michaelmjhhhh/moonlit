@@ -215,3 +215,28 @@ pub fn drag_new_element(scene: &mut Scene, id: &str, o: &DragNewOpts, m: &dyn Me
         scene.mutate_element(id, o.inform, |e| { e.x = nx + off[0]; e.y = ny + off[1]; e.width = width; e.height = height; });
     }
 }
+
+// Adapted from Quiet MD src/board/keys.rs (nudge and key_up).
+pub fn nudge(scene: &mut Scene, selected: &std::collections::BTreeSet<String>, delta: Point) {
+    use super::binding::{BindingCtx, NoBindingHooks, is_bound_to_element_not_in, rebind_after_nudge};
+    use super::selection::{SelectedOpts, get_selected_elements};
+    let all = get_selected_elements(scene.elements_including_deleted(), selected, SelectedOpts {
+        include_bound_text_element: true, include_elements_in_frames: true,
+    });
+    let ids: FxHashSet<String> = all.iter().map(|e| e.id.clone()).collect();
+    let frame_arrows = get_frame_arrow_ids_to_reattach(&all);
+    let moved: Vec<String> = all.iter().filter(|e| !e.is_binding_element(false)
+        || frame_arrows.contains(&e.id) || !is_bound_to_element_not_in(e, &ids))
+        .map(|e| e.id.clone()).collect();
+    let simultaneous = moved.iter().cloned().collect();
+    for id in &moved {
+        if frame_arrows.contains(id) { continue; }
+        scene.mutate_element(id, true, |e| { e.x += delta[0]; e.y += delta[1]; });
+        update_bound_elements(id, scene, &UpdateBoundOpts {
+            simultaneously_updated: Some(&simultaneous), changed_elements: &[],
+        }, &NoBindingHooks);
+    }
+    move_frame_arrows(&frame_arrows, delta, scene, None, &NoBindingHooks);
+    super::frame::remove_arrows_without_end_in_frame(&moved, scene);
+    rebind_after_nudge(&moved, scene, &BindingCtx::default());
+}

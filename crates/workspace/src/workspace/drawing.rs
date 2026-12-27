@@ -118,6 +118,7 @@ impl Workspace {
         let view = cx.new(|cx| BoardView::new(drawing, cx));
         view.update(cx, |v, cx| {
             cx.on_blur(&v.focus, window, |v, _, cx| {
+                v.nudge_start = None;
                 v.space = false;
                 if v.gesture.is_some() {
                     v.cancel(cx);
@@ -211,10 +212,12 @@ enum GestureKind {
 }
 struct Gesture {
     start: XY,
+    button: MouseButton,
     pointer_down: XY,
     shift_down: bool,
     draw_from: XY,
     duplicate: Option<(Drawing, Selection)>,
+    drag: Option<Arc<board::DragPreview>>,
     grid_bounds: Option<Rect>,
     current: XY,
     points: Vec<XY>,
@@ -230,7 +233,7 @@ pub(super) struct BoardView {
     tool_locked: bool,
     previous_tool: Tool,
     arrow_type: board::ArrowType,
-    grid: bool,
+    nudge_start: Option<(u64, Drawing, Selection)>,
     snap: bool,
     wrap_memory: board::WrapMemory,
     copied_style: Option<Arc<board::CopiedStyle>>,
@@ -288,7 +291,7 @@ impl BoardView {
             tool_locked: false,
             previous_tool: Tool::Select,
             arrow_type: board::ArrowType::Round,
-            grid: false,
+            nudge_start: None,
             snap: false,
             wrap_memory: Default::default(),
             copied_style: None,
@@ -323,20 +326,35 @@ impl BoardView {
             cx.defer(move |cx| cx.drop_image(t.image, None));
         }
     }
-    pub(super) fn reload(&mut self, d: Drawing, cx: &mut Context<Self>) {
+    pub(super) fn finish_edit(&mut self, cx: &mut Context<Self>) {
+        self.nudge_start = None;
+        self.finish_line(cx);
+        self.commit_text(cx);
+    }
+    pub(super) fn reload(&mut self, d: Drawing, preserve: bool, cx: &mut Context<Self>) -> u64 {
+        if preserve {
+            self.finish_edit(cx);
+            self.push_undo(board::Undo::Reload(self.drawing.clone()));
+        } else {
+            self.undo.clear();
+        }
+        self.revision = self.next_revision;
+        self.next_revision += 1;
         self.task = None;
         self.clear_drag(cx);
         self.editing = None;
         self.polyline.clear();
         self.hover_point = None;
+        self.nudge_start = None;
+        self.snap = false;
         self.drawing = d;
-        self.undo.clear();
         self.tool = Tool::Select;
         self.redo.clear();
         self.selected.clear();
         self.gesture = None;
         self.discard_tile(cx);
-        self.fit(cx)
+        self.fit(cx);
+        self.revision
     }
     fn size(&self) -> XY {
         pair(point(self.bounds.size.width, self.bounds.size.height))
@@ -371,7 +389,7 @@ impl BoardView {
         self.refresh(false, cx)
     }
     fn fit(&mut self, cx: &mut Context<Self>) {
-        if self.drawing.select_all().is_empty() {
+        if self.drawing.is_empty() {
             let [x, y, r, b] = self.drawing.extent();
             self.center = [(x + r) / 2., (y + b) / 2.];
             self.zoom = 1.;
@@ -431,7 +449,7 @@ impl BoardView {
                     .timer(Duration::from_millis(45))
                     .await;
             }
-            let Ok((drawing, area, scale, dark, revision)) = this.update(cx, |v, _| {
+            let Ok((drawing, area, scale, dark, revision, drag)) = this.update(cx, |v, _| {
                 v.pending_view = false;
                 let [w, h] = v.size();
                 let [x, y] = v.center;
@@ -442,16 +460,31 @@ impl BoardView {
                     v.zoom * 2.,
                     v.dark,
                     v.revision,
+                    v.gesture
+                        .as_ref()
+                        .and_then(|g| Some((g.drag.clone()?, minus(g.current, g.start)))),
                 )
             }) else {
                 return;
             };
+            let active = drag.as_ref().map(|(session, _)| session.clone());
             let frame = cx
-                .background_spawn(async move { drawing.render(area, scale, dark) })
+                .background_spawn(async move {
+                    match drag {
+                        Some((session, delta)) => session.render(delta, area, scale, dark),
+                        None => drawing.render(area, scale, dark),
+                    }
+                })
                 .await;
             this.update(cx, |v, cx| {
                 v.task = None;
-                if revision != v.revision || dark != v.dark {
+                let cancelled = active.is_some_and(|s| {
+                    v.gesture
+                        .as_ref()
+                        .and_then(|g| g.drag.as_ref())
+                        .is_none_or(|now| !Arc::ptr_eq(now, &s))
+                });
+                if cancelled || revision != v.revision || dark != v.dark {
                     v.refresh(false, cx);
                     return;
                 }
@@ -465,7 +498,10 @@ impl BoardView {
                     image: Arc::new(RenderImage::new([f])),
                 });
                 if v.pending_view {
-                    v.refresh(v.preview.is_none(), cx)
+                    v.refresh(
+                        v.preview.is_none() && v.gesture.as_ref().is_none_or(|g| g.drag.is_none()),
+                        cx,
+                    )
                 }
                 cx.notify();
             })
@@ -476,6 +512,14 @@ impl BoardView {
         !self.busy && !self.drawing.readonly()
     }
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Drawing) -> Selection) {
+        self.change_from(cx, None, f);
+    }
+    fn change_from(
+        &mut self,
+        cx: &mut Context<Self>,
+        repeat_from: Option<&Drawing>,
+        f: impl FnOnce(&mut Drawing) -> Selection,
+    ) {
         if !self.editable() {
             return;
         }
@@ -487,18 +531,29 @@ impl BoardView {
             cx.notify();
             return;
         };
-        if self.undo.len() >= 100 {
-            self.undo.remove(0);
+        if let Some(start) = repeat_from
+            && let Some(last) = self.undo.last_mut()
+            && let Some(combined) = self.drawing.changes_since(start)
+        {
+            last.1 = combined;
+        } else {
+            self.push_undo(edit);
         }
-        self.undo.push((self.revision, edit));
         self.revision = self.next_revision;
         self.next_revision += 1;
         self.redo.clear();
         cx.emit(Changed);
         self.refresh(false, cx);
     }
+    fn push_undo(&mut self, edit: board::Undo) {
+        if self.undo.len() >= 100 {
+            self.undo.remove(0);
+        }
+        self.undo.push((self.revision, edit));
+    }
     fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if !self.editable() {
+        self.nudge_start = None;
+        if self.busy {
             return;
         }
         if !self.polyline.is_empty() {
@@ -521,6 +576,9 @@ impl BoardView {
         };
         if let Some((revision, next)) = from.pop() {
             to.push((self.revision, self.drawing.apply(next)));
+            if self.drawing.grid {
+                self.snap = false;
+            }
             self.revision = revision;
             self.gesture = None;
             self.selected.clear();
@@ -595,8 +653,9 @@ impl BoardView {
         {
             GestureKind::Pan
         } else if matches!(self.tool, Tool::Draw(_)) {
-            if self.grid && !e.modifiers.secondary() && self.tool != Tool::Draw(Shape::Pen) {
-                p = board::grid_point(p, Some(board::DEFAULT_GRID_SIZE));
+            if self.drawing.grid && !e.modifiers.secondary() && self.tool != Tool::Draw(Shape::Pen)
+            {
+                p = board::grid_point(p, Some(self.drawing.grid_size));
             }
             if !self.polyline.is_empty() && e.click_count >= 2 {
                 self.finish_line(cx);
@@ -664,10 +723,12 @@ impl BoardView {
         };
         self.gesture = Some(Gesture {
             start: p,
+            button: e.button,
             pointer_down,
             shift_down: e.modifiers.shift,
             draw_from: p,
             duplicate: None,
+            drag: None,
             grid_bounds: None,
             current: p,
             points: vec![p],
@@ -685,7 +746,7 @@ impl BoardView {
             }
             return;
         }
-        if !e.dragging() {
+        if e.pressed_button != self.gesture.as_ref().map(|g| g.button) {
             self.cancel(cx);
             return;
         }
@@ -701,7 +762,7 @@ impl BoardView {
         let tl = self.world(self.bounds.origin);
         let br = self.world(self.bounds.bottom_right());
         let Some(g) = &mut self.gesture else { return };
-        let grid = (self.grid && !secondary).then_some(board::DEFAULT_GRID_SIZE);
+        let grid = (self.drawing.grid && !secondary).then_some(self.drawing.grid_size);
         g.current = p;
         match &mut g.kind {
             GestureKind::Pan => {
@@ -716,7 +777,7 @@ impl BoardView {
                     } else {
                         let start = self.polyline.last().copied().unwrap_or(g.start);
                         let p = if self.snap != secondary
-                            && !self.grid
+                            && !self.drawing.grid
                             && !matches!(kind, Shape::Line | Shape::Arrow)
                         {
                             let (at, lines) = self.drawing.snap_pointer(
@@ -796,6 +857,7 @@ impl BoardView {
                     if ids.is_empty() {
                         return;
                     }
+                    g.drag = None;
                     g.duplicate = Some((copy, std::mem::replace(&mut self.selected, ids)));
                     *connected = true;
                     self.drag_task = None;
@@ -820,7 +882,10 @@ impl BoardView {
                     let offset = board::calculate_offset(*bounds, d, [0.; 2], grid);
                     g.current = [g.start[0] + offset[0], g.start[1] + offset[1]];
                 }
-                if d[0].hypot(d[1]) * self.zoom >= 2. && (self.snap != secondary) && !self.grid {
+                if d[0].hypot(d[1]) * self.zoom >= 2.
+                    && (self.snap != secondary)
+                    && !self.drawing.grid
+                {
                     let (d, lines) = source.snap(
                         &self.selected,
                         d,
@@ -838,9 +903,9 @@ impl BoardView {
                     g.current[axis] = g.start[axis];
                 }
                 if *connected {
-                    let mut next = source.clone();
-                    next.translate(&self.selected, minus(g.current, g.start));
-                    self.preview = Some(next);
+                    g.drag.get_or_insert_with(|| {
+                        Arc::new(board::DragPreview::new(source, &self.selected))
+                    });
                     self.refresh(false, cx);
                     return;
                 }
@@ -854,6 +919,9 @@ impl BoardView {
     fn up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.world(e.position);
         let Some(g) = &self.gesture else { return };
+        if g.button != e.button {
+            return;
+        }
         let [x, y] = minus(p, g.pointer_down);
         let moved = x.hypot(y) * self.zoom >= 2.;
         if moved
@@ -874,6 +942,9 @@ impl BoardView {
             return;
         };
         let preview = self.preview.take();
+        if g.drag.is_some() && !moved && g.duplicate.is_none() {
+            self.refresh(false, cx);
+        }
         let layers = if matches!(g.kind, GestureKind::Move { connected: false }) && moved {
             self.layers.take()
         } else {
@@ -908,6 +979,9 @@ impl BoardView {
                     d.drop_into_frame(&selection, g.current);
                     selection
                 });
+                if g.drag.is_some() && revision == self.revision {
+                    self.refresh(false, cx);
+                }
                 if layers.is_some() {
                     self.layers = layers;
                     if revision != self.revision {
@@ -1037,7 +1111,8 @@ impl BoardView {
         if dirty_line {
             cx.emit(Changed);
         }
-        let redraw = self.preview.is_some();
+        let redraw =
+            self.preview.is_some() || self.gesture.as_ref().is_some_and(|g| g.drag.is_some());
         self.clear_drag(cx);
         self.selected.clear();
         self.tool = Tool::Select;
@@ -1094,7 +1169,13 @@ impl BoardView {
         } else if let Some(tile) = &self.tile {
             tile_at(window, tile, [0.; 2]);
         }
-        let scene = self.preview.as_ref().unwrap_or(&self.drawing);
+        let scene = gesture
+            .and_then(|g| g.duplicate.as_ref().map(|(drawing, _)| drawing))
+            .or(self.preview.as_ref())
+            .unwrap_or(&self.drawing);
+        let offset = gesture
+            .filter(|g| matches!(g.kind, GestureKind::Move { .. }))
+            .map(|g| minus(g.current, g.start));
         let color = if self.tool == Tool::Erase {
             cx.theme().danger
         } else {
@@ -1113,11 +1194,11 @@ impl BoardView {
                 w.paint_path(p, color)
             }
         };
-        if self.grid {
+        if self.drawing.grid {
             let (view, canvas) = self.camera();
             let lines = board::grid::grid_lines(
-                board::DEFAULT_GRID_SIZE,
-                board::DEFAULT_GRID_STEP as f64,
+                self.drawing.grid_size,
+                self.drawing.grid_step,
                 view.scroll_x,
                 view.scroll_y,
                 self.zoom,
@@ -1516,6 +1597,9 @@ impl Render for BoardView {
             .on_action(cx.listener(|v, _: &BoardReset, _, cx| v.reset_zoom(cx)))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|v, e: &KeyUpEvent, _, cx| {
+                if matches!(e.keystroke.key.as_str(), "left" | "right" | "up" | "down") {
+                    v.nudge_start = None;
+                }
                 if e.keystroke.key == "space" {
                     v.space = false;
                     cx.notify()

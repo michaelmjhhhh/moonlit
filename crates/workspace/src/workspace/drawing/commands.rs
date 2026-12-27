@@ -134,18 +134,36 @@ impl BoardView {
                 );
             }
             "left" | "right" | "up" | "down" if !self.selected.is_empty() => {
-                let n = if m.shift { 10. } else { 1. };
                 let delta = match key {
-                    "left" => [-n, 0.],
-                    "right" => [n, 0.],
-                    "up" => [0., -n],
-                    _ => [0., n],
+                    "left" => [-1., 0.],
+                    "right" => [1., 0.],
+                    "up" => [0., -1.],
+                    _ => [0., 1.],
                 };
                 let ids = self.selected.clone();
-                self.change(cx, |d| {
-                    d.translate(&ids, delta);
+                if !self.editable() || self.gesture.is_some() {
+                    return;
+                }
+                let repeated = e.is_held
+                    && self
+                        .nudge_start
+                        .as_ref()
+                        .is_some_and(|(rev, _, selection)| {
+                            *rev == self.revision && selection == &ids
+                        });
+                let before = if repeated {
+                    self.nudge_start.take().unwrap().1
+                } else {
+                    self.drawing.clone()
+                };
+                let revision = self.revision;
+                self.change_from(cx, repeated.then_some(&before), |d| {
+                    d.nudge(&ids, delta, m.shift);
                     ids
-                })
+                });
+                if self.revision != revision {
+                    self.nudge_start = Some((self.revision, before, self.selected.clone()));
+                }
             }
             _ if !self.editable() || m.shift || e.is_held || self.gesture.is_some() => return,
             "9" => self.choose_images(window, cx),
@@ -167,17 +185,25 @@ impl BoardView {
         cx.notify()
     }
     pub(super) fn toggle_grid(&mut self, cx: &mut Context<Self>) {
-        self.grid = !self.grid;
-        if self.grid {
-            self.snap = false;
+        if !self.editable() {
+            return;
         }
+        self.snap = false;
+        let ids = self.selected.clone();
+        self.change(cx, |d| {
+            d.grid = !d.grid;
+            ids
+        });
         cx.notify();
     }
     pub(super) fn toggle_snap(&mut self, cx: &mut Context<Self>) {
-        self.snap = !self.snap;
-        if self.snap {
-            self.grid = false;
+        if !self.editable() {
+            return;
         }
+        if self.drawing.grid {
+            self.toggle_grid(cx);
+        }
+        self.snap = !self.snap;
         cx.notify()
     }
     pub(super) fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
@@ -327,7 +353,6 @@ impl BoardView {
                     v.tool = Tool::Select;
                     let (height, zoom) = (v.size()[1], v.zoom);
                     v.change(cx, |d| d.pictures(images, at, height, zoom));
-                    v.focus.focus(window, cx)
                 }
                 if let Some(e) = error {
                     window.push_notification(
@@ -351,10 +376,10 @@ impl BoardView {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
             };
-            if !path
+            let exact_path = path
                 .extension()
-                .is_some_and(|v| v.eq_ignore_ascii_case(ext))
-            {
+                .is_some_and(|v| v.eq_ignore_ascii_case(ext));
+            if !exact_path {
                 let mut name = path.into_os_string();
                 name.push(format!(".{ext}"));
                 path = name.into();
@@ -362,7 +387,7 @@ impl BoardView {
             let result = cx
                 .background_spawn(async move {
                     let bytes = drawing.export(svg)?;
-                    std::fs::write(path, bytes).map_err(|e| e.to_string())
+                    export::write_drawing(&path, &bytes, exact_path).map_err(|e| e.to_string())
                 })
                 .await;
             this.update_in(cx, |_, window, cx| {

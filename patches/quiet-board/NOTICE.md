@@ -1,6 +1,6 @@
 # Moonlit drawing engine
 
-Adapted from [Quiet MD](https://github.com/s1dashu/quiet-md/tree/3dfcda41ac218eb246b3f60d8e014aa1f4f4d15e/crates/core/src) by s1dashu. Moonlit uses a subset of the Rust model, geometry, editor actions, clipboard, snapping, selection tools, image helpers and SVG renderer. This includes the viewport, grid, text editing, selection, frame, flip, wrap and style actions. Moonlit trims dependencies and serialization helpers, makes the duplicate offset configurable and detaches connectors when erasing frame contents. Imported image data is embedded in the drawing.
+Adapted from [Quiet MD](https://github.com/s1dashu/quiet-md/tree/3dfcda41ac218eb246b3f60d8e014aa1f4f4d15e/crates/core/src) by s1dashu. Moonlit uses a subset of the Rust model, geometry, editor actions, clipboard, snapping, selection tools, image helpers and SVG renderer. This includes the viewport, grid, text editing, selection, frame, flip, wrap and style actions. Moonlit trims dependencies and serialization helpers, makes the duplicate offset configurable and detaches connectors when erasing frame contents. Keyboard movement in `drag.rs` is adapted from [Quiet MD’s board key handlers](https://github.com/s1dashu/quiet-md/blob/3dfcda41ac218eb246b3f60d8e014aa1f4f4d15e/src/board/keys.rs). Imported image data is embedded in the drawing.
 
 MIT License
 

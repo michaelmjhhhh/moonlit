@@ -9,6 +9,8 @@ publish.workspace = true
 board = { path = "../board" }
 anyhow.workspace = true
 foldhash.workspace = true
+futures = "0.3"
+notify = "8.2"
 gpui-kit.workspace = true
 markdown.workspace = true
 mermaid.workspace = true

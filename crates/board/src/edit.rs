@@ -110,8 +110,7 @@ impl Picture {
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
         let Some(format) = reader.format() else {
-            let mut options = usvg::Options::default();
-            options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+            let options = fonts::svg_options();
             let svg = usvg::Tree::from_data(bytes, &options).map_err(|_| "Unknown image format")?;
             let size = svg.size().to_int_size();
             let scale =
@@ -138,22 +137,23 @@ impl Picture {
         let mut output = std::io::Cursor::new(Vec::new());
         let mut size = (w, h);
         let max = MAX_IMAGE_WIDTH_OR_HEIGHT as u32;
+        let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+            .into_decoder()
+            .map_err(|e| e.to_string())?;
+        let orientation = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
         let (bytes, mime) = if format == ImageFormat::Gif
-            || (w.max(h) <= max
+            || (orientation == image::metadata::Orientation::NoTransforms
+                && w.max(h) <= max
                 && matches!(
                     format,
                     ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
                 )) {
             (bytes, format.to_mime_type())
         } else {
-            let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-                .into_decoder()
-                .map_err(|e| e.to_string())?;
-            let orientation = decoder.orientation().ok();
             let mut im = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-            if let Some(o) = orientation {
-                im.apply_orientation(o);
-            }
+            im.apply_orientation(orientation);
             if w.max(h) > max {
                 im = im.resize(max, max, image::imageops::FilterType::Lanczos3);
             }
@@ -489,7 +489,7 @@ impl Drawing {
             let frame = self.frame_at(at);
             let opts = clipboard::PasteOpts {
                 scene_point: at,
-                grid_size: None,
+                grid_size: self.grid.then_some(self.grid_size),
                 retain_seed: true,
                 preserve_frame_children_order: true,
                 top_layer_frame: frame.as_deref(),
@@ -674,7 +674,8 @@ impl Drawing {
     pub fn export(&self, svg: bool) -> Result<Vec<u8>, String> {
         let area = self.extent();
         if svg {
-            return Ok(self.svg(area, false).into_bytes());
+            quiet_board::board::text_measure::set_font_source(fonts::bundled);
+            return Ok(self.svg(area, false, true, None).into_bytes());
         }
         let w = area[2] - area[0];
         let h = area[3] - area[1];
@@ -685,6 +686,7 @@ impl Drawing {
             (w * scale).ceil() as u32,
             (h * scale).ceil() as u32,
             false,
+            None,
         )
         .ok_or("Unable to render drawing")?
         .encode_png()

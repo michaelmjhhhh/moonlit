@@ -18,14 +18,12 @@ use quiet_board::board::{
 };
 use resvg::{tiny_skia, usvg};
 use serde_json::Value;
-use std::{
-    collections::HashMap,
-    path::Path,
-    sync::{Arc, LazyLock},
-};
+use std::{collections::HashMap, path::Path, sync::Arc};
 mod edit;
+mod fonts;
 mod geometry;
 pub use edit::*;
+use fonts::Metrics;
 pub use geometry::*;
 
 pub const EMPTY: &str = r##"{"type":"excalidraw","version":2,"source":"https://github.com/michaelmjhhhh/moonlit","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
@@ -47,26 +45,11 @@ pub enum Shape {
     Sticky,
     Frame,
 }
-struct Metrics;
-impl Measure for Metrics {
-    fn line_width(&self, text: &str, font: Font) -> f64 {
-        text.chars()
-            .map(|c| {
-                if unicode_width::UnicodeWidthChar::width(c).unwrap_or(1) >= 2 {
-                    1.
-                } else {
-                    0.55
-                }
-            })
-            .sum::<f64>()
-            * font.size
-    }
-}
+
 struct Source {
     raw: Value,
     original: Arc<Vec<Element>>,
     positions: HashMap<String, usize>,
-
     background: String,
 }
 #[derive(Clone)]
@@ -75,16 +58,62 @@ pub struct Drawing {
     files: Arc<std::collections::BTreeMap<String, quiet_board::board::types::FileData>>,
     elements: Arc<Vec<Element>>,
     bounds: Arc<Vec<Rect>>,
+    pub grid: bool,
+    pub grid_size: f64,
+    pub grid_step: f64,
     readonly: bool,
     transparent: bool,
 }
-pub struct Undo {
-    len: usize,
-    changed: Vec<(usize, Element)>,
+pub struct DragPreview {
+    drawing: Drawing,
+    ids: Vec<String>,
+    session: std::sync::Mutex<Option<(Scene, DragState)>>,
+}
+impl DragPreview {
+    pub fn new(drawing: &Drawing, selected: &Selection) -> Self {
+        Self {
+            drawing: drawing.clone(),
+            ids: drawing
+                .elements
+                .iter()
+                .filter(|e| selected.contains(&e.id))
+                .map(|e| e.id.clone())
+                .collect(),
+            session: Default::default(),
+        }
+    }
+    pub fn render(&self, delta: Point, area: Rect, scale: f64, dark: bool) -> Option<image::Frame> {
+        let mut session = self.session.lock().ok()?;
+        let (scene, state) = session.get_or_insert_with(|| {
+            let scene = Scene::new((*self.drawing.elements).clone());
+            let state = DragState::new(&scene);
+            (scene, state)
+        });
+        drag_selected_elements(
+            state,
+            &self.ids,
+            delta,
+            scene,
+            [0., 0.],
+            None,
+            &NoBindingHooks,
+        );
+        self.drawing.render_view(area, scale, dark, Some(scene))
+    }
+}
+pub enum Undo {
+    Reload(Drawing),
+    Edit {
+        len: usize,
+        changed: Vec<(usize, Element)>,
+    },
 }
 
 impl Drawing {
     pub fn changes_since(&self, old: &Self) -> Option<Undo> {
+        if old.grid != self.grid {
+            return Some(Undo::Reload(old.clone()));
+        }
         let changed: Vec<_> = old
             .elements
             .iter()
@@ -92,16 +121,20 @@ impl Drawing {
             .filter(|(i, e)| self.elements.get(*i) != Some(*e))
             .map(|(i, e)| (i, e.clone()))
             .collect();
-        (old.elements.len() != self.elements.len() || !changed.is_empty()).then_some(Undo {
+        (old.elements.len() != self.elements.len() || !changed.is_empty()).then_some(Undo::Edit {
             len: old.elements.len(),
             changed,
         })
     }
     pub fn apply(&mut self, undo: Undo) -> Undo {
+        let (len, changed) = match undo {
+            Undo::Reload(previous) => return Undo::Reload(std::mem::replace(self, previous)),
+            Undo::Edit { len, changed } => (len, changed),
+        };
         let old = self.clone();
         let mut elements = (*self.elements).clone();
-        elements.truncate(undo.len);
-        for (i, e) in undo.changed {
+        elements.truncate(len);
+        for (i, e) in changed {
             if i == elements.len() {
                 elements.push(e)
             } else {
@@ -134,20 +167,22 @@ impl Drawing {
                     .is_none_or(|id| !seen.insert(id) || !positions.contains_key(id))
             });
         let files = restore::restore_files(raw.get("files"));
-        let background =
-            restore::restore_app_state(raw.get("appState"), None).view_background_color;
+        let state = restore::restore_app_state(raw.get("appState"), None);
+        let background = state.view_background_color;
         let elements = Arc::new(elements);
         let mut d = Self {
             source: Arc::new(Source {
                 raw,
                 original: elements.clone(),
                 positions,
-
                 background,
             }),
             files: Arc::new(files),
             elements: Default::default(),
             bounds: Default::default(),
+            grid: state.grid_mode_enabled,
+            grid_size: state.grid_size,
+            grid_step: state.grid_step,
             readonly,
             transparent: false,
         };
@@ -162,6 +197,16 @@ impl Drawing {
             return Err("Unsupported drawing format".into());
         }
         let mut raw = self.source.raw.clone();
+        if raw["appState"]["gridModeEnabled"]
+            .as_bool()
+            .unwrap_or(false)
+            != self.grid
+        {
+            if !raw["appState"].is_object() {
+                raw["appState"] = serde_json::json!({});
+            }
+            raw["appState"]["gridModeEnabled"] = self.grid.into();
+        }
         let mut records: HashMap<_, _> =
             std::mem::take(raw["elements"].as_array_mut().ok_or("Invalid drawing")?)
                 .into_iter()
@@ -176,7 +221,17 @@ impl Drawing {
                 }
                 let mut record = records.remove(&e.id).ok_or("Invalid drawing element")?;
                 if e != old {
-                    patch_record(&mut record, &element_to_value(old), &element_to_value(e));
+                    let after = element_to_value(e);
+                    patch_record(&mut record, &element_to_value(old), &after);
+                    if (old.x, old.y, old.width, old.height, old.points())
+                        != (e.x, e.y, e.width, e.height, e.points())
+                    {
+                        for key in ["x", "y", "width", "height", "points"] {
+                            if let Some(value) = after.get(key) {
+                                record[key] = value.clone();
+                            }
+                        }
+                    }
                 }
                 ordered.push(record);
             } else if !e.is_deleted {
@@ -201,7 +256,7 @@ impl Drawing {
             .map_err(|e| e.to_string())
     }
     pub fn same_snapshot(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.elements, &other.elements)
+        self.grid == other.grid && Arc::ptr_eq(&self.elements, &other.elements)
     }
     fn replace(&mut self, elements: Vec<Element>) {
         self.set_elements(Arc::new(elements));
@@ -215,6 +270,9 @@ impl Drawing {
                 .collect(),
         );
         self.elements = elements;
+    }
+    pub fn is_empty(&self) -> bool {
+        self.elements.iter().all(|e| e.is_deleted)
     }
     pub fn extent(&self) -> Rect {
         let mut b = [
@@ -469,6 +527,23 @@ impl Drawing {
         self.replace(els);
         id
     }
+    pub fn nudge(&mut self, selected: &Selection, direction: Point, shift: bool) {
+        use quiet_board::board::consts::{
+            ELEMENT_SHIFT_TRANSLATE_AMOUNT, ELEMENT_TRANSLATE_AMOUNT,
+        };
+        let step = match (self.grid, shift) {
+            (true, false) => self.grid_size,
+            (false, true) => ELEMENT_SHIFT_TRANSLATE_AMOUNT,
+            _ => ELEMENT_TRANSLATE_AMOUNT,
+        };
+        let mut scene = Scene::new((*self.elements).clone());
+        quiet_board::board::drag::nudge(
+            &mut scene,
+            selected,
+            [direction[0] * step, direction[1] * step],
+        );
+        self.replace(scene.into_elements());
+    }
     pub fn translate(&mut self, selected: &Selection, delta: Point) {
         let mut scene = Scene::new((*self.elements).clone());
         let targets: Vec<_> = self
@@ -502,24 +577,45 @@ impl Drawing {
         [c.r, c.g, c.b, c.a]
     }
     pub fn render(&self, area: Rect, scale: f64, dark: bool) -> Option<image::Frame> {
+        self.render_view(area, scale, dark, None)
+    }
+    fn render_view(
+        &self,
+        area: Rect,
+        scale: f64,
+        dark: bool,
+        drag: Option<&Scene>,
+    ) -> Option<image::Frame> {
         let [x, y, r, b] = area;
         let longest = (r - x).max(b - y);
         let k = scale.min(3072. / longest);
         let w = ((r - x) * k).ceil() as u32;
         let h = ((b - y) * k).ceil() as u32;
-        let pix = self.pixmap(area, k, w, h, dark)?;
+        let pix = self.pixmap(area, k, w, h, dark, drag)?;
         let mut data = pix.take();
         for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
     }
-    fn svg(&self, area: Rect, dark: bool) -> String {
+    fn svg(&self, area: Rect, dark: bool, inline_fonts: bool, drag: Option<&Scene>) -> String {
         let [x, y, r, b] = area;
-        let visible: Vec<_> = self
-            .elements
+        let elements = drag.map_or(self.elements.as_slice(), Scene::elements_including_deleted);
+        let visible: Vec<_> = elements
             .iter()
-            .zip(self.bounds.iter())
+            .enumerate()
+            .map(|(i, e)| {
+                let bounds = match drag {
+                    Some(scene)
+                        if e.version != self.elements[i].version
+                            || e.version_nonce != self.elements[i].version_nonce =>
+                    {
+                        get_element_bounds(e, scene, false)
+                    }
+                    _ => self.bounds[i],
+                };
+                (e, bounds)
+            })
             .filter(|(e, t)| {
                 !e.is_deleted
                     && (e.is_frame_like()
@@ -535,6 +631,7 @@ impl Drawing {
             &Metrics,
             &SvgExportOpts {
                 area: Some(area),
+                inline_fonts,
                 paint_background: !self.transparent,
                 background: self.source.background.clone(),
                 dark,
@@ -542,27 +639,18 @@ impl Drawing {
             },
         )
     }
-    fn pixmap(&self, area: Rect, k: f64, w: u32, h: u32, dark: bool) -> Option<tiny_skia::Pixmap> {
+    fn pixmap(
+        &self,
+        area: Rect,
+        k: f64,
+        w: u32,
+        h: u32,
+        dark: bool,
+        drag: Option<&Scene>,
+    ) -> Option<tiny_skia::Pixmap> {
         let mut pix = tiny_skia::Pixmap::new(w, h)?;
-        let svg = self.svg(area, dark);
-        static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_system_fonts();
-            db.load_font_data(
-                include_bytes!("../../../patches/quiet-board/Excalifont-Regular.ttf").to_vec(),
-            );
-            db.load_font_data(
-                include_bytes!("../../../patches/quiet-board/Virgil-Regular.ttf").to_vec(),
-            );
-            db.set_sans_serif_family("Arial");
-            Arc::new(db)
-        });
-        let mut opt = usvg::Options {
-            fontdb: FONTS.clone(),
-            font_family: "Arial".into(),
-            ..Default::default()
-        };
-        opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        let svg = self.svg(area, dark, false, drag);
+        let opt = fonts::svg_options();
         let tree = usvg::Tree::from_str(&svg, &opt).ok()?;
         resvg::render(
             &tree,

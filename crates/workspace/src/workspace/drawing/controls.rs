@@ -42,7 +42,7 @@ pub(super) fn menu(
     let style = view.clone();
     let frame = available(Edit::SelectFrameContents);
     let paste = sel && v.copied_style.is_some();
-    let (snap, grid) = (v.snap, v.grid);
+    let (snap, grid) = (v.snap, v.drawing.grid);
     menu.item(item(&view, "Copy", sel, |v, _, cx| v.copy(false, cx)))
         .item(item(&view, "Cut", sel, |v, _, cx| v.copy(true, cx)))
         .item(item(&view, "Paste", can, BoardView::paste))
