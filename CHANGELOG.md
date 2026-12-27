@@ -36,8 +36,11 @@ Groups, in this order:
 ### Added
 
 - Create, open and edit Excalidraw drawings in Moonlit. Press ⌘S to save changes to the original file.
-- Drag on empty canvas to select multiple shapes and move or delete them together.
-- Embed a drawing with `![Sketch](sketch.excalidraw)` and click the preview to edit it in a separate tab.
+- Select shapes with a box or lasso, then move, resize, rotate, copy, group, lock or align them together.
+- Connect shapes with arrows that follow them, double-click to edit labels and use the palette to change colors, lines and fills.
+- Add sticky notes, frames and images, erase objects and export drawings as PNG or SVG.
+- Hold Space to pan and Option to move without snapping. Find drawing keys in Settings → Shortcuts.
+- Embed a drawing with `![Sketch](sketch.excalidraw)`, set its width with `![Sketch|480](sketch.excalidraw)` and click the preview to edit the original.
 - Drag a drawing into a note to reference the original file, including drawings outside the current folder.
 
 ## [0.37.0] - 2026-12-26

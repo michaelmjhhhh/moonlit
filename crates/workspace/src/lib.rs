@@ -76,6 +76,13 @@ const TREE_OUTSIDE_INPUT_KEY_CONTEXT: &str = "(Workspace > Tree) && !Input";
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        Eraser,
+        Lasso,
+        StickyNote,
+        Frame,
+        Palette,
+        Image,
+        Ellipsis,
         MousePointer2,
         Hand,
         Diamond,
@@ -178,14 +185,34 @@ pub fn init(cx: &mut App) {
     markdown_preview::init(cx);
     cx.bind_keys([
         KeyBinding::new(
+            "secondary-c",
+            gpui_kit::component::input::Copy,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-x",
+            gpui_kit::component::input::Cut,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-v",
+            gpui_kit::component::input::Paste,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-a",
+            gpui_kit::component::input::SelectAll,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
             "secondary-z",
             gpui_kit::component::input::Undo,
-            Some("Drawing"),
+            Some("Drawing && !Input"),
         ),
         KeyBinding::new(
             "secondary-shift-z",
             gpui_kit::component::input::Redo,
-            Some("Drawing"),
+            Some("Drawing && !Input"),
         ),
         KeyBinding::new("secondary-n", NewFile, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-n", NewFolder, Some(KEY_CONTEXT)),
@@ -318,6 +345,26 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-}", NextTab, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-d", SplitRight, Some(KEY_CONTEXT)),
+        KeyBinding::new(
+            "secondary-d",
+            workspace::drawing::DuplicateDrawing,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-g",
+            workspace::drawing::GroupDrawing,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-g",
+            workspace::drawing::UngroupDrawing,
+            Some("Drawing && !Input"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-l",
+            workspace::drawing::LockDrawing,
+            Some("Drawing && !Input"),
+        ),
         KeyBinding::new("secondary-shift-d", SplitLeft, Some(KEY_CONTEXT)),
         KeyBinding::new("alt-secondary-left", FocusLeftPane, Some(KEY_CONTEXT)),
         KeyBinding::new("alt-secondary-right", FocusRightPane, Some(KEY_CONTEXT)),

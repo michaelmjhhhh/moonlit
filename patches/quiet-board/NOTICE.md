@@ -1,6 +1,6 @@
 # Moonlit drawing engine
 
-Adapted from [Quiet MD](https://github.com/s1dashu/quiet-md/tree/3dfcda41ac218eb246b3f60d8e014aa1f4f4d15e/crates/core/src) by s1dashu. Moonlit uses a subset of the Rust model, geometry and SVG renderer. The module list, dependencies and serialization helpers have been trimmed.
+Adapted from [Quiet MD](https://github.com/s1dashu/quiet-md/tree/3dfcda41ac218eb246b3f60d8e014aa1f4f4d15e/crates/core/src) by s1dashu. Moonlit uses a subset of the Rust model, geometry, editor actions, clipboard, snapping, selection tools, image helpers and SVG renderer. The module list, dependencies and serialization helpers have been trimmed.
 
 MIT License
 

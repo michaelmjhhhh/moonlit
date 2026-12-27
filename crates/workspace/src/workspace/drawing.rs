@@ -1,9 +1,27 @@
 use super::*;
-use board::{Drawing, Point as XY, Rect, Selection, Shape};
+use gpui_kit::component::input::{Textarea, TextareaState};
+mod commands;
+mod controls;
+use gpui_kit::component::menu::ContextMenuExt as _;
+gpui_kit::actions!(
+    drawing,
+    [DuplicateDrawing, GroupDrawing, UngroupDrawing, LockDrawing]
+);
+pub(crate) fn shortcuts() -> impl Iterator<Item = (&'static str, &'static str)> {
+    TOOLS
+        .into_iter()
+        .map(|(_, _, label, key)| (label, key))
+        .chain([
+            ("Insert image", "i"),
+            ("Pan while held", "space"),
+            ("Fit drawing", "0"),
+        ])
+}
+use board::{Drawing, Edit, Grip, HandleType, Point as XY, Rect, Selection, Shape, SnapLine};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::{
-    BorderStyle, Bounds, EventEmitter, KeyDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Point, RenderImage, canvas, outline, point, px,
+    BorderStyle, Bounds, ClipboardEntry, ClipboardItem, EventEmitter, KeyDownEvent, KeyUpEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Point, RenderImage, canvas, outline, point, px,
 };
 
 impl Workspace {
@@ -41,13 +59,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<BoardView> {
         let view = cx.new(|cx| BoardView::new(drawing, cx));
+        view.update(cx, |v, cx| {
+            cx.on_blur(&v.focus, window, |v, _, cx| {
+                v.space = false;
+                if v.gesture.is_some() {
+                    v.cancel(cx);
+                }
+            })
+            .detach();
+        });
         cx.subscribe_in(&view, window, |this, view, _: &Changed, window, cx| {
             if let Some(tab) = this
                 .tabs
                 .iter_mut()
-                .find(|tab| tab.board.as_ref() == Some(&view))
+                .find(|tab| tab.board.as_ref() == Some(view))
             {
-                tab.document.set_drawing_revision(view.read(cx).revision);
+                tab.document
+                    .set_drawing_revision(view.read(cx).document_revision());
                 tab.text_version += 1;
                 this.update_window_title(window);
                 cx.notify();
@@ -73,8 +101,10 @@ enum Tool {
     Pan,
     Draw(Shape),
     Text,
+    Erase,
+    Lasso,
 }
-const TOOLS: [(Tool, AssetIcon, &str, &str); 9] = [
+const TOOLS: [(Tool, AssetIcon, &str, &str); 13] = [
     (Tool::Select, AssetIcon::MousePointer2, "Select", "v"),
     (Tool::Pan, AssetIcon::Hand, "Pan", "h"),
     (Tool::Draw(Shape::Rect), AssetIcon::Square, "Rectangle", "r"),
@@ -99,6 +129,15 @@ const TOOLS: [(Tool, AssetIcon, &str, &str); 9] = [
     (Tool::Draw(Shape::Line), AssetIcon::Minus, "Line", "l"),
     (Tool::Draw(Shape::Pen), AssetIcon::Pencil, "Draw", "p"),
     (Tool::Text, AssetIcon::Type, "Text", "t"),
+    (
+        Tool::Draw(Shape::Sticky),
+        AssetIcon::StickyNote,
+        "Sticky note",
+        "s",
+    ),
+    (Tool::Draw(Shape::Frame), AssetIcon::Frame, "Frame", "f"),
+    (Tool::Lasso, AssetIcon::Lasso, "Lasso", "q"),
+    (Tool::Erase, AssetIcon::Eraser, "Eraser", "e"),
 ];
 struct Tile {
     area: Rect,
@@ -106,8 +145,10 @@ struct Tile {
 }
 enum GestureKind {
     Pan,
-    Move,
-    Resize,
+    Move { connected: bool },
+    Transform(Grip),
+    Erase(board::EraserTrail),
+    Lasso(board::LassoTrail, Selection),
     Marquee(Selection),
     Draw,
 }
@@ -116,12 +157,22 @@ struct Gesture {
     current: XY,
     points: Vec<XY>,
     kind: GestureKind,
+    cache: board::SnapCache,
+    guides: Vec<SnapLine>,
 }
 pub(super) struct BoardView {
     pub(super) drawing: Drawing,
     pub(super) focus: FocusHandle,
     pub(super) busy: bool,
     tool: Tool,
+    space: bool,
+    style: board::Style,
+    styles_open: bool,
+    editing: Option<commands::TextEdit>,
+    drag_task: Option<Task<()>>,
+    layers: Option<(Tile, Tile)>,
+    landed: Option<XY>,
+    preview: Option<Drawing>,
     selected: Selection,
     gesture: Option<Gesture>,
     revision: u64,
@@ -153,12 +204,24 @@ fn minus(a: XY, b: XY) -> XY {
 }
 impl BoardView {
     fn new(drawing: Drawing, cx: &mut Context<Self>) -> Self {
-        cx.on_release(|v, cx| v.discard_tile(cx)).detach();
+        cx.on_release(|v, cx| {
+            v.discard_tile(cx);
+            v.clear_drag(cx);
+        })
+        .detach();
         Self {
             focus: cx.focus_handle(),
             drawing,
             busy: false,
             tool: Tool::Select,
+            space: false,
+            style: Default::default(),
+            styles_open: false,
+            editing: None,
+            drag_task: None,
+            layers: None,
+            landed: None,
+            preview: None,
             selected: Selection::new(),
             gesture: None,
             revision: 0,
@@ -182,6 +245,8 @@ impl BoardView {
     }
     pub(super) fn reload(&mut self, d: Drawing, cx: &mut Context<Self>) {
         self.task = None;
+        self.clear_drag(cx);
+        self.editing = None;
         self.drawing = d;
         self.undo.clear();
         self.tool = Tool::Select;
@@ -239,7 +304,7 @@ impl BoardView {
                 let [x, y] = v.center;
                 let (dx, dy) = (w * 0.65 / v.zoom, h * 0.65 / v.zoom);
                 (
-                    v.drawing.clone(),
+                    v.preview.as_ref().unwrap_or(&v.drawing).clone(),
                     [x - dx, y - dy, x + dx, y + dy],
                     v.zoom * 2.,
                     v.dark,
@@ -257,6 +322,9 @@ impl BoardView {
                     v.refresh(false, cx);
                     return;
                 }
+                if v.landed.is_some() {
+                    v.clear_drag(cx);
+                }
                 v.discard_tile(cx);
                 v.failed = frame.is_none();
                 v.tile = frame.map(|f| Tile {
@@ -264,7 +332,7 @@ impl BoardView {
                     image: Arc::new(RenderImage::new([f])),
                 });
                 if v.pending_view {
-                    v.refresh(true, cx)
+                    v.refresh(v.preview.is_none(), cx)
                 }
                 cx.notify();
             })
@@ -278,6 +346,7 @@ impl BoardView {
         if !self.editable() {
             return;
         }
+        self.clear_drag(cx);
         let before = self.drawing.clone();
         self.selected = f(&mut self.drawing);
         self.gesture = None;
@@ -299,6 +368,7 @@ impl BoardView {
         if !self.editable() {
             return;
         }
+        self.clear_drag(cx);
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
@@ -322,113 +392,109 @@ impl BoardView {
             })
         }
     }
-    fn single_selected(&self) -> Option<&str> {
-        self.selected
-            .first()
-            .filter(|_| self.selected.len() == 1)
-            .map(String::as_str)
+    fn clear_drag(&mut self, cx: &mut App) {
+        self.drag_task = None;
+        self.landed = None;
+        self.preview = None;
+        self.gesture = None;
+        if let Some((a, b)) = self.layers.take() {
+            cx.defer(move |cx| {
+                cx.drop_image(a.image, None);
+                cx.drop_image(b.image, None);
+            });
+        }
     }
-    fn edit_text(&self, p: XY, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let value = id
-            .as_deref()
-            .and_then(|id| self.drawing.text(id))
-            .unwrap_or("")
-            .to_string();
-        let source = self.drawing.clone();
-        let field = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let view = cx.weak_entity();
-        window.open_dialog(cx, {
-            let field = field.clone();
-            move |dialog, _, _| {
-                let source = source.clone();
-                let (input, view, id) = (field.clone(), view.clone(), id.clone());
-                dialog
-                    .title("Drawing text")
-                    .child(Input::new(&field).aria_label("Text"))
-                    .footer(
-                        DialogFooter::new()
-                            .gap_2()
-                            .child(
-                                DialogClose::new()
-                                    .child(Button::new("cancel").label("Cancel").outline()),
-                            )
-                            .child(
-                                DialogAction::new()
-                                    .child(Button::new("apply").label("Apply").primary()),
-                            ),
-                    )
-                    .on_ok(move |_, window, cx| {
-                        let text = input.read(cx).value().to_string();
-                        if text.trim().is_empty() {
-                            return false;
-                        }
-                        if view
-                            .upgrade()
-                            .is_none_or(|view| !view.read(cx).drawing.same_snapshot(&source))
-                        {
-                            window.push_notification(
-                                Notification::warning(
-                                    "Drawing changed. Copy your text and reopen the editor.",
-                                ),
-                                cx,
-                            );
-                            return false;
-                        }
-                        view.update(cx, |v, cx| {
-                            v.tool = Tool::Select;
-                            v.change(cx, |d| {
-                                let label = d.label(id.as_deref(), p, text);
-                                [d.selection_target(label)].into()
-                            })
+
+    fn prepare_drag(&mut self, cx: &mut Context<Self>) {
+        let drawing = self.drawing.clone();
+        let ids = self.selected.clone();
+        let Some(area) = self.tile.as_ref().map(|t| t.area) else {
+            return;
+        };
+        let (zoom, dark) = (self.zoom, self.dark);
+        self.drag_task = Some(cx.spawn(async move |this, cx| {
+            let layers = cx
+                .background_spawn(async move {
+                    let (below, moving) = drawing.drag_layers(&ids);
+                    let make = |d: Drawing| {
+                        Some(Tile {
+                            area,
+                            image: Arc::new(RenderImage::new([d.render(
+                                area,
+                                zoom * 1.5,
+                                dark,
+                            )?])),
                         })
-                        .ok();
-                        true
-                    })
-            }
-        });
-        cx.on_next_frame(window, move |_, window, cx| {
-            field.update(cx, |s, cx| s.focus(window, cx))
-        });
+                    };
+                    Some((make(below)?, make(moving)?))
+                })
+                .await;
+            this.update(cx, |v, cx| {
+                v.layers = layers;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
+
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(cx);
         self.focus.focus(window, cx);
+        self.clear_drag(cx);
         let p = self.world(e.position);
-        let kind = if self.tool == Tool::Pan || !self.editable() {
+        let kind = if self.space || self.tool == Tool::Pan || !self.editable() {
             GestureKind::Pan
         } else if matches!(self.tool, Tool::Draw(_)) {
             GestureKind::Draw
+        } else if self.tool == Tool::Erase {
+            self.selected.clear();
+            let mut trail = board::EraserTrail::default();
+            trail.start_path(p[0], p[1]);
+            GestureKind::Erase(trail)
+        } else if self.tool == Tool::Lasso {
+            if !e.modifiers.shift {
+                self.selected.clear();
+            }
+            let mut trail = board::LassoTrail::default();
+            trail.start_path(p[0], p[1], e.modifiers.shift);
+            GestureKind::Lasso(trail, self.selected.clone())
         } else if self.tool == Tool::Select
-            && self.single_selected().is_some_and(|id| {
-                self.drawing.can_resize(id)
-                    && self.drawing.bounds(id).is_some_and(|b| {
-                        let [dx, dy] = pair(e.position - self.screen([b[2], b[3]]));
-                        (dx - 4.).abs() <= 7. && (dy - 4.).abs() <= 7.
-                    })
-            })
+            && let Some((grip, _)) = self
+                .drawing
+                .handles(&self.selected, self.zoom)
+                .into_iter()
+                .find(|(_, pt)| {
+                    let [dx, dy] = minus(*pt, p);
+                    dx.hypot(dy) * self.zoom <= 8.
+                })
         {
-            GestureKind::Resize
+            GestureKind::Transform(grip)
         } else {
             let hit = self.drawing.hit(p, 5. / self.zoom);
             if self.tool == Tool::Text || e.click_count == 2 {
-                let id = hit.clone().filter(|id| self.drawing.text(id).is_some());
+                let id = hit.as_deref().and_then(|id| self.drawing.text_target(id));
                 if id.is_some() || hit.is_none() || self.tool == Tool::Text {
-                    cx.defer_in(window, move |v, window, cx| v.edit_text(p, id, window, cx));
+                    self.edit_text(p, id, window, cx);
                     return;
                 }
             }
             if let Some(id) = hit {
-                let id = self.drawing.selection_target(id);
+                let group = self.drawing.group(id);
                 if e.modifiers.shift {
-                    if !self.selected.remove(&id) {
-                        self.selected.insert(id);
+                    if group.is_subset(&self.selected) {
+                        self.selected.retain(|id| !group.contains(id));
+                    } else {
+                        self.selected.extend(group);
                     }
                     cx.notify();
                     return;
                 }
-                if !self.selected.contains(&id) {
-                    self.selected = [id].into();
+                if !group.is_subset(&self.selected) {
+                    self.selected = group;
                 }
-                GestureKind::Move
+                GestureKind::Move {
+                    connected: self.drawing.moves_connectors(&self.selected),
+                }
             } else {
                 if !e.modifiers.shift {
                     self.selected.clear();
@@ -441,176 +507,361 @@ impl BoardView {
             current: p,
             points: vec![p],
             kind,
+            cache: Default::default(),
+            guides: vec![],
         });
         cx.notify()
     }
     fn motion(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let p = self.world(e.position);
-        let Some(g) = &mut self.gesture else { return };
-        if !e.dragging() {
-            self.gesture = None;
-            cx.notify();
+        if self.gesture.is_none() {
             return;
         }
+        if !e.dragging() {
+            self.cancel(cx);
+            return;
+        }
+        self.track(
+            self.world(e.position),
+            e.modifiers.shift,
+            e.modifiers.alt,
+            cx,
+        );
+    }
+    fn track(&mut self, p: XY, shift: bool, alt: bool, cx: &mut Context<Self>) {
+        let tl = self.world(self.bounds.origin);
+        let br = self.world(self.bounds.bottom_right());
+        let Some(g) = &mut self.gesture else { return };
         g.current = p;
-        match &g.kind {
+        match &mut g.kind {
             GestureKind::Pan => {
                 self.center = minus(self.center, minus(p, g.start));
                 self.refresh(true, cx);
                 return;
             }
+            GestureKind::Draw => {
+                if let Tool::Draw(kind) = self.tool {
+                    if kind == Shape::Pen {
+                        g.points.push(p);
+                    } else if shift {
+                        g.current = board::constrain(kind, g.start, p);
+                    }
+                }
+            }
             GestureKind::Marquee(base) => {
                 self.selected = self.drawing.select_in(marquee(g.start, p));
                 self.selected.extend(base.iter().cloned());
             }
-            GestureKind::Draw if self.tool == Tool::Draw(Shape::Pen) => g.points.push(p),
-            _ => {}
+            GestureKind::Erase(t) => {
+                self.selected = self.drawing.erase_at(t, p, self.zoom, alt);
+                g.points.push(p);
+            }
+            GestureKind::Lasso(t, base) => {
+                self.selected = self.drawing.lasso(t, p, self.zoom, base);
+                g.points.push(p);
+            }
+            GestureKind::Transform(grip) => {
+                let mut next = self.drawing.clone();
+                next.transform(&self.selected, *grip, g.start, p, shift, self.zoom);
+                self.preview = Some(next);
+                self.refresh(false, cx);
+                return;
+            }
+            GestureKind::Move { connected } => {
+                let d = minus(p, g.start);
+                if d[0].hypot(d[1]) * self.zoom >= 2. && !alt {
+                    let (d, lines) = self.drawing.snap(
+                        &self.selected,
+                        d,
+                        self.zoom,
+                        [tl[0], tl[1], br[0], br[1]],
+                        &mut g.cache,
+                    );
+                    g.current = [g.start[0] + d[0], g.start[1] + d[1]];
+                    g.guides = lines;
+                } else {
+                    g.guides.clear();
+                }
+                if *connected {
+                    let mut next = self.drawing.clone();
+                    next.translate(&self.selected, minus(g.current, g.start));
+                    self.preview = Some(next);
+                    self.refresh(false, cx);
+                    return;
+                }
+                if self.drag_task.is_none() {
+                    self.prepare_drag(cx);
+                }
+            }
         }
         cx.notify()
     }
     fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let p = self.world(e.position);
+        let Some(g) = &self.gesture else { return };
+        let [x, y] = minus(p, g.start);
+        let moved = x.hypot(y) * self.zoom >= 2.;
+        if moved
+            || matches!(
+                g.kind,
+                GestureKind::Marquee(_) | GestureKind::Lasso(..) | GestureKind::Erase(_)
+            )
+        {
+            self.track(p, e.modifiers.shift, e.modifiers.alt, cx);
+        }
         let Some(mut g) = self.gesture.take() else {
             return;
         };
+        let preview = self.preview.take();
+        let layers = if matches!(g.kind, GestureKind::Move { connected: false }) && moved {
+            self.layers.take()
+        } else {
+            None
+        };
+        self.clear_drag(cx);
         cx.notify();
-        let p = self.world(e.position);
-        let delta = minus(p, g.start);
-        if let GestureKind::Marquee(base) = g.kind {
-            self.selected = base;
-            self.selected
-                .extend(self.drawing.select_in(marquee(g.start, p)));
-            return;
-        }
-        if delta[0].hypot(delta[1]) * self.zoom < 2. && g.points.len() < 3 {
-            return;
-        }
+        let delta = minus(g.current, g.start);
+        let selection = self.selected.clone();
         match g.kind {
-            GestureKind::Resize => {
-                if let Some(id) = self.single_selected().map(str::to_owned) {
-                    self.change(cx, |d| {
-                        d.resize(&id, delta);
-                        [id].into()
-                    })
+            GestureKind::Move { .. } if moved => {
+                let revision = self.revision;
+                self.change(cx, |d| {
+                    d.translate(&selection, delta);
+                    d.drop_into_frame(&selection, g.current);
+                    selection
+                });
+                if layers.is_some() {
+                    self.layers = layers;
+                    if revision != self.revision {
+                        self.landed = Some(delta);
+                    } else {
+                        self.clear_drag(cx);
+                    }
                 }
             }
-            GestureKind::Move => {
-                let selected = self.selected.clone();
-                self.change(cx, |d| {
-                    d.translate(&selected, delta);
-                    selected
-                })
+            GestureKind::Transform(_) if moved => {
+                if let Some(next) = preview {
+                    self.change(cx, |d| {
+                        *d = next;
+                        selection
+                    });
+                }
             }
+            GestureKind::Erase(_) => {
+                if self.selected.is_empty()
+                    && !moved
+                    && !e.modifiers.alt
+                    && let Some(id) = self.drawing.hit(p, 6. / self.zoom)
+                {
+                    self.selected = self.drawing.group(id);
+                }
+                self.delete(cx);
+            }
+            GestureKind::Lasso(..) => self.tool = Tool::Select,
             GestureKind::Draw => {
                 let Tool::Draw(kind) = self.tool else { return };
-                g.points.push(p);
-                self.change(cx, |d| [d.draw(kind, &g.points)].into());
+                if !moved && g.points.len() < 3 {
+                    if kind != Shape::Sticky {
+                        return;
+                    }
+                    g.current = [p[0] + 180., p[1] + 180.];
+                }
+                g.points.push(g.current);
+                let style = self.style.clone();
+                let zoom = self.zoom;
+                self.change(cx, |d| [d.draw_with(kind, &g.points, &style, zoom)].into());
                 if kind != Shape::Pen {
                     self.tool = Tool::Select;
                 }
             }
-            _ => {}
-        }
-    }
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let key = e.keystroke.key.as_str();
-        let m = e.keystroke.modifiers;
-        if m.platform || m.control || m.alt {
-            return;
-        }
-        match key {
-            "escape" => {
-                self.tool = Tool::Select;
-                self.gesture = None;
-                self.selected.clear()
-            }
-            "backspace" | "delete" => self.delete(cx),
-            "0" => self.fit(cx),
             _ => {
-                if let Some((tool, ..)) = TOOLS.iter().find(|t| t.3 == key) {
-                    self.pick(*tool, cx)
-                } else {
-                    return;
+                if preview.is_some() {
+                    self.refresh(false, cx)
                 }
             }
         }
-        cx.stop_propagation();
+    }
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let redraw = self.preview.is_some();
+        self.clear_drag(cx);
+        self.selected.clear();
+        self.tool = Tool::Select;
+        self.styles_open = false;
+        if redraw {
+            self.refresh(false, cx)
+        }
         cx.notify()
     }
     fn pick(&mut self, t: Tool, cx: &mut Context<Self>) {
+        let open = self.styles_open;
+        self.cancel(cx);
+        self.styles_open = open;
         self.tool = t;
-        self.selected.clear();
-        self.gesture = None;
-        cx.notify()
     }
     fn paint(&self, window: &mut Window, cx: &App) {
         let rect =
             |[x, y, r, b]: Rect| Bounds::from_corners(self.screen([x, y]), self.screen([r, b]));
         let [r, g, b, a] = self.drawing.background(self.dark).map(|v| v as f32 / 255.);
         window.paint_quad(gpui_kit::fill(self.bounds, gpui_kit::Rgba { r, g, b, a }));
-        if let Some(tile) = &self.tile {
-            let b = rect(tile.area);
-            let _ = window.paint_image(b, b, Default::default(), tile.image.clone(), 0, false);
+        let tile_at = |w: &mut Window, t: &Tile, d: XY| {
+            let mut bounds = rect(t.area);
+            bounds.origin += point(px((d[0] * self.zoom) as f32), px((d[1] * self.zoom) as f32));
+            let _ = w.paint_image(
+                bounds,
+                bounds,
+                Default::default(),
+                t.image.clone(),
+                0,
+                false,
+            );
+        };
+        let gesture = self.gesture.as_ref();
+        let offset = gesture
+            .filter(|g| matches!(g.kind, GestureKind::Move { connected: false }))
+            .map(|g| minus(g.current, g.start));
+        if let (Some((below, moving)), Some(delta)) = (&self.layers, offset.or(self.landed)) {
+            tile_at(window, below, [0.; 2]);
+            tile_at(window, moving, delta);
+        } else if let Some(tile) = &self.tile {
+            tile_at(window, tile, [0.; 2]);
         }
-        let color = cx.theme().primary;
-        let selecting = self
-            .gesture
-            .as_ref()
-            .is_some_and(|g| matches!(g.kind, GestureKind::Marquee(_)));
-        if let Some(g) = &self.gesture
-            && selecting
-        {
-            let area = rect(marquee(g.start, g.current));
-            window.paint_quad(gpui_kit::fill(area, color.opacity(0.1)));
-            window.paint_quad(outline(area, color, BorderStyle::Solid));
-        }
-        if !self.selected.is_empty() {
-            let mut outer: Option<Bounds<Pixels>> = None;
-            for mut b in self.drawing.selected_bounds(&self.selected) {
-                if let Some(g) = &self.gesture {
-                    let d = minus(g.current, g.start);
-                    match g.kind {
-                        GestureKind::Resize => {
-                            b[2] = (b[2] + d[0]).max(b[0] + 8.);
-                            b[3] = (b[3] + d[1]).max(b[1] + 8.);
-                        }
-                        GestureKind::Move => {
-                            for i in 0..4 {
-                                b[i] += d[i % 2]
-                            }
-                        }
-                        _ => {}
+        let scene = self.preview.as_ref().unwrap_or(&self.drawing);
+        let color = if self.tool == Tool::Erase {
+            cx.theme().danger
+        } else {
+            cx.theme().primary
+        };
+        let stroke = |w: &mut Window, pts: &[XY], width: f32| {
+            if pts.len() < 2 {
+                return;
+            }
+            let mut path = PathBuilder::stroke(px(width));
+            path.move_to(self.screen(pts[0]));
+            for &p in &pts[1..] {
+                path.line_to(self.screen(p));
+            }
+            if let Ok(p) = path.build() {
+                w.paint_path(p, color)
+            }
+        };
+        if let Some(g) = gesture {
+            match g.kind {
+                GestureKind::Marquee(_) => {
+                    let area = rect(marquee(g.start, g.current));
+                    window.paint_quad(gpui_kit::fill(area, color.opacity(0.1)));
+                    window.paint_quad(outline(area, color, BorderStyle::Solid));
+                }
+                GestureKind::Lasso(..) => {
+                    stroke(window, &g.points, 1.5);
+                    stroke(window, &[g.start, g.current], 1.);
+                }
+                GestureKind::Erase(_) => stroke(window, &g.points, 3.),
+                GestureKind::Transform(Grip::Vertex(_)) | GestureKind::Draw
+                    if self.tool == Tool::Draw(Shape::Arrow) || self.tool == Tool::Select =>
+                {
+                    if let Some(b) = self.drawing.binding_hint(g.current, self.zoom) {
+                        window.paint_quad(outline(
+                            rect(b).dilate(px(6.)),
+                            color,
+                            BorderStyle::Solid,
+                        ));
                     }
                 }
-                let bounds = rect(b).dilate(px(4.));
-                outer = Some(outer.map_or(bounds, |all| all.union(&bounds)));
-                let stroke = if self.selected.len() > 1 {
-                    color.opacity(0.55)
-                } else {
-                    color
-                };
-                window.paint_quad(outline(bounds, stroke, BorderStyle::Solid));
+                _ => {}
             }
-            if !selecting && let Some(bounds) = outer {
-                if self.selected.len() > 1 {
-                    window.paint_quad(outline(bounds.dilate(px(3.)), color, BorderStyle::Solid));
-                } else if self
-                    .single_selected()
-                    .is_some_and(|id| self.drawing.can_resize(id))
-                {
-                    let handle = Bounds::new(
-                        bounds.bottom_right() - point(px(4.), px(4.)),
-                        gpui_kit::size(px(8.), px(8.)),
-                    );
-                    window.paint_quad(gpui_kit::fill(handle, cx.theme().background));
-                    window.paint_quad(outline(handle, color, BorderStyle::Solid));
-                }
+            for guide in &g.guides {
+                let pts: &[XY] = match guide {
+                    SnapLine::Points(pts) => pts,
+                    SnapLine::Gap { points, .. } | SnapLine::Pointer { points, .. } => points,
+                };
+                stroke(window, pts, 1.);
             }
         }
-        if let (Some(g), Tool::Draw(kind)) = (&self.gesture, self.tool) {
+        if !self.selected.is_empty() {
+            let handles = if self.tool == Tool::Select
+                && gesture.is_none_or(|g| matches!(g.kind, GestureKind::Transform(_)))
+            {
+                scene.handles(&self.selected, self.zoom)
+            } else {
+                Vec::new()
+            };
+            let handle = |key| {
+                handles
+                    .iter()
+                    .find_map(|(grip, p)| (*grip == Grip::Size(key)).then_some(*p))
+            };
+            let corners = [
+                HandleType::Nw,
+                HandleType::Ne,
+                HandleType::Se,
+                HandleType::Sw,
+            ]
+            .map(handle);
+            let mut outer: Option<Bounds<Pixels>> = None;
+            if self.selected.len() > 1 || corners.iter().any(Option::is_none) {
+                for mut b in scene.selected_bounds(&self.selected) {
+                    if let Some(delta) = offset {
+                        for i in 0..4 {
+                            b[i] += delta[i % 2];
+                        }
+                    }
+                    let bounds = rect(b).dilate(px(4.));
+                    outer = Some(outer.map_or(bounds, |all| all.union(&bounds)));
+                    let stroke = if self.selected.len() > 1 {
+                        color.opacity(0.5)
+                    } else {
+                        color
+                    };
+                    window.paint_quad(outline(bounds, stroke, BorderStyle::Solid));
+                }
+            }
+            if let [Some(a), Some(b), Some(c), Some(d)] = corners {
+                stroke(window, &[a, b, c, d, a], 1.);
+                if let Some(rotation) = handle(HandleType::Rotation) {
+                    stroke(
+                        window,
+                        &[[(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.], rotation],
+                        1.,
+                    );
+                }
+            } else if self.selected.len() > 1
+                && let Some(bounds) = outer
+            {
+                window.paint_quad(outline(bounds, color, BorderStyle::Solid));
+            }
+            for (kind, at) in handles {
+                let radius = px(if matches!(kind, Grip::Insert(_)) {
+                    3.
+                } else {
+                    4.
+                });
+                let handle = Bounds::new(
+                    self.screen(at) - point(radius, radius),
+                    gpui_kit::size(radius * 2., radius * 2.),
+                );
+                let rounding = if matches!(
+                    kind,
+                    Grip::Size(HandleType::Rotation) | Grip::Vertex(_) | Grip::Insert(_)
+                ) {
+                    radius
+                } else {
+                    px(1.)
+                };
+                window.paint_quad(
+                    gpui_kit::fill(handle, cx.theme().background).corner_radii(rounding),
+                );
+                window
+                    .paint_quad(outline(handle, color, BorderStyle::Solid).corner_radii(rounding));
+            }
+        }
+        if let (Some(g), Tool::Draw(kind)) = (&self.gesture, self.tool)
+            && matches!(g.kind, GestureKind::Draw)
+        {
             let [x, y] = g.start;
             let [r, b] = g.current;
             let pts = match kind {
-                Shape::Rect => vec![[x, y], [r, y], [r, b], [x, b], [x, y]],
+                Shape::Rect | Shape::Frame | Shape::Sticky => {
+                    vec![[x, y], [r, y], [r, b], [x, b], [x, y]]
+                }
                 Shape::Diamond => vec![
                     [(x + r) / 2., y],
                     [r, (y + b) / 2.],
@@ -637,6 +888,13 @@ impl BoardView {
             }
             if let Ok(p) = path.build() {
                 window.paint_path(p, color)
+            }
+            if kind == Shape::Arrow {
+                let [dx, dy] = minus(g.current, g.start);
+                let a = dy.atan2(dx);
+                let len = (dx.hypot(dy) * 0.35).min(14. / self.zoom);
+                let wing = |angle: f64| [r - len * angle.cos(), b - len * angle.sin()];
+                stroke(window, &[wing(a - 0.4), g.current, wing(a + 0.4)], 2.);
             }
         }
     }
@@ -670,9 +928,13 @@ impl Render for BoardView {
             },
         )
         .size_full();
+        let options = cx.entity().downgrade();
+        let context = options.clone();
+        let panel = (self.styles_open && self.editable()).then(|| self.style_panel(cx));
         let theme = cx.theme();
         let bar = || {
             div()
+                .occlude()
                 .flex()
                 .items_center()
                 .gap_0p5()
@@ -690,19 +952,42 @@ impl Render for BoardView {
                 .accessibility_label(name)
                 .tooltip(name)
         };
-        let tools = bar().children(TOOLS.into_iter().map(|(tool, icon, name, key)| {
-            let selected = tool == self.tool;
-            button(name, icon)
-                .tooltip(format!("{name}  {}", key.to_uppercase()))
-                .selected(selected)
-                .when(selected, |b| {
-                    b.bg(theme.primary.opacity(0.13)).text_color(theme.primary)
-                })
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    v.focus.focus(window, cx);
-                    v.pick(tool, cx)
-                }))
-        }));
+        let tools = bar()
+            .max_w_full()
+            .flex_wrap()
+            .children(TOOLS.into_iter().map(|(tool, icon, name, key)| {
+                let selected = tool == self.tool;
+                button(name, icon)
+                    .tooltip(format!("{name}  {}", key.to_uppercase()))
+                    .selected(selected)
+                    .when(selected, |b| {
+                        b.bg(theme.primary.opacity(0.13)).text_color(theme.primary)
+                    })
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.focus.focus(window, cx);
+                        v.pick(tool, cx)
+                    }))
+            }))
+            .child(
+                button("Insert image", AssetIcon::Image)
+                    .tooltip("Insert image  I")
+                    .on_click(cx.listener(|v, _, w, cx| v.choose_images(w, cx))),
+            )
+            .child(
+                button("Style", AssetIcon::Palette)
+                    .selected(self.styles_open)
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.styles_open = !v.styles_open;
+                        v.focus.focus(w, cx);
+                        cx.notify()
+                    })),
+            )
+            .child(
+                button("Options", AssetIcon::Ellipsis)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
+                        controls::menu(menu, options.clone(), w, cx)
+                    }),
+            );
         let actions = bar()
             .child(
                 button("Undo", AssetIcon::Undo2)
@@ -748,12 +1033,50 @@ impl Render for BoardView {
             .on_action(cx.listener(|v, _: &ResetZoom, _, cx| v.fit(cx)))
             .on_action(cx.listener(|v, _: &input::Undo, _, cx| v.history(false, cx)))
             .on_action(cx.listener(|v, _: &input::Redo, _, cx| v.history(true, cx)))
+            .on_action(cx.listener(|v, _: &input::Copy, _, cx| v.copy(false, cx)))
+            .on_action(cx.listener(|v, _: &input::Cut, _, cx| v.copy(true, cx)))
+            .on_action(cx.listener(|v, _: &input::Paste, w, cx| v.paste(w, cx)))
+            .on_action(cx.listener(|v, _: &input::SelectAll, _, cx| {
+                v.pick(Tool::Select, cx);
+                v.selected = v.drawing.select_all();
+                cx.notify()
+            }))
+            .on_action(cx.listener(|v, _: &DuplicateDrawing, _, cx| v.run(Edit::Duplicate, cx)))
+            .on_action(cx.listener(|v, _: &GroupDrawing, _, cx| v.run(Edit::Group, cx)))
+            .on_action(cx.listener(|v, _: &UngroupDrawing, _, cx| v.run(Edit::Ungroup, cx)))
+            .on_action(cx.listener(|v, _: &LockDrawing, _, cx| v.run(Edit::Lock, cx)))
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(|v, e: &KeyUpEvent, _, cx| {
+                if e.keystroke.key == "space" {
+                    v.space = false;
+                    cx.notify()
+                }
+            }))
             .child(
                 div()
                     .id("board-surface")
                     .size_full()
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                            v.commit_text(cx);
+                            v.focus.focus(w, cx);
+                            if let Some(id) = v.drawing.hit(v.world(e.position), 5. / v.zoom) {
+                                let ids = v.drawing.group(id);
+                                if !ids.is_subset(&v.selected) {
+                                    v.selected = ids;
+                                }
+                            }
+                            cx.notify()
+                        }),
+                    )
+                    .on_drop(cx.listener(|v, file: &DraggedFile, w, cx| {
+                        v.drop_images(vec![file.path.clone()], v.world(w.mouse_position()), w, cx)
+                    }))
+                    .on_drop(cx.listener(|v, paths: &ExternalPaths, w, cx| {
+                        v.drop_images(paths.paths().to_vec(), v.world(w.mouse_position()), w, cx)
+                    }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
                     .on_mouse_move(cx.listener(Self::motion))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
@@ -770,7 +1093,8 @@ impl Render for BoardView {
                             v.refresh(true, cx)
                         }
                     }))
-                    .child(surface),
+                    .child(surface)
+                    .context_menu(move |menu, w, cx| controls::menu(menu, context.clone(), w, cx)),
             )
             .child(
                 div()
@@ -796,6 +1120,37 @@ impl Render for BoardView {
             .child(div().absolute().bottom_3().left_3().child(zoom))
             .when(self.editable(), |el| {
                 el.child(div().absolute().bottom_3().right_3().child(actions))
+            })
+            .children(panel)
+            .when_some(self.editing.as_ref(), |el, edit| {
+                let [x, y] = pair(self.screen(edit.at) - self.bounds.origin);
+                let [w, h] = self.size();
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(x.clamp(0., (w - 248.).max(0.)) as f32))
+                        .top(px(y.clamp(0., (h - 54.).max(0.)) as f32))
+                        .w(px(240.))
+                        .bg(theme.popover)
+                        .rounded(theme.radius)
+                        .shadow(crate::chrome::floating_surface_shadow(cx))
+                        .occlude()
+                        .capture_action(cx.listener(|v, e: &Enter, w, cx| {
+                            if !e.shift {
+                                cx.stop_propagation();
+                                v.commit_text(cx);
+                                v.focus.focus(w, cx);
+                            }
+                        }))
+                        .capture_action(cx.listener(|v, _: &Escape, w, cx| {
+                            cx.stop_propagation();
+                            v.editing = None;
+                            cx.emit(Changed);
+                            v.focus.focus(w, cx);
+                            cx.notify();
+                        }))
+                        .child(Textarea::new(&edit.field)),
+                )
             })
             .when(self.failed, |el| {
                 el.child(

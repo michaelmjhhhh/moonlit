@@ -35,3 +35,13 @@ pub fn update_active_tool(a: &AppState, ty: super::app_state::ToolType) -> super
 
 mod delete;
 pub use delete::*;
+mod align;
+pub use align::*;
+mod duplicate;
+pub use duplicate::*;
+mod group;
+pub use group::*;
+mod lock;
+pub use lock::*;
+mod zindex;
+pub use zindex::*;

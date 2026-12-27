@@ -464,6 +464,9 @@ impl<'a> BlockRenderer<'a> {
         {
             let link = link_path(image.url()).unwrap_or_else(|| path.clone());
             let id = self.next_id("drawing");
+            let width = image.alt().rsplit_once('|')
+                .and_then(|(_, width)| width.trim().parse::<u16>().ok())
+                .filter(|width| *width > 0);
             return div()
                 .id(id)
                 .cursor_pointer()
@@ -472,6 +475,7 @@ impl<'a> BlockRenderer<'a> {
                 .overflow_hidden()
                 .child(
                     img(path.clone())
+                        .when_some(width, |img, width| img.w(px(f32::from(width))))
                         .image_cache(self.image_cache)
                         .max_w_full()
                         .object_fit(ObjectFit::ScaleDown)

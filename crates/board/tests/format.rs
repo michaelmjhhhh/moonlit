@@ -114,3 +114,218 @@ fn delete_one_binding_preserves_the_other_bindings_metadata() {
         json!([{"type":"arrow","id":second,"extra":"keep"}])
     );
 }
+
+#[test]
+fn bindings_follow_moved_elements_after_reopen() {
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let a = d.draw(Shape::Rect, &[[0., 0.], [100., 100.]]);
+    let b = d.draw(Shape::Rect, &[[300., 0.], [400., 100.]]);
+    let arrow = d.draw(Shape::Arrow, &[[102., 50.], [298., 50.]]);
+    d.write_text(Some(&a), [0., 0.], "Start".into(), &Default::default());
+    let text = d.text_target(&a).unwrap();
+    assert_eq!(d.text(&text), Some("Start"));
+    let mut d = Drawing::parse(&d.serialize().unwrap()).unwrap();
+    let old = d.bounds(&arrow).unwrap();
+    let label = d.bounds(&text).unwrap();
+    d.translate(&[a.clone()].into(), [40., 0.]);
+    let new = d.bounds(&arrow).unwrap();
+    assert!((d.bounds(&text).unwrap()[0] - label[0] - 40.).abs() < 1.);
+    let data = save(&d);
+    let line = data["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == arrow)
+        .unwrap();
+    assert_eq!(line["startBinding"]["elementId"], a);
+    assert_eq!(line["endBinding"]["elementId"], b);
+    assert!(new[0] > old[0] + 30., "{old:?} -> {new:?}");
+    d.transform(
+        &[arrow.clone()].into(),
+        board::Grip::Vertex(1),
+        [298., 50.],
+        [200., 220.],
+        false,
+        1.,
+    );
+    let data = save(&d);
+    let line = data["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == arrow)
+        .unwrap();
+    assert!(line["endBinding"].is_null());
+}
+
+#[test]
+fn layer_order_and_group_identity_survive_clipboard_and_disk() {
+    use board::Edit::*;
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let a = d.draw(Shape::Rect, &[[0., 0.], [100., 100.]]);
+    let b = d.draw(Shape::Ellipse, &[[120., 30.], [200., 100.]]);
+    let mut d = Drawing::parse(&d.serialize().unwrap()).unwrap();
+    d.edit([a.clone()].into(), Front);
+    assert_eq!(save(&d)["elements"][1]["id"], a);
+    let mut d = Drawing::parse(&d.serialize().unwrap()).unwrap();
+    let ids = d.select_all();
+    assert_eq!(ids.len(), 2);
+    d.edit(ids.clone(), Top);
+    assert_eq!(d.bounds(&a).unwrap()[1], d.bounds(&b).unwrap()[1]);
+    d.edit(ids.clone(), Group);
+    assert_eq!(d.group(a.clone()), ids);
+    let copied = d.copy(&ids);
+    let pasted = d.paste(&copied, [400., 300.], &Default::default());
+    assert_eq!(pasted.len(), 2);
+    assert!(ids.is_disjoint(&pasted));
+    assert_eq!(d.group(pasted.first().unwrap().clone()), pasted);
+    let duplicate = d.edit(ids.clone(), Duplicate);
+    assert_eq!(duplicate.len(), 2);
+    assert!(ids.is_disjoint(&duplicate));
+    d.edit(ids.clone(), Ungroup);
+    assert_eq!(d.group(a.clone()).len(), 1);
+    d.edit(ids.clone(), Lock);
+    assert_eq!(d.select_all().len(), 4);
+    d.edit(Default::default(), UnlockAll);
+    assert_eq!(d.select_all().len(), 6);
+}
+
+#[test]
+fn pictures_and_export_round_trip() {
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let png = d.export(false).unwrap();
+    let id = d.picture(board::Picture::decode(&png).unwrap(), [0., 0.]);
+    let mut e = Drawing::parse(EMPTY).unwrap();
+    e.paste(&d.copy(&[id].into()), [0., 0.], &Default::default());
+    let doc = save(&e);
+    let key = doc["elements"][0]["fileId"].as_str().unwrap();
+    assert!(
+        doc["files"][key]["dataURL"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    let reopened = Drawing::parse(&e.serialize().unwrap()).unwrap();
+    assert!(
+        String::from_utf8(reopened.export(true).unwrap())
+            .unwrap()
+            .contains("data:image/png")
+    );
+    assert!(reopened.export(false).unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn geometry_and_document_styles_survive_reload() {
+    use board::{Grip, HandleType, Property};
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let id = d.draw(
+        Shape::Rect,
+        &[
+            [0., 0.],
+            board::constrain(Shape::Rect, [0., 0.], [100., 45.]),
+        ],
+    );
+    let ids = [id.clone()].into();
+    let handles = d.handles(&ids, 1.);
+    assert_eq!(handles.len(), 9);
+    let (grip, p) = handles
+        .iter()
+        .find(|(_, p)| p[0] > 100. && p[1] > 100.)
+        .unwrap();
+    d.transform(&ids, *grip, *p, [p[0] + 30., p[1] + 30.], false, 1.);
+    assert!(d.bounds(&id).unwrap()[2] > 125.);
+    let (grip, p) = handles
+        .iter()
+        .find(|(g, _)| *g == Grip::Size(HandleType::Rotation))
+        .unwrap();
+    d.transform(&ids, *grip, *p, [200., 80.], false, 1.);
+    d.style(&ids, &Property::Opacity(50.));
+    let line = d.draw(Shape::Line, &[[200., 0.], [300., 0.]]);
+    let selected = [line].into();
+    d.transform(
+        &selected,
+        Grip::Insert(1),
+        [250., 0.],
+        [250., 50.],
+        false,
+        1.,
+    );
+    d.edit(selected, board::Edit::Curve);
+    let doc = save(&Drawing::parse(&d.serialize().unwrap()).unwrap());
+    assert!(doc["elements"][0]["angle"].as_f64().unwrap() > 0.);
+    assert_eq!(doc["elements"][0]["opacity"].as_f64(), Some(50.));
+    assert_eq!(doc["elements"][1]["points"].as_array().unwrap().len(), 3);
+    assert!(doc["elements"][1]["roundness"].is_object());
+}
+
+#[test]
+fn frame_membership_and_lock_do_not_change_groups() {
+    use board::Edit;
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let id = d.draw(Shape::Sticky, &[[0., 0.], [140., 140.]]);
+    d.write_text(Some(&id), [0., 0.], "Ideas".into(), &Default::default());
+    let other = d.draw(Shape::Rect, &[[320., 0.], [380., 80.]]);
+    let frame = d.draw(Shape::Frame, &[[-10., -10.], [160., 160.]]);
+    let saved = save(&d);
+    let note = saved["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id)
+        .unwrap();
+    assert_eq!(note["type"], "rectangle");
+    assert_eq!(note["frameId"], frame);
+    d.translate(&[frame.clone()].into(), [40., 20.]);
+    assert_eq!(d.bounds(&id).unwrap()[0], 40.);
+    d.translate(&[other.clone()].into(), [-260., 40.]);
+    d.drop_into_frame(&[other.clone()].into(), [80., 60.]);
+    let doc = save(&d);
+    let child = doc["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == other)
+        .unwrap();
+    assert_eq!(child["frameId"], frame);
+    d.edit([id.clone(), other.clone()].into(), Edit::Lock);
+    let mut d = Drawing::parse(&d.serialize().unwrap()).unwrap();
+    d.edit(Default::default(), Edit::UnlockAll);
+    assert_eq!(d.group(id).len(), 1);
+    assert_eq!(d.group(other).len(), 1);
+}
+
+#[test]
+fn distribution_keeps_bound_text_centered() {
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    let mut ids = board::Selection::new();
+    for x in [0., 210., 340.] {
+        let id = d.draw(Shape::Rect, &[[x, 0.], [x + 100., 70.]]);
+        d.write_text(Some(&id), [x, 0.], "Label".into(), &Default::default());
+        ids.insert(id);
+    }
+    d.edit(ids.clone(), board::Edit::DistributeX);
+    let mut xs = vec![];
+    for id in ids {
+        let bounds = d.bounds(&id).unwrap();
+        let text = d.bounds(&d.text_target(&id).unwrap()).unwrap();
+        assert!(
+            (bounds[0] + bounds[2] - text[0] - text[2]).abs() < 1.,
+            "{bounds:?} {text:?}"
+        );
+        xs.push(bounds[0]);
+    }
+    xs.sort_by(f64::total_cmp);
+    assert_eq!(xs, vec![0., 170., 340.]);
+}
+
+#[test]
+fn imported_artwork_is_visible_in_png_export() {
+    let svg=br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#ff0000"/></svg>"##;
+    let mut d = Drawing::parse(EMPTY).unwrap();
+    d.picture(board::Picture::decode(svg).unwrap(), [0., 0.]);
+    let image = image::load_from_memory(&d.export(false).unwrap())
+        .unwrap()
+        .into_rgba8();
+    let pixel = image.get_pixel(image.width() / 2, image.height() / 2);
+    assert_eq!(pixel.0, [255, 0, 0, 255]);
+}

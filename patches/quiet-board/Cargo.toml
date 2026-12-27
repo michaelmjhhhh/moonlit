@@ -11,3 +11,4 @@ regex = "1.13"
 rustc-hash = "2.1"
 web-time = { version = "1", features = ["serde"] }
 unicode-normalization = "0.1"
+sha1_smol = "1"

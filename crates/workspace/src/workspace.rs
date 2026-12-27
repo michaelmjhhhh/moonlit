@@ -62,7 +62,7 @@ use crate::word_count::WordCount;
 mod attachments;
 mod changes;
 mod disk;
-mod drawing;
+pub(crate) mod drawing;
 pub(crate) mod folder_switcher;
 mod history;
 pub(crate) mod home;
@@ -1434,6 +1434,16 @@ impl Workspace {
     fn save_to(&mut self, path: PathBuf, check: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
+        }
+        if let Some(board) = self.tab().board.clone() {
+            let revision = board.update(cx, |v, cx| {
+                v.commit_text(cx);
+                if v.focus.contains_focused(window, cx) {
+                    v.focus.focus(window, cx);
+                }
+                v.document_revision()
+            });
+            self.tabs[self.active_tab].document.set_drawing_revision(revision);
         }
         let tab_id = self.tab().id;
         if self.tab().board.is_some() != board::is_board(&path) {

@@ -32,10 +32,12 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 
 **Drawings**
 
-- Open an `.excalidraw` file or choose **File → New Drawing**. Use the toolbar to draw shapes, arrows, lines, freehand strokes and text. Double-click text to edit it. Press **⌘S** to save the drawing in place.
-- Pan with two fingers, pinch to zoom and press **0** to fit. Select a shape to move it or drag its lower-right handle to resize it.
-- With Select (**V**), drag from empty space to enclose shapes. Hold **Shift** to add another area or toggle individual shapes. Drag a selected shape to move the set, or press **Delete** to remove it.
-- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
+- Open an `.excalidraw` file or choose **File → New Drawing**. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
+- Draw shapes, arrows, lines, strokes, frames and sticky notes from the toolbar. Hold **Shift** to constrain a shape or line. Double-click a shape to add a label. **Enter** commits text and **Shift+Enter** starts a new line.
+- Drag from empty space with **Select (V)** or draw around objects with **Lasso (Q)**. Hold **Shift** to extend the selection. Use **⌘D** to duplicate, **⌘G** to group and **⇧⌘G** to ungroup. Right-click to arrange, align, distribute or lock objects.
+- Move a selection, drag its handles to resize or rotate, or open the palette to change its style. Hold **Option** while moving to bypass snapping. Drag a line’s midpoint to bend it, then choose **Toggle curve** in the context menu. Drop an arrow endpoint onto a shape to connect it.
+- Hold **Space** and drag to pan, pinch to zoom and press **0** to fit. Find tool keys in **Settings → Shortcuts → Drawing**.
+- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Use `![Sketch|480](assets/sketch.excalidraw)` for a 480 px preview. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
 - Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
 
 **Writing**

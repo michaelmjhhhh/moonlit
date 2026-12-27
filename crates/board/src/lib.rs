@@ -23,6 +23,11 @@ use std::{
     path::Path,
     sync::{Arc, LazyLock},
 };
+mod edit;
+mod geometry;
+pub use edit::*;
+pub use geometry::*;
+
 pub const EMPTY: &str = r##"{"type":"excalidraw","version":2,"source":"https://github.com/michaelmjhhhh/moonlit","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
 pub fn is_board(path: &Path) -> bool {
     path.extension()
@@ -39,6 +44,8 @@ pub enum Shape {
     Arrow,
     Line,
     Pen,
+    Sticky,
+    Frame,
 }
 struct Metrics;
 impl Measure for Metrics {
@@ -59,15 +66,17 @@ struct Source {
     raw: Value,
     original: Arc<Vec<Element>>,
     positions: HashMap<String, usize>,
-    files: std::collections::BTreeMap<String, quiet_board::board::types::FileData>,
+
     background: String,
 }
 #[derive(Clone)]
 pub struct Drawing {
     source: Arc<Source>,
+    files: Arc<std::collections::BTreeMap<String, quiet_board::board::types::FileData>>,
     elements: Arc<Vec<Element>>,
     bounds: Arc<Vec<Rect>>,
     readonly: bool,
+    transparent: bool,
 }
 pub struct Undo {
     len: usize,
@@ -102,43 +111,6 @@ impl Drawing {
         self.replace(elements);
         self.changes_since(&old).expect("nonempty drawing edit")
     }
-    pub fn can_resize(&self, id: &str) -> bool {
-        self.elements.iter().any(|e| {
-            e.id == id
-                && !e.is_deleted
-                && e.angle == 0.
-                && e.container_id().is_none()
-                && !e.is_linear()
-                && e.width > 0.
-                && e.height > 0.
-        })
-    }
-    pub fn resize(&mut self, id: &str, delta: Point) {
-        use quiet_board::board::{
-            handles::HandleType,
-            resize::{SingleOpts, resize_single_element},
-        };
-        let Some(e) = self.elements.iter().find(|e| e.id == id) else {
-            return;
-        };
-        let mut scene = Scene::new((*self.elements).clone());
-        resize_single_element(
-            (e.width + delta[0]).max(8.),
-            (e.height + delta[1]).max(8.),
-            id,
-            e,
-            &array_to_map(&self.elements),
-            &mut scene,
-            HandleType::Se,
-            SingleOpts {
-                maintain_aspect_ratio: e.is_text() || e.image().is_some(),
-                resize_from_center: false,
-            },
-            &Metrics,
-            &NoBindingHooks,
-        );
-        self.replace(scene.elements_including_deleted().to_vec());
-    }
     pub fn parse(text: &str) -> Result<Self, String> {
         let raw: Value =
             serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
@@ -170,12 +142,14 @@ impl Drawing {
                 raw,
                 original: elements.clone(),
                 positions,
-                files,
+
                 background,
             }),
+            files: Arc::new(files),
             elements: Default::default(),
             bounds: Default::default(),
             readonly,
+            transparent: false,
         };
         d.set_elements(elements);
         Ok(d)
@@ -188,35 +162,40 @@ impl Drawing {
             return Err("Unsupported drawing format".into());
         }
         let mut raw = self.source.raw.clone();
-        let current = array_to_map(&self.elements);
-        let records = raw["elements"].as_array_mut().ok_or("Invalid drawing")?;
-        records.retain_mut(|record| {
-            let Some(id) = record["id"].as_str() else {
-                return true;
-            };
-            let Some(&index) = self.source.positions.get(id) else {
-                return true;
-            };
-            let old = &self.source.original[index];
-            let Some(&e) = current.get(id) else {
-                return old.is_deleted;
-            };
-            if e.is_deleted && !old.is_deleted {
-                return false;
+        let mut records: HashMap<_, _> =
+            std::mem::take(raw["elements"].as_array_mut().ok_or("Invalid drawing")?)
+                .into_iter()
+                .filter_map(|record| Some((record["id"].as_str()?.to_owned(), record)))
+                .collect();
+        let mut ordered = Vec::new();
+        for e in self.elements.iter() {
+            if let Some(index) = self.source.positions.get(&e.id) {
+                let old = &self.source.original[*index];
+                if e.is_deleted && !old.is_deleted {
+                    continue;
+                }
+                let mut record = records.remove(&e.id).ok_or("Invalid drawing element")?;
+                if e != old {
+                    patch_record(&mut record, &element_to_value(old), &element_to_value(e));
+                }
+                ordered.push(record);
+            } else if !e.is_deleted {
+                ordered.push(element_to_value(e));
             }
-            if e != old {
-                let before = element_to_value(old);
-                let after = element_to_value(e);
-                patch_record(record, &before, &after);
+            if !e.is_deleted
+                && let Some(id) = e.image().and_then(|im| im.file_id.as_ref())
+                && raw["files"].get(id).is_none()
+                && let Some(file) = self.files.get(id)
+            {
+                if !raw["files"].is_object() {
+                    raw["files"] = serde_json::json!({});
+                }
+                raw["files"][id] =
+                    serde_json::from_str(&quiet_board::board::json::file_to_json(file))
+                        .map_err(|e| e.to_string())?;
             }
-            true
-        });
-        records.extend(
-            self.elements
-                .iter()
-                .filter(|e| !e.is_deleted && !self.source.positions.contains_key(&e.id))
-                .map(element_to_value),
-        );
+        }
+        raw["elements"] = Value::Array(ordered);
         serde_json::to_string_pretty(&raw)
             .map(|s| s + "\n")
             .map_err(|e| e.to_string())
@@ -277,7 +256,7 @@ impl Drawing {
             ignore: Some(&ignore),
             include_stroke: true,
         };
-        elements_overlapping_bbox_with_bounds(
+        let selected = elements_overlapping_bbox_with_bounds(
             &self.elements,
             &array_to_map(&self.elements),
             &query,
@@ -285,7 +264,8 @@ impl Drawing {
         )
         .into_iter()
         .map(|e| e.id.clone())
-        .collect()
+        .collect();
+        self.expand_groups(&selected)
     }
 
     pub fn selected_bounds<'a>(
@@ -351,10 +331,14 @@ impl Drawing {
         id
     }
     pub fn draw(&mut self, kind: Shape, points: &[Point]) -> String {
+        self.draw_with(kind, points, &Style::default(), 1.)
+    }
+    pub fn draw_with(&mut self, kind: Shape, points: &[Point], style: &Style, zoom: f64) -> String {
         let [x, y] = points[0];
         let [a, b] = *points.last().unwrap();
         let mut o = ElementOpts::at(x, y);
-        let line = vec![[0., 0.], [a - x, b - y]];
+        style.configure(&mut o);
+        let line = points.iter().map(|p| [p[0] - x, p[1] - y]).collect();
         o.width = (a - x).abs();
         o.height = (b - y).abs();
         let e = match kind {
@@ -377,17 +361,39 @@ impl Drawing {
             _ => {
                 o.x = x.min(a);
                 o.y = y.min(b);
-                new_element(
-                    match kind {
-                        Shape::Ellipse => ElementType::Ellipse,
-                        Shape::Diamond => ElementType::Diamond,
-                        _ => ElementType::Rectangle,
-                    },
-                    o,
-                )
+                match kind {
+                    Shape::Sticky => {
+                        if o.background_color == "transparent" {
+                            o.background_color = "#ffec99".into();
+                        }
+                        o.stroke_color = "transparent".into();
+                        o.roughness = 0.;
+                        o.fill_style = FillStyle::Solid;
+                        new_element(ElementType::Rectangle, o)
+                    }
+                    Shape::Frame => new_frame_element(o, None),
+                    _ => new_element(
+                        match kind {
+                            Shape::Ellipse => ElementType::Ellipse,
+                            Shape::Diamond => ElementType::Diamond,
+                            _ => ElementType::Rectangle,
+                        },
+                        o,
+                    ),
+                }
             }
         };
-        self.add(e)
+        let id = self.add(e);
+        if kind == Shape::Arrow {
+            self.attach(&id, points[0], true, zoom);
+            self.attach(&id, *points.last().unwrap(), false, zoom);
+        }
+        if kind == Shape::Frame {
+            self.capture_frame(&id);
+        } else {
+            self.join_frame(&id);
+        }
+        id
     }
     pub fn text(&self, id: &str) -> Option<&str> {
         self.elements
@@ -459,7 +465,7 @@ impl Drawing {
             None,
             &NoBindingHooks,
         );
-        self.replace(scene.elements_including_deleted().to_vec());
+        self.replace(scene.into_elements());
     }
     pub fn delete(&mut self, selected: Selection) {
         let a = AppState {
@@ -480,7 +486,15 @@ impl Drawing {
         let k = scale.min(3072. / longest);
         let w = ((r - x) * k).ceil() as u32;
         let h = ((b - y) * k).ceil() as u32;
-        let mut pix = tiny_skia::Pixmap::new(w, h)?;
+        let pix = self.pixmap(area, k, w, h, dark)?;
+        let mut data = pix.take();
+        for px in data.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
+    }
+    fn svg(&self, area: Rect, dark: bool) -> String {
+        let [x, y, r, b] = area;
         let visible: Vec<_> = self
             .elements
             .iter()
@@ -494,17 +508,22 @@ impl Drawing {
             })
             .map(|(e, _)| e.clone())
             .collect();
-        let svg = export_to_svg(
+        export_to_svg(
             visible,
-            &self.source.files,
+            &self.files,
             &Metrics,
             &SvgExportOpts {
                 area: Some(area),
+                paint_background: !self.transparent,
                 background: self.source.background.clone(),
                 dark,
                 ..Default::default()
             },
-        );
+        )
+    }
+    fn pixmap(&self, area: Rect, k: f64, w: u32, h: u32, dark: bool) -> Option<tiny_skia::Pixmap> {
+        let mut pix = tiny_skia::Pixmap::new(w, h)?;
+        let svg = self.svg(area, dark);
         static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
@@ -529,11 +548,7 @@ impl Drawing {
             tiny_skia::Transform::from_scale(k as f32, k as f32),
             &mut pix.as_mut(),
         );
-        let mut data = pix.take();
-        for px in data.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
-        Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
+        Some(pix)
     }
 }
 
