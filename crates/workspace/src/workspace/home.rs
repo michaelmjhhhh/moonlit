@@ -18,10 +18,11 @@ use gpui_kit::component::empty::{
 };
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Corners, Entity, FocusHandle,
     Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -430,6 +431,7 @@ impl Render for FolderCard {
             papers,
         };
 
+        let hidden = crate::settings_file::hide_note_previews(cx);
         let back_pose = pose.clone();
         let visible_papers = if self.snapshot.missing {
             0
@@ -441,7 +443,7 @@ impl Render for FolderCard {
             move |bounds, _, window, _| {
                 paint_back_plate(bounds.origin, &back_pose, palette, window);
                 for (ix, paper) in back_pose.papers[..visible_papers].iter().enumerate().rev() {
-                    paint_paper(bounds.origin, *paper, ix > 0, palette, window);
+                    paint_paper(bounds.origin, *paper, ix > 0 || hidden, palette, window);
                 }
             },
         )
@@ -452,7 +454,8 @@ impl Render for FolderCard {
         let paper_text_pad = rem * 0.75;
         let paper_title_size = rem * 0.78;
         let paper_body_size = rem * 0.64;
-        let paper_content = self.snapshot.latest_note.as_ref().map(|note| {
+        let preview = self.snapshot.latest_note.as_ref().filter(|_| !hidden);
+        let paper_content = preview.map(|note| {
             div()
                 .absolute()
                 .left(px(front_paper.cx - front_paper.w / 2.))
@@ -681,6 +684,7 @@ pub(super) struct HomeView {
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     active: bool,
+    hide_note_previews: bool,
     order: Vec<PathBuf>,
     cards: HashMap<PathBuf, Entity<FolderCard>>,
     card_size: Rc<Cell<(f32, f32)>>,
@@ -695,14 +699,31 @@ pub(super) struct HomeView {
 
 impl HomeView {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![recent_folders::observe_in(cx, |this, cx| {
+        let mut subscriptions = vec![recent_folders::observe_in(cx, |this, cx| {
             let new_paths = this.sync_cards(cx);
             if this.active && !new_paths.is_empty() {
                 this.scan_paths(new_paths, false, cx);
             }
             cx.notify();
         })];
+        subscriptions.push(crate::settings_file::observe(cx, |this, cx| {
+            let hidden = crate::settings_file::hide_note_previews(cx);
+            if this.hide_note_previews == hidden {
+                return;
+            }
+            this.hide_note_previews = hidden;
+            if hidden {
+                for card in this.cards.values() {
+                    card.update(cx, |card, cx| {
+                        card.snapshot.latest_note = None;
+                        cx.notify();
+                    });
+                }
+            }
+            this.refresh(cx);
+        }));
         let mut view = Self {
+            hide_note_previews: crate::settings_file::hide_note_previews(cx),
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             active: false,
@@ -835,6 +856,7 @@ impl HomeView {
         let cancel = Arc::new(AtomicBool::new(false));
         self.scan_cancel = Some(cancel.clone());
         let (tx, mut rx) = mpsc::unbounded();
+        let show_previews = !self.hide_note_previews;
         cx.background_spawn({
             let cancel = cancel.clone();
             async move {
@@ -842,7 +864,7 @@ impl HomeView {
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    let snapshot = scan_folder_preview_cancellable(&path, &cancel);
+                    let snapshot = scan_folder_preview_cancellable(&path, &cancel, show_previews);
                     if cancel.load(Ordering::Relaxed) {
                         break;
                     }
@@ -998,6 +1020,12 @@ impl Render for HomeView {
                     window.dispatch_action(Box::new(NewBoard), cx);
                 })
         };
+        let hidden = self.hide_note_previews;
+        let privacy_label = if hidden {
+            "Show note previews"
+        } else {
+            "Hide note previews"
+        };
         let header = div()
             .flex()
             .flex_wrap()
@@ -1013,7 +1041,38 @@ impl Render for HomeView {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Folders"),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child("Folders")
+                    .child(
+                        Button::new("home-privacy")
+                            .small()
+                            .ghost()
+                            .text_color(muted_fg)
+                            .icon(if hidden {
+                                AssetIcon::Eye
+                            } else {
+                                AssetIcon::EyeOff
+                            })
+                            .tooltip(privacy_label)
+                            .accessibility_label(privacy_label)
+                            .on_click(move |_, window, cx| {
+                                let result = crate::settings_file::try_update(cx, |settings| {
+                                    settings.hide_note_previews = !hidden;
+                                });
+                                if result.is_err() {
+                                    let message = if crate::settings_file::hide_note_previews(cx) == hidden {
+                                        "Couldn’t change note preview visibility."
+                                    } else if hidden {
+                                        "Couldn’t save this setting. Note previews may be hidden after restart."
+                                    } else {
+                                        "Couldn’t save this setting. Note previews may reappear after restart."
+                                    };
+                                    window.push_notification(Notification::error(message), cx);
+                                }
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -1774,7 +1833,11 @@ fn open_regular_nofollow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSnapshot {
+fn scan_folder_preview_cancellable(
+    path: &Path,
+    cancel: &AtomicBool,
+    show_previews: bool,
+) -> FolderSnapshot {
     let Ok(root_meta) = fs::symlink_metadata(path) else {
         return FolderSnapshot {
             missing: true,
@@ -1898,10 +1961,14 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         seeds[ix] = path_seed(note_path);
     }
 
-    let latest_note = state
-        .recent
-        .iter()
-        .find_map(|(_, note_path)| read_note_preview(note_path));
+    let latest_note = if show_previews {
+        state
+            .recent
+            .iter()
+            .find_map(|(_, note_path)| read_note_preview(note_path))
+    } else {
+        None
+    };
 
     FolderSnapshot {
         missing: false,
@@ -2180,7 +2247,7 @@ mod tests {
         fs::write(dir.0.join("sub/beta.md"), "# Beta\nLatest note body.").unwrap();
 
         let cancel = AtomicBool::new(false);
-        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel);
+        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel, true);
         assert!(!snapshot.missing);
         assert_eq!(snapshot.note_count, 2);
         let latest = snapshot.latest_note.expect("latest note");
@@ -2199,7 +2266,7 @@ mod tests {
         fs::write(cur.join("deep.md"), "# Deep\nBody").unwrap();
 
         let cancel = AtomicBool::new(false);
-        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel);
+        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel, true);
         assert!(!snapshot.missing);
         assert!(snapshot.truncated);
     }
@@ -2217,7 +2284,7 @@ mod tests {
         symlink(&secret, &link).unwrap();
 
         let cancel = AtomicBool::new(false);
-        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel);
+        let snapshot = scan_folder_preview_cancellable(&dir.0, &cancel, true);
         assert!(!snapshot.missing);
         assert_eq!(snapshot.note_count, 0);
         assert!(snapshot.latest_note.is_none());

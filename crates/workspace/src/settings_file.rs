@@ -17,6 +17,7 @@ const LEGACY_XDG_CONFIG_DIR: &str = "neon";
 pub(crate) struct Settings {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub(crate) appearance: Appearance,
+    pub(crate) hide_note_previews: bool,
     pub(crate) editor: PaneTypography,
     pub(crate) preview: PaneTypography,
     pub(crate) line_numbers: bool,
@@ -36,6 +37,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            hide_note_previews: false,
             editor: PaneTypography::default(),
             preview: PaneTypography::default(),
             line_numbers: false,
@@ -114,6 +116,11 @@ pub(crate) fn attachments_in_assets(cx: &App) -> bool {
         })
 }
 
+pub(crate) fn hide_note_previews(cx: &App) -> bool {
+    cx.try_global::<SettingsFile>()
+        .is_some_and(|file| file.settings.hide_note_previews)
+}
+
 pub(crate) fn vim_mode(cx: &App) -> bool {
     cx.try_global::<SettingsFile>()
         .is_some_and(|file| file.settings.vim_mode)
@@ -146,17 +153,29 @@ pub(crate) fn observe_in<T: 'static>(
 }
 
 pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    let _ = try_update(cx, change);
+}
+
+pub(crate) fn try_update(
+    cx: &mut App,
+    change: impl FnOnce(&mut Settings),
+) -> std::io::Result<()> {
     if !cx.has_global::<SettingsFile>() {
-        return;
+        return Err(std::io::Error::other("Settings unavailable"));
     }
-    let file = cx.global_mut::<SettingsFile>();
-    let before = file.settings.clone();
-    change(&mut file.settings);
-    if file.settings == before {
-        return;
-    }
-    if let Err(error) = write(&file.path, &file.settings) {
-        eprintln!("Couldn’t save settings to {}: {error}", file.path.display());
+    cx.global_mut::<SettingsFile>().apply(change)
+}
+
+impl SettingsFile {
+    fn apply(&mut self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings == before {
+            return Ok(());
+        }
+        write(&self.path, &self.settings).inspect_err(|error| {
+            eprintln!("Couldn’t save settings to {}: {error}", self.path.display());
+        })
     }
 }
 
@@ -354,11 +373,29 @@ mod tests {
     }
 
     #[test]
+    fn failed_save_keeps_note_previews_hidden_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        write(&path, &Settings::default()).unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        let mut file = SettingsFile {
+            path,
+            settings: Settings::default(),
+        };
+
+        let result = file.apply(|settings| settings.hide_note_previews = true);
+        assert!(result.is_err());
+        assert!(file.settings.hide_note_previews);
+        assert!(!read::<Settings>(&file.path).hide_note_previews);
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/settings.json");
         let settings = Settings {
             appearance: Appearance::Dark,
+            hide_note_previews: true,
             editor: PaneTypography {
                 font: Some("Menlo".into()),
                 size: Some(18),
