@@ -17,6 +17,7 @@ const LEGACY_XDG_CONFIG_DIR: &str = "neon";
 pub(crate) struct Settings {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub(crate) appearance: Appearance,
+    pub(crate) hide_note_previews: bool,
     pub(crate) editor: PaneTypography,
     pub(crate) preview: PaneTypography,
     pub(crate) line_numbers: bool,
@@ -36,6 +37,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            hide_note_previews: false,
             editor: PaneTypography::default(),
             preview: PaneTypography::default(),
             line_numbers: false,
@@ -112,6 +114,11 @@ pub(crate) fn attachments_in_assets(cx: &App) -> bool {
         .map_or(Settings::default().attachments_in_assets, |file| {
             file.settings.attachments_in_assets
         })
+}
+
+pub(crate) fn hide_note_previews(cx: &App) -> bool {
+    cx.try_global::<SettingsFile>()
+        .is_some_and(|file| file.settings.hide_note_previews)
 }
 
 pub(crate) fn vim_mode(cx: &App) -> bool {
@@ -359,6 +366,7 @@ mod tests {
         let path = dir.path().join("nested/settings.json");
         let settings = Settings {
             appearance: Appearance::Dark,
+            hide_note_previews: true,
             editor: PaneTypography {
                 font: Some("Menlo".into()),
                 size: Some(18),
