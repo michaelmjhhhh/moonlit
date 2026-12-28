@@ -128,7 +128,8 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
 - `chrome::divider_color`: `muted_foreground` at `0.22` opacity for sidebar switch dividers. Adjacent inactive tabs use a short vertical `input.border` separator.
 - `chrome::sidebar_icon_color`: `foreground` when selected, `sidebar_foreground` at `0.68` opacity otherwise.
 - On translucent sidebars, folder search and the Git commit box use `sidebar_accent` with a transparent resting border and a `ring` focus border. Inline rename keeps its input surface and adds a focused `ring` shadow at 16% opacity with 3px blur and 2px spread.
-- New File, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
+- Home places New Whiteboard next to New Note. Folder headers use the Shapes icon between New File and New Folder. Empty folders offer both file and whiteboard actions with text labels.
+- New File, New Whiteboard, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
 - `chrome::sunken_sidebar_bg`: `sidebar` at `0.78` (light) / `0.80` (dark) opacity on non-fullscreen macOS; opaque `sidebar` elsewhere.
 - Markdown preview (`blocks.rs`, `Palette::from_theme`):
   - `code_chip`: `foreground` at `4.5%` (light) / `9%` (dark), `code_chip_border`: `foreground` at `10%` / `14%`.

@@ -35,7 +35,7 @@ Groups, in this order:
 
 ### Added
 
-- Create, open and edit Excalidraw drawings in Moonlit. Press ⌘S to save changes to the original file.
+- Choose New Whiteboard on Home, in the folder sidebar or from the File menu to create an `.excalidraw` file. Press ⌘S to save changes in place.
 - Select shapes with a box or lasso, then move, resize, rotate, copy, group, lock or align them together.
 - Connect shapes with arrows that follow them, double-click to edit labels and use the palette to change colors, lines and fills.
 - Add sticky notes, frames and images, erase objects and export drawings as PNG or SVG.

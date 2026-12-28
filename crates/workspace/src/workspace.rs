@@ -2909,6 +2909,21 @@ impl Workspace {
                 )
                 .child(
                     crate::chrome::icon_button(
+                        "new-whiteboard",
+                        AssetIcon::Shapes,
+                        "New whiteboard…",
+                        &NewBoard,
+                        false,
+                        cx,
+                    )
+                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
+                    .disabled(self.is_busy())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_board(&NewBoard, window, cx)),
+                    ),
+                )
+                .child(
+                    crate::chrome::icon_button(
                         "new-folder",
                         AssetIcon::FolderPlus,
                         "New folder…",
@@ -2967,8 +2982,8 @@ impl Workspace {
         } else if self.folder_empty && !reading {
             sidebar_empty_state(
                 IconName::FileText,
-                "No Markdown files",
-                "Files ending in .md in this folder appear here.",
+                "No notes or whiteboards",
+                "Markdown and Excalidraw files in this folder appear here.",
             )
             .child(
                 crate::chrome::sidebar_action("new-file-empty", window)
@@ -2979,6 +2994,16 @@ impl Workspace {
                     .disabled(self.is_busy())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
+                    ),
+            )
+            .child(
+                crate::chrome::sidebar_action("new-whiteboard-empty", window)
+                    .small()
+                    .icon(AssetIcon::Shapes)
+                    .label("New Whiteboard…")
+                    .disabled(self.is_busy())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_board(&NewBoard, window, cx)),
                     ),
             )
             .into_any_element()

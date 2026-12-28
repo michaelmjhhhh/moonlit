@@ -33,7 +33,7 @@ use gpui_kit::{
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::{
-    NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
+    NewBoard, NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
 };
 use crate::KEY_CONTEXT as WORKSPACE_KEY_CONTEXT;
 use crate::folder::is_markdown;
@@ -974,8 +974,19 @@ impl Render for HomeView {
         let rem = window.rem_size();
         let rem_f = f32::from(rem);
 
+        let new_whiteboard = |id: &'static str| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(AssetIcon::Shapes)
+                .label("New Whiteboard…")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(NewBoard), cx);
+                })
+        };
         let header = div()
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
             .justify_between()
@@ -993,10 +1004,10 @@ impl Render for HomeView {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
-                    .h_7()
+                    .min_h_7()
                     .child(
                         Button::new("home-new-note")
                             .small()
@@ -1013,6 +1024,7 @@ impl Render for HomeView {
                                 window.dispatch_action(Box::new(NewTab), cx);
                             }),
                     )
+                    .child(new_whiteboard("home-new-whiteboard").text_color(muted_fg))
                     .child(
                         Button::new("home-open-folder")
                             .small()
@@ -1046,13 +1058,15 @@ impl Render for HomeView {
                         .title(EmptyTitle::new().child("No folders yet"))
                         .description(
                             EmptyDescription::new()
-                                .child("Open a folder to browse and organize your Markdown notes here."),
+                                .child("Open a folder to browse your notes and whiteboards."),
                         ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
+                        .flex_wrap()
+                        .justify_center()
                         .gap_2()
                         .child(
                             Button::new("home-empty-open-folder")
@@ -1073,7 +1087,8 @@ impl Render for HomeView {
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(NewTab), cx);
                                 }),
-                        ),
+                        )
+                        .child(new_whiteboard("home-empty-new-whiteboard")),
                 )
                 .into_any_element()
         } else {

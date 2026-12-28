@@ -98,6 +98,7 @@ gpui_kit::assets::icon_assets!(
         CircleQuestionMark,
         Columns2,
         FilePlus,
+        Shapes,
         FolderPlus,
         FolderX,
         GitBranch,

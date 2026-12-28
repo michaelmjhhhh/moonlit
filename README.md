@@ -32,7 +32,7 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 
 **Drawings**
 
-- Open an `.excalidraw` file or choose **File → New Drawing**. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
+- Open an `.excalidraw` file or choose **New Whiteboard…** on Home, in the folder sidebar or from the **File** menu. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
 - Press **Q** to keep drawing with the same tool. Hold **Shift** for a square, circle or constrained line. Click to place line or arrow points, then double-click or press **Enter** to finish. Drag an arrow endpoint onto a shape to connect it.
 - Press **N** to add a sticky note or double-click a shape to edit its label. **Enter** starts a new line. **⌘Enter** or **Esc** finishes editing.
 - With **Select (V)**, drag from empty space to draw a selection box. **Option**-drag from empty space to lasso, or from a shape to duplicate it. Hold **Shift** to extend the selection. Drag handles to resize or rotate.
