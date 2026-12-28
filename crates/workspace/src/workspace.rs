@@ -2060,6 +2060,15 @@ impl Workspace {
                         this.show_content(DocumentFile::saved(path, stamp), "", board, window, cx);
                         this.refresh_folder(&RefreshFolder, window, cx);
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        window.push_notification(
+                            Notification::error(format!(
+                                "“{}” already exists. Choose a different name.",
+                                file_name(&path)
+                            )),
+                            cx,
+                        );
+                    }
                     Err(error) => window.push_notification(
                         Notification::error(format!(
                             "Couldn’t create “{}”. {error}",

@@ -198,6 +198,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 
 - **Tab strip** uses a critically damped spring with a 300ms response and 0.004 tolerance. The tabs and new-tab button move together and stay to the right of both the title bar controls and the visible sidebar edge.
 - **Sidebar slide (`workspace.rs`):** `motion::Spring` — open `250ms`, close `210ms`, both with `epsilon = 0.004`. Sidebar content translates with `1.25rem` parallax and fades across progress `0.18..0.78`; `plane_shadow` peaks at midpoint (`4 * s * (1 - s)`).
+- Home folder cards count notes and whiteboards. Mixed folders show the total as documents. Both types contribute to the paper stack, and only Markdown supplies preview text.
 - **Home folder cards (`home.rs`):** Damped 1D springs (`open` k=260 d=21, staggered `papers` k=320/230/170 d=21/18/15.5, press `dip` k=520 d=15). Respect reduced-motion / non-animated settlement.
 
 ## 6. Typography

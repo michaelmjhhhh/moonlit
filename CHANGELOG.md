@@ -52,6 +52,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Count whiteboards on Home folder cards and show a clear message when a new file name is already in use.
 - Keep shortcuts from changing a drawing while its menu is open.
 - Restore drawing zoom and font size shortcuts on Mac keyboards that send punctuation when Shift is held.
 - Keep both the new image and your text when an image finishes loading while you edit a label.
