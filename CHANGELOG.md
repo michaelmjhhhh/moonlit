@@ -52,6 +52,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Keep shortcuts from changing a drawing while its menu is open.
 - Restore drawing zoom and font size shortcuts on Mac keyboards that send punctuation when Shift is held.
 - Keep both the new image and your text when an image finishes loading while you edit a label.
 - Undo a drawing reload to recover unsaved changes, including images, after choosing the file’s version.

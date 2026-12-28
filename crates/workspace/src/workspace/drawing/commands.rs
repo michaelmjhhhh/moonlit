@@ -193,7 +193,7 @@ impl BoardView {
             }
             return;
         }
-        if m.platform || m.control || m.alt {
+        if !self.focus.is_focused(window) || m.platform || m.control || m.alt {
             return;
         }
         match key {

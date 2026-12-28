@@ -1523,6 +1523,24 @@ impl BoardView {
         }
     }
 }
+fn canvas_action<A: 'static>(
+    cx: &Context<BoardView>,
+    run: impl Fn(&mut BoardView, &mut Window, &mut Context<BoardView>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |view, _, window, cx| {
+        if view.focus.is_focused(window) {
+            run(view, window, cx);
+        }
+    })
+}
+
+fn canvas_edit<A: 'static>(
+    cx: &Context<BoardView>,
+    edit: Edit,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    canvas_action(cx, move |v, _, cx| v.run(edit, cx))
+}
+
 impl Render for BoardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
@@ -1678,46 +1696,66 @@ impl Render for BoardView {
             .overflow_hidden()
             .track_focus(&self.focus)
             .key_context("Drawing")
-            .on_action(cx.listener(|v, _: &ZoomIn, _, cx| v.step_zoom(true, cx)))
-            .on_action(cx.listener(|v, _: &ZoomOut, _, cx| v.step_zoom(false, cx)))
-            .on_action(cx.listener(|v, _: &ResetZoom, _, cx| v.reset_zoom(cx)))
-            .on_action(cx.listener(|v, _: &input::Undo, _, cx| v.history(false, cx)))
-            .on_action(cx.listener(|v, _: &input::Redo, _, cx| v.history(true, cx)))
-            .on_action(cx.listener(|v, _: &input::Copy, _, cx| v.copy(false, cx)))
-            .on_action(cx.listener(|v, _: &input::Cut, _, cx| v.copy(true, cx)))
-            .on_action(cx.listener(|v, _: &input::Paste, w, cx| v.paste(w, cx)))
-            .on_action(cx.listener(|v, _: &input::SelectAll, _, cx| {
+            .on_action(canvas_action::<ZoomIn>(cx, |v, _, cx| {
+                v.step_zoom(true, cx)
+            }))
+            .on_action(canvas_action::<ZoomOut>(cx, |v, _, cx| {
+                v.step_zoom(false, cx)
+            }))
+            .on_action(canvas_action::<ResetZoom>(cx, |v, _, cx| v.reset_zoom(cx)))
+            .on_action(canvas_action::<input::Undo>(cx, |v, _, cx| {
+                v.history(false, cx)
+            }))
+            .on_action(canvas_action::<input::Redo>(cx, |v, _, cx| {
+                v.history(true, cx)
+            }))
+            .on_action(canvas_action::<input::Copy>(cx, |v, _, cx| {
+                v.copy(false, cx)
+            }))
+            .on_action(canvas_action::<input::Cut>(cx, |v, _, cx| v.copy(true, cx)))
+            .on_action(canvas_action::<input::Paste>(cx, Self::paste))
+            .on_action(canvas_action::<input::SelectAll>(cx, |v, _, cx| {
                 v.pick(Tool::Select, cx);
                 v.selected = v.drawing.select_all();
                 cx.notify()
             }))
-            .on_action(cx.listener(|v, _: &DuplicateDrawing, _, cx| v.run(Edit::Duplicate, cx)))
-            .on_action(cx.listener(|v, _: &GroupDrawing, _, cx| v.run(Edit::Group, cx)))
-            .on_action(cx.listener(|v, _: &UngroupDrawing, _, cx| v.run(Edit::Ungroup, cx)))
-            .on_action(cx.listener(|v, _: &LockDrawing, _, cx| v.run(Edit::Lock, cx)))
-            .on_action(cx.listener(|v, _: &BoardForward, _, cx| v.run(Edit::Forward, cx)))
-            .on_action(cx.listener(|v, _: &BoardBackward, _, cx| v.run(Edit::Backward, cx)))
-            .on_action(cx.listener(|v, _: &BoardFront, _, cx| v.run(Edit::Front, cx)))
-            .on_action(cx.listener(|v, _: &BoardBack, _, cx| v.run(Edit::Back, cx)))
-            .on_action(cx.listener(|v, _: &BoardFlipH, _, cx| v.run(Edit::FlipH, cx)))
-            .on_action(cx.listener(|v, _: &BoardFlipV, _, cx| v.run(Edit::FlipV, cx)))
-            .on_action(cx.listener(|v, _: &BoardLeft, _, cx| v.run(Edit::Left, cx)))
-            .on_action(cx.listener(|v, _: &BoardRight, _, cx| v.run(Edit::Right, cx)))
-            .on_action(cx.listener(|v, _: &BoardTop, _, cx| v.run(Edit::Top, cx)))
-            .on_action(cx.listener(|v, _: &BoardBottom, _, cx| v.run(Edit::Bottom, cx)))
-            .on_action(cx.listener(|v, _: &BoardDistributeX, _, cx| v.run(Edit::DistributeX, cx)))
-            .on_action(cx.listener(|v, _: &BoardDistributeY, _, cx| v.run(Edit::DistributeY, cx)))
-            .on_action(cx.listener(|v, _: &BoardGrowFont, _, cx| v.run(Edit::GrowFont, cx)))
-            .on_action(cx.listener(|v, _: &BoardShrinkFont, _, cx| v.run(Edit::ShrinkFont, cx)))
-            .on_action(cx.listener(|v, _: &BoardCopyStyle, _, cx| v.copy_style(cx)))
-            .on_action(cx.listener(|v, _: &BoardPasteStyle, _, cx| v.paste_style(cx)))
-            .on_action(cx.listener(|v, _: &BoardPlain, w, cx| v.paste_mode(true, w, cx)))
-            .on_action(cx.listener(|v, _: &BoardSnap, _, cx| v.toggle_snap(cx)))
-            .on_action(cx.listener(|v, _: &BoardGrid, _, cx| v.toggle_grid(cx)))
-            .on_action(cx.listener(|v, _: &BoardFit, _, cx| v.fit(cx)))
-            .on_action(cx.listener(|v, _: &BoardFocus, _, cx| v.fit_selected(false, cx)))
-            .on_action(cx.listener(|v, _: &BoardFill, _, cx| v.fit_selected(true, cx)))
-            .on_action(cx.listener(|v, _: &BoardReset, _, cx| v.reset_zoom(cx)))
+            .on_action(canvas_edit::<DuplicateDrawing>(cx, Edit::Duplicate))
+            .on_action(canvas_edit::<GroupDrawing>(cx, Edit::Group))
+            .on_action(canvas_edit::<UngroupDrawing>(cx, Edit::Ungroup))
+            .on_action(canvas_edit::<LockDrawing>(cx, Edit::Lock))
+            .on_action(canvas_edit::<BoardForward>(cx, Edit::Forward))
+            .on_action(canvas_edit::<BoardBackward>(cx, Edit::Backward))
+            .on_action(canvas_edit::<BoardFront>(cx, Edit::Front))
+            .on_action(canvas_edit::<BoardBack>(cx, Edit::Back))
+            .on_action(canvas_edit::<BoardFlipH>(cx, Edit::FlipH))
+            .on_action(canvas_edit::<BoardFlipV>(cx, Edit::FlipV))
+            .on_action(canvas_edit::<BoardLeft>(cx, Edit::Left))
+            .on_action(canvas_edit::<BoardRight>(cx, Edit::Right))
+            .on_action(canvas_edit::<BoardTop>(cx, Edit::Top))
+            .on_action(canvas_edit::<BoardBottom>(cx, Edit::Bottom))
+            .on_action(canvas_edit::<BoardDistributeX>(cx, Edit::DistributeX))
+            .on_action(canvas_edit::<BoardDistributeY>(cx, Edit::DistributeY))
+            .on_action(canvas_edit::<BoardGrowFont>(cx, Edit::GrowFont))
+            .on_action(canvas_edit::<BoardShrinkFont>(cx, Edit::ShrinkFont))
+            .on_action(canvas_action::<BoardCopyStyle>(cx, |v, _, cx| {
+                v.copy_style(cx)
+            }))
+            .on_action(canvas_action::<BoardPasteStyle>(cx, |v, _, cx| {
+                v.paste_style(cx)
+            }))
+            .on_action(canvas_action::<BoardPlain>(cx, |v, w, cx| {
+                v.paste_mode(true, w, cx)
+            }))
+            .on_action(canvas_action::<BoardSnap>(cx, |v, _, cx| v.toggle_snap(cx)))
+            .on_action(canvas_action::<BoardGrid>(cx, |v, _, cx| v.toggle_grid(cx)))
+            .on_action(canvas_action::<BoardFit>(cx, |v, _, cx| v.fit(cx)))
+            .on_action(canvas_action::<BoardFocus>(cx, |v, _, cx| {
+                v.fit_selected(false, cx)
+            }))
+            .on_action(canvas_action::<BoardFill>(cx, |v, _, cx| {
+                v.fit_selected(true, cx)
+            }))
+            .on_action(canvas_action::<BoardReset>(cx, |v, _, cx| v.reset_zoom(cx)))
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|v, e: &KeyUpEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "left" | "right" | "up" | "down") {
