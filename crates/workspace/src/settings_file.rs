@@ -153,17 +153,30 @@ pub(crate) fn observe_in<T: 'static>(
 }
 
 pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    let _ = try_update(cx, change);
+}
+
+/// Changes take effect in memory even when writing the settings file fails.
+pub(crate) fn try_update(
+    cx: &mut App,
+    change: impl FnOnce(&mut Settings),
+) -> std::io::Result<()> {
     if !cx.has_global::<SettingsFile>() {
-        return;
+        return Err(std::io::Error::other("Settings unavailable"));
     }
-    let file = cx.global_mut::<SettingsFile>();
-    let before = file.settings.clone();
-    change(&mut file.settings);
-    if file.settings == before {
-        return;
-    }
-    if let Err(error) = write(&file.path, &file.settings) {
-        eprintln!("Couldn’t save settings to {}: {error}", file.path.display());
+    cx.global_mut::<SettingsFile>().apply(change)
+}
+
+impl SettingsFile {
+    fn apply(&mut self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        let before = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings == before {
+            return Ok(());
+        }
+        write(&self.path, &self.settings).inspect_err(|error| {
+            eprintln!("Couldn’t save settings to {}: {error}", self.path.display());
+        })
     }
 }
 
@@ -358,6 +371,23 @@ mod tests {
                 .to_string_lossy()
                 .contains("migrating")
         }));
+    }
+
+    #[test]
+    fn failed_save_keeps_note_previews_hidden_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        write(&path, &Settings::default()).unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        let mut file = SettingsFile {
+            path,
+            settings: Settings::default(),
+        };
+
+        let result = file.apply(|settings| settings.hide_note_previews = true);
+        assert!(result.is_err());
+        assert!(file.settings.hide_note_previews);
+        assert!(!read::<Settings>(&file.path).hide_note_previews);
     }
 
     #[test]

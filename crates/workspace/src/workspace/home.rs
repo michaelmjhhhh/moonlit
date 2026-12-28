@@ -18,10 +18,11 @@ use gpui_kit::component::empty::{
 };
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Corners, Entity, FocusHandle,
     Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -1056,10 +1057,20 @@ impl Render for HomeView {
                             })
                             .tooltip(privacy_label)
                             .accessibility_label(privacy_label)
-                            .on_click(move |_, _, cx| {
-                                crate::settings_file::update(cx, |settings| {
+                            .on_click(move |_, window, cx| {
+                                let result = crate::settings_file::try_update(cx, |settings| {
                                     settings.hide_note_previews = !hidden;
                                 });
+                                if result.is_err() {
+                                    let message = if crate::settings_file::hide_note_previews(cx) == hidden {
+                                        "Couldn’t change note preview visibility."
+                                    } else if hidden {
+                                        "Couldn’t save this setting. Note previews may be hidden after restart."
+                                    } else {
+                                        "Couldn’t save this setting. Note previews may reappear after restart."
+                                    };
+                                    window.push_notification(Notification::error(message), cx);
+                                }
                             }),
                     ),
             )

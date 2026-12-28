@@ -35,7 +35,7 @@ Groups, in this order:
 
 ### Added
 
-- Click the eye beside Folders on Home to hide note titles and excerpts while keeping folders visible.
+- Click the eye beside Folders on Home to hide note titles and excerpts while keeping folders visible. Moonlit warns you if it can’t save this choice.
 - Choose New Whiteboard on Home, in the folder sidebar or from the File menu to create an `.excalidraw` file. Press ⌘S to save changes in place.
 - Select shapes with a box or lasso, then move, resize, rotate, copy, group, lock or align them together.
 - Connect shapes with arrows that follow them, double-click to edit labels and use the palette to change colors, lines and fills.
