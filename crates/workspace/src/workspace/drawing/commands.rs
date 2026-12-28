@@ -165,6 +165,9 @@ impl BoardView {
         }
     }
     pub(in crate::workspace) fn commit_text(&mut self, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
         let Some(edit) = self.editing.take() else {
             return;
         };

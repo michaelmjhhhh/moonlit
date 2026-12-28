@@ -764,7 +764,7 @@ impl Workspace {
                     this.folder_task = None;
                 } else {
                     this.load_task = None;
-                    this.set_editor_readonly(false, cx);
+                    this.set_editor_readonly(false, window, cx);
                 }
                 match path {
                     Some(ResolvedPath::Folder(path)) => {
@@ -795,7 +795,7 @@ impl Workspace {
         if folder_only {
             self.folder_task = Some(task);
         } else {
-            self.set_editor_readonly(true, cx);
+            self.set_editor_readonly(true, window, cx);
             self.load_task = Some(task);
         }
     }
@@ -837,12 +837,12 @@ impl Workspace {
                 Ok::<_, std::io::Error>((path, text, stamp, board))
             }
         });
-        self.set_editor_readonly(true, cx);
+        self.set_editor_readonly(true, window, cx);
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             this.update_in(cx, |this, window, cx| {
                 this.load_task = None;
-                this.set_editor_readonly(false, cx);
+                this.set_editor_readonly(false, window, cx);
                 match result {
                     Ok((path, _, _, _)) if this.has_open_file(&path) => {
                         this.select_note(path, target, window, cx);
@@ -928,12 +928,9 @@ impl Workspace {
         }
     }
 
-    fn set_editor_readonly(&self, readonly: bool, cx: &mut Context<Self>) {
+    fn set_editor_readonly(&self, readonly: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(board) = &self.tab().board {
-            board.update(cx, |v, cx| {
-                v.busy = readonly;
-                cx.notify()
-            });
+            board.update(cx, |v, cx| v.set_busy(readonly, window, cx));
         }
         self.tab()
             .editor_pane
@@ -1437,10 +1434,7 @@ impl Workspace {
         }
         if let Some(board) = self.tab().board.clone() {
             let revision = board.update(cx, |v, cx| {
-                v.finish_edit(cx);
-                if v.focus.contains_focused(window, cx) {
-                    v.focus.focus(window, cx);
-                }
+                v.finish_input(window, cx);
                 v.document_revision()
             });
             self.tabs[self.active_tab].document.set_drawing_revision(revision);
@@ -2044,12 +2038,12 @@ impl Workspace {
                 std::fs::canonicalize(path).map(|path| (path, stamp))
             }
         });
-        self.set_editor_readonly(true, cx);
+        self.set_editor_readonly(true, window, cx);
         self.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
             this.update_in(cx, |this, window, cx| {
                 this.load_task = None;
-                this.set_editor_readonly(false, cx);
+                this.set_editor_readonly(false, window, cx);
                 match result {
                     Ok((path, stamp)) => {
                         if new_tab {

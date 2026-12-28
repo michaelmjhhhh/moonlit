@@ -320,7 +320,7 @@ struct Gesture {
 pub(super) struct BoardView {
     pub(super) drawing: Drawing,
     pub(super) focus: FocusHandle,
-    pub(super) busy: bool,
+    busy: bool,
     tool: Tool,
     tool_locked: bool,
     previous_tool: Tool,
@@ -416,7 +416,20 @@ impl BoardView {
             t.discard(cx);
         }
     }
-    pub(super) fn finish_edit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn set_busy(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if busy && !self.busy {
+            self.finish_input(window, cx);
+        }
+        self.busy = busy;
+        cx.notify();
+    }
+    pub(super) fn finish_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_edit(cx);
+        if self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+    }
+    fn finish_edit(&mut self, cx: &mut Context<Self>) {
         self.nudge_start = None;
         self.finish_line(cx);
         self.commit_text(cx);
@@ -1083,7 +1096,7 @@ impl BoardView {
         let delta = minus(g.current, g.start);
         let selection = self.selected.clone();
         match g.kind {
-            GestureKind::Text(id) => {
+            GestureKind::Text(id) if self.editable() => {
                 if delta[0].abs() * self.zoom > board::TEXT_AUTOWRAP_THRESHOLD {
                     let mut at = g.start;
                     at[0] = g.start[0].min(p[0]);
@@ -1144,7 +1157,7 @@ impl BoardView {
                 }
             }
             GestureKind::Lasso(..) => {}
-            GestureKind::Draw => {
+            GestureKind::Draw if self.editable() => {
                 let Tool::Draw(kind) = self.tool else { return };
                 if matches!(kind, Shape::Line | Shape::Arrow)
                     && (!moved || !self.polyline.is_empty())
@@ -1221,7 +1234,7 @@ impl BoardView {
         }
     }
     pub(super) fn finish_line(&mut self, cx: &mut Context<Self>) {
-        if self.polyline.is_empty() {
+        if self.polyline.is_empty() || !self.editable() {
             return;
         }
         let points = std::mem::take(&mut self.polyline);
