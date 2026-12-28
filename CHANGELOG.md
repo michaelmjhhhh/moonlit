@@ -52,6 +52,7 @@ Groups, in this order:
 
 ### Fixed
 
+- Render inline `<br>`, `<br/>` and `<br />` as line breaks in previews and exports, including table cells.
 - Keep unfinished labels and multi-point lines when another file starts loading.
 - Count whiteboards on Home folder cards and show a clear message when a new file name is already in use.
 - Keep shortcuts from changing a drawing while its menu is open.

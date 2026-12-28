@@ -1179,6 +1179,9 @@ impl<'a> BlockParser<'a> {
                 inline.push_source_text(&text, literal_prefix(self.source, range, &text));
             }
             Event::Code(code) | Event::InlineMath(code) => inline.push_code(&code),
+            Event::InlineHtml(html) if crate::inline::is_html_break(&html) => {
+                inline.push_hard_break()
+            }
             Event::InlineHtml(html) => inline.push_code(&html),
             Event::FootnoteReference(label) => {
                 let number = self.footnote_number(&label);
