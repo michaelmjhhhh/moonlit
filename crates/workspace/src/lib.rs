@@ -190,6 +190,19 @@ pub fn init(cx: &mut App) {
     })
     .detach();
     markdown_preview::init(cx);
+    #[cfg(target_os = "macos")]
+    {
+        // EXTERNAL(gpui): macOS reports shifted punctuation as the resulting character without Shift.
+        let drawing = Some("Drawing && !Input && !Menu");
+        cx.bind_keys([
+            KeyBinding::new("!", workspace::drawing::BoardFit, drawing),
+            KeyBinding::new("@", workspace::drawing::BoardFocus, drawing),
+            KeyBinding::new("#", workspace::drawing::BoardFill, drawing),
+            KeyBinding::new(")", workspace::drawing::BoardReset, drawing),
+            KeyBinding::new("secondary->", workspace::drawing::BoardGrowFont, drawing),
+            KeyBinding::new("secondary-<", workspace::drawing::BoardShrinkFont, drawing),
+        ]);
+    }
     cx.bind_keys([
         KeyBinding::new(
             "secondary-c",
