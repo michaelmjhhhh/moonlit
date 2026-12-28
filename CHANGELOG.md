@@ -33,6 +33,14 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-28
+
+### Highlights
+
+- Create, edit, embed and export `.excalidraw` whiteboards directly in Moonlit.
+- Hide note titles and excerpts on Home folder cards with the eye toggle beside Folders.
+- Render inline `<br>` tags as line breaks in previews and exports.
+
 ### Added
 
 - Click the eye beside Folders on Home to hide note titles and excerpts while keeping folders visible. Moonlit warns you if it can’t save this choice.
