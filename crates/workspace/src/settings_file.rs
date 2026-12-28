@@ -156,7 +156,6 @@ pub(crate) fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let _ = try_update(cx, change);
 }
 
-/// Changes take effect in memory even when writing the settings file fails.
 pub(crate) fn try_update(
     cx: &mut App,
     change: impl FnOnce(&mut Settings),
