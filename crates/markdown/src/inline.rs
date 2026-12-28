@@ -284,6 +284,16 @@ impl InlineBuilder {
     }
 }
 
+pub(crate) fn is_html_break(html: &str) -> bool {
+    let Some(tag) = html.strip_prefix('<').and_then(|s| s.strip_suffix('>')) else {
+        return false;
+    };
+    tag.strip_suffix('/')
+        .unwrap_or(tag)
+        .trim_ascii_end()
+        .eq_ignore_ascii_case("br")
+}
+
 // EXTERNAL(pulldown-cmark): Emits entities as standalone text events (`&`..`;`) and strips escape backslashes so escaped text starts right after `\`.
 pub(crate) fn literal_prefix(source: &str, range: Range<usize>, text: &str) -> usize {
     let bytes = source.as_bytes();

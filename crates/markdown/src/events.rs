@@ -288,6 +288,7 @@ impl<'a> Piece<'a> {
             _ => 0,
         };
         let event = match event {
+            Event::InlineHtml(html) if crate::inline::is_html_break(&html) => Event::HardBreak,
             Event::Start(Tag::Link {
                 link_type: link_type @ LinkType::WikiLink { .. },
                 dest_url,
