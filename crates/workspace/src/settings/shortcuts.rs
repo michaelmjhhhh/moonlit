@@ -9,14 +9,13 @@ use markdown_preview::{
 
 use crate::workspace::folder_switcher::{OpenInNewWindow, RemoveFromList, TogglePinned};
 use crate::workspace::{
-    CloseSettings, CloseTab, CloseWindow, CopyEntry, CopyEntryPath, FixLintIssues,
-    FocusLeftPane, FocusRightPane, GoBack, GoForward, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
+    CloseSettings, CloseTab, CloseWindow, CopyEntry, CopyEntryPath, FixLintIssues, FocusLeftPane,
+    FocusRightPane, GoBack, GoForward, NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder,
     OpenSettings, PasteEntry, PreviousTab, Push, QuickOpen, Quit, RenameEntry, ReopenClosedTab,
-    ResetZoom, RevealEntry, Save,
-    SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges, ShowEditor, ShowFiles, ShowOutline,
-    ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder, ToggleBold,
-    ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers, ToggleSidebar, ToggleVimMode,
-    TrashEntry, ViewEntry, ZoomIn, ZoomOut,
+    ResetZoom, RevealEntry, Save, SaveAs, SelectNextMatch, SelectPreviousMatch, ShowChanges,
+    ShowEditor, ShowFiles, ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight,
+    SwitchFolder, ToggleBold, ToggleItalic, ToggleLineNumbers, ToggleRelativeLineNumbers,
+    ToggleSidebar, ToggleVimMode, TrashEntry, ViewEntry, ZoomIn, ZoomOut,
 };
 
 pub(super) struct Group {
@@ -41,7 +40,7 @@ struct ShortcutGroupSpec {
     rows: Vec<ShortcutRow>,
 }
 
-fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
+fn rows(cx: &App) -> [ShortcutGroupSpec; 11] {
     let row = |label: &'static str, actions: &[&dyn Action]| ShortcutRow {
         label,
         actions: actions.iter().map(|action| action.boxed_clone()).collect(),
@@ -55,6 +54,7 @@ fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
             actions: action.into_iter().collect(),
         }
     };
+    use crate::workspace::drawing::*;
     [
         ShortcutGroupSpec {
             title: "Moonlit",
@@ -179,6 +179,39 @@ fn rows(cx: &App) -> [ShortcutGroupSpec; 10] {
             ],
         },
         ShortcutGroupSpec {
+            title: "Drawing",
+            description: Some("While a drawing has focus."),
+            rows: vec![
+                row("Duplicate", &[&DuplicateDrawing]),
+                row("Group", &[&GroupDrawing]),
+                row("Ungroup", &[&UngroupDrawing]),
+                row("Lock", &[&LockDrawing]),
+                row("Bring forward", &[&BoardForward]),
+                row("Send backward", &[&BoardBackward]),
+                row("Bring to front", &[&BoardFront]),
+                row("Send to back", &[&BoardBack]),
+                row("Flip horizontal", &[&BoardFlipH]),
+                row("Flip vertical", &[&BoardFlipV]),
+                row("Align left", &[&BoardLeft]),
+                row("Align right", &[&BoardRight]),
+                row("Align top", &[&BoardTop]),
+                row("Align bottom", &[&BoardBottom]),
+                row("Distribute horizontally", &[&BoardDistributeX]),
+                row("Distribute vertically", &[&BoardDistributeY]),
+                row("Increase font size", &[&BoardGrowFont]),
+                row("Decrease font size", &[&BoardShrinkFont]),
+                row("Copy styles", &[&BoardCopyStyle]),
+                row("Paste styles", &[&BoardPasteStyle]),
+                row("Paste as plain text", &[&BoardPlain]),
+                row("Snap to objects", &[&BoardSnap]),
+                row("Show grid", &[&BoardGrid]),
+                row("Fit drawing", &[&BoardFit]),
+                row("Zoom to selection", &[&BoardFocus]),
+                row("Fit selection", &[&BoardFill]),
+                row("Reset zoom", &[&BoardReset]),
+            ],
+        },
+        ShortcutGroupSpec {
             title: "Preview",
             description: Some("While the preview has focus."),
             rows: vec![
@@ -200,7 +233,7 @@ pub(super) fn all(cx: &App) -> Vec<Group> {
     rows(cx)
         .into_iter()
         .filter_map(|group| {
-            let shortcuts: Vec<_> = group
+            let mut shortcuts: Vec<_> = group
                 .rows
                 .into_iter()
                 .filter_map(|row| {
@@ -226,6 +259,17 @@ pub(super) fn all(cx: &App) -> Vec<Group> {
                     })
                 })
                 .collect();
+            if group.title == "Drawing" {
+                shortcuts.extend(crate::workspace::drawing::shortcuts().map(|(label, keys)| {
+                    Shortcut {
+                        label,
+                        keys: keys
+                            .into_iter()
+                            .map(|key| vec![Keystroke::parse(key).unwrap()])
+                            .collect(),
+                    }
+                }));
+            }
             (!shortcuts.is_empty()).then_some(Group {
                 title: group.title,
                 description: group.description,

@@ -33,6 +33,45 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Choose New Whiteboard on Home, in the folder sidebar or from the File menu to create an `.excalidraw` file. Press ⌘S to save changes in place.
+- Select shapes with a box or lasso, then move, resize, rotate, copy, group, lock or align them together.
+- Connect shapes with arrows that follow them, double-click to edit labels and use the palette to change colors, lines and fills.
+- Add sticky notes, frames and images, erase objects and export drawings as PNG or SVG.
+- Hold Space to pan. Option-drag a shape to duplicate it or empty space to lasso objects.
+- Press Q to keep a tool active, click to add points to a line and press Enter to finish.
+- Snap to nearby objects or a grid, copy styles and flip selections. Find drawing keys in Settings → Shortcuts.
+- Embed a drawing with `![Sketch](sketch.excalidraw)`, set its width with `![Sketch|480](sketch.excalidraw)` and click the preview to edit the original.
+- Drag a drawing into a note to reference the original file, including drawings outside the current folder.
+
+### Changed
+
+- Open drawing styles with the palette button. The panel stays closed when you select or move shapes.
+- Edit labels directly on the canvas, drag to set text width and use Tab or Shift+Tab to adjust indentation.
+
+### Fixed
+
+- Keep unfinished labels and multi-point lines when another file starts loading.
+- Count whiteboards on Home folder cards and show a clear message when a new file name is already in use.
+- Keep shortcuts from changing a drawing while its menu is open.
+- Restore drawing zoom and font size shortcuts on Mac keyboards that send punctuation when Shift is held.
+- Keep both the new image and your text when an image finishes loading while you edit a label.
+- Undo a drawing reload to recover unsaved changes, including images, after choosing the file’s version.
+- Keep imported shapes in place after reopening, preserve grid settings and respect photo orientation.
+- Keep pasted images after reopening a drawing and let active drags finish before inserting images.
+- Include unfinished lines and arrows when exporting PNG or SVG.
+- Rewrap arrow labels and preview attached connectors while dragging frames.
+- Remove faint gray lines that appeared behind shapes while dragging them.
+- Skip shapes that collapse to a point when snapped to the grid.
+- Refresh only the drawings that changed in Markdown previews.
+- Keep text visible in imported SVGs and include bundled drawing fonts in SVG exports.
+- Protect existing exports when Moonlit adds a filename extension.
+
+### Performance
+
+- Keep shapes and their labels under the pointer when dragging, even with arrows attached.
+
 ## [0.37.0] - 2026-12-26
 
 ### Highlights

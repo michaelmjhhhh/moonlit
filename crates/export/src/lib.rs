@@ -85,6 +85,27 @@ pub fn export(
     }
 }
 
+pub fn write_drawing(path: &Path, bytes: &[u8], allow_replace: bool) -> Result<()> {
+    if allow_replace {
+        return write_atomically(path, bytes);
+    }
+    // EXTERNAL(macos): The save dialog confirms replacement only for the exact filename the user chose.
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path).with_context(|| {
+        format!(
+            "Couldn’t create {}. Choose an unused name or select the existing file to replace it.",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp = temp_path_beside(path)?;
     let result = (|| {
@@ -158,6 +179,18 @@ pub(crate) fn is_xml_char(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appended_drawing_extension_never_overwrites_an_existing_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.svg");
+        write_drawing(&path, b"first", false).unwrap();
+        assert!(write_drawing(&path, b"second", false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_drawing(&path, b"confirmed", true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"confirmed");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn writes_atomically_and_replaces_existing_files() {

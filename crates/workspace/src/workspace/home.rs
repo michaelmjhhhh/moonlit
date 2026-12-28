@@ -33,7 +33,7 @@ use gpui_kit::{
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::{
-    NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
+    NewBoard, NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
 };
 use crate::KEY_CONTEXT as WORKSPACE_KEY_CONTEXT;
 use crate::folder::is_markdown;
@@ -74,8 +74,37 @@ pub(super) struct FolderSnapshot {
     pub(super) missing: bool,
     pub(super) truncated: bool,
     pub(super) note_count: usize,
+    whiteboard_count: usize,
     pub(super) latest_note: Option<NotePreview>,
     pub(super) paper_seeds: [u64; PAPERS],
+}
+
+impl FolderSnapshot {
+    fn document_count(&self) -> usize {
+        self.note_count + self.whiteboard_count
+    }
+
+    fn count_label(&self) -> SharedString {
+        if self.missing {
+            return "Unavailable".into();
+        }
+        let count = self.document_count();
+        if self.truncated && count == 0 {
+            return "Large folder".into();
+        }
+        let noun = match (self.note_count, self.whiteboard_count) {
+            (_, 0) => "note",
+            (0, _) => "whiteboard",
+            _ => "document",
+        };
+        let suffix = if self.truncated { "+" } else { "" };
+        let plural = if count == 1 && !self.truncated {
+            ""
+        } else {
+            "s"
+        };
+        format!("{}{suffix} {noun}{plural}", format_count(count)).into()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -333,22 +362,7 @@ impl FolderCard {
         if !changed {
             return;
         }
-        self.count_text = if snapshot.missing {
-            "Unavailable".into()
-        } else if snapshot.truncated {
-            if snapshot.note_count == 0 {
-                "Large folder".into()
-            } else {
-                format!("{}+ notes", format_count(snapshot.note_count)).into()
-            }
-        } else {
-            let count = format_count(snapshot.note_count);
-            if snapshot.note_count == 1 {
-                format!("{count} note").into()
-            } else {
-                format!("{count} notes").into()
-            }
-        };
+        self.count_text = snapshot.count_label();
         self.a11y_label = SharedString::from(format!(
             "{}, {}",
             folder_display_name(&self.path),
@@ -420,7 +434,7 @@ impl Render for FolderCard {
         let visible_papers = if self.snapshot.missing {
             0
         } else {
-            self.snapshot.note_count.min(PAPERS)
+            self.snapshot.document_count().min(PAPERS)
         };
         let back_canvas = canvas(
             |_, _, _| {},
@@ -974,8 +988,19 @@ impl Render for HomeView {
         let rem = window.rem_size();
         let rem_f = f32::from(rem);
 
+        let new_whiteboard = |id: &'static str| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(AssetIcon::Shapes)
+                .label("New Whiteboard…")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(NewBoard), cx);
+                })
+        };
         let header = div()
             .flex()
+            .flex_wrap()
             .flex_none()
             .items_center()
             .justify_between()
@@ -993,10 +1018,10 @@ impl Render for HomeView {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
-                    .h_7()
+                    .min_h_7()
                     .child(
                         Button::new("home-new-note")
                             .small()
@@ -1013,6 +1038,7 @@ impl Render for HomeView {
                                 window.dispatch_action(Box::new(NewTab), cx);
                             }),
                     )
+                    .child(new_whiteboard("home-new-whiteboard").text_color(muted_fg))
                     .child(
                         Button::new("home-open-folder")
                             .small()
@@ -1046,13 +1072,15 @@ impl Render for HomeView {
                         .title(EmptyTitle::new().child("No folders yet"))
                         .description(
                             EmptyDescription::new()
-                                .child("Open a folder to browse and organize your Markdown notes here."),
+                                .child("Open a folder to browse your notes and whiteboards."),
                         ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
+                        .flex_wrap()
+                        .justify_center()
                         .gap_2()
                         .child(
                             Button::new("home-empty-open-folder")
@@ -1073,7 +1101,8 @@ impl Render for HomeView {
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(Box::new(NewTab), cx);
                                 }),
-                        ),
+                        )
+                        .child(new_whiteboard("home-empty-new-whiteboard")),
                 )
                 .into_any_element()
         } else {
@@ -1749,29 +1778,23 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
     let Ok(root_meta) = fs::symlink_metadata(path) else {
         return FolderSnapshot {
             missing: true,
-            truncated: false,
-            note_count: 0,
-            latest_note: None,
             paper_seeds: default_seeds(path),
+            ..Default::default()
         };
     };
     if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
         return FolderSnapshot {
             missing: true,
-            truncated: false,
-            note_count: 0,
-            latest_note: None,
             paper_seeds: default_seeds(path),
+            ..Default::default()
         };
     }
 
     let Ok(root_entries) = fs::read_dir(path) else {
         return FolderSnapshot {
             missing: true,
-            truncated: false,
-            note_count: 0,
-            latest_note: None,
             paper_seeds: default_seeds(path),
+            ..Default::default()
         };
     };
 
@@ -1780,6 +1803,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         visited: usize,
         truncated: bool,
         note_count: usize,
+        whiteboard_count: usize,
         recent: Vec<(SystemTime, PathBuf)>,
     }
 
@@ -1810,6 +1834,8 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
             }
             if kind.is_dir() {
                 walk(&entry.path(), depth + 1, state);
+            } else if kind.is_file() && board::is_board(Path::new(&name)) {
+                state.whiteboard_count += 1;
             } else if kind.is_file() && is_markdown(Path::new(&name)) {
                 state.note_count += 1;
                 let file_path = entry.path();
@@ -1848,6 +1874,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         visited: 0,
         truncated: false,
         note_count: 0,
+        whiteboard_count: 0,
         recent: Vec::new(),
     };
     walk_entries(root_entries, 0, &mut state);
@@ -1856,6 +1883,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
             missing: false,
             truncated: true,
             note_count: state.note_count,
+            whiteboard_count: state.whiteboard_count,
             latest_note: None,
             paper_seeds: default_seeds(path),
         };
@@ -1879,6 +1907,7 @@ fn scan_folder_preview_cancellable(path: &Path, cancel: &AtomicBool) -> FolderSn
         missing: false,
         truncated: state.truncated,
         note_count: state.note_count,
+        whiteboard_count: state.whiteboard_count,
         latest_note,
         paper_seeds: seeds,
     }

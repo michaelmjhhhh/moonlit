@@ -167,7 +167,7 @@ impl Workspace {
         let tab = &mut self.tabs[ix];
         let version = tab.text_version;
         tab.linted_version = Some(version);
-        if !settings.enabled {
+        if tab.board.is_some() || !settings.enabled {
             tab.lint_task = None;
             let editor = tab.editor.clone();
             mark(&editor, Vec::new(), cx);
@@ -214,7 +214,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_busy() {
+        if self.tab().board.is_some() || self.is_busy() {
             return;
         }
         if !crate::settings_file::lint_settings(cx).enabled {

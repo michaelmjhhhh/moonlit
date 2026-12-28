@@ -128,7 +128,8 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
 - `chrome::divider_color`: `muted_foreground` at `0.22` opacity for sidebar switch dividers. Adjacent inactive tabs use a short vertical `input.border` separator.
 - `chrome::sidebar_icon_color`: `foreground` when selected, `sidebar_foreground` at `0.68` opacity otherwise.
 - On translucent sidebars, folder search and the Git commit box use `sidebar_accent` with a transparent resting border and a `ring` focus border. Inline rename keeps its input surface and adds a focused `ring` shadow at 16% opacity with 3px blur and 2px spread.
-- New File, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
+- Home places New Whiteboard next to New Note. Folder headers use the Shapes icon between New File and New Folder. Empty folders offer both file and whiteboard actions with text labels.
+- New File, New Whiteboard, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
 - `chrome::sunken_sidebar_bg`: `sidebar` at `0.78` (light) / `0.80` (dark) opacity on non-fullscreen macOS; opaque `sidebar` elsewhere.
 - Markdown preview (`blocks.rs`, `Palette::from_theme`):
   - `code_chip`: `foreground` at `4.5%` (light) / `9%` (dark), `code_chip_border`: `foreground` at `10%` / `14%`.
@@ -197,6 +198,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 
 - **Tab strip** uses a critically damped spring with a 300ms response and 0.004 tolerance. The tabs and new-tab button move together and stay to the right of both the title bar controls and the visible sidebar edge.
 - **Sidebar slide (`workspace.rs`):** `motion::Spring` — open `250ms`, close `210ms`, both with `epsilon = 0.004`. Sidebar content translates with `1.25rem` parallax and fades across progress `0.18..0.78`; `plane_shadow` peaks at midpoint (`4 * s * (1 - s)`).
+- Home folder cards count notes and whiteboards. Mixed folders show the total as documents. Both types contribute to the paper stack, and only Markdown supplies preview text.
 - **Home folder cards (`home.rs`):** Damped 1D springs (`open` k=260 d=21, staggered `papers` k=320/230/170 d=21/18/15.5, press `dip` k=520 d=15). Respect reduced-motion / non-animated settlement.
 
 ## 6. Typography
@@ -255,3 +257,21 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 2. **No ad-hoc shadows.** Always call a named shadow helper from `crates/workspace/src/chrome.rs`. If a new elevation level is genuinely needed, add a helper in `chrome.rs` with tuned light and dark recipes and document it in Section 4.
 3. **Reuse chrome geometry constants.** Reference `chrome::label_size()`, `chrome::status_size()`, `chrome::SIDEBAR_*`, `chrome::TAB_HEIGHT_REMS`, `chrome::PANE_HEADER_REMS`, and `theme.radius` / `theme.radius_lg` instead of repeating pixel sizes.
 4. **Keep this doc in sync.** Any PR that changes `moonlit.json`, `chrome.rs`, window chrome geometry, derived theme mappings (`blocks.rs`, `mermaid.rs`, `history.rs`), or preview block tokens must update `docs/design-system.md` in the same change and verify both Moonlit Light and Moonlit Dark.
+
+## Native drawing tabs
+
+Drawing tabs fill the document pane. A centered tool strip sits above the canvas, with zoom at the lower left and history and deletion at the lower right. The strips use the theme’s popover surface, large radius and shared floating surface shadow. The selected tool uses the primary color with a 13% tint. Selection outlines and the live stroke preview use the same primary color. The drag selection rectangle uses a 10% primary fill. A multi-selection shows each element at 50% outline opacity and one solid outer outline. Square handles resize the selection. Round handles rotate shapes or edit line points. Smaller circles insert points. Alignment guides use the primary color and the eraser trail uses danger.
+
+The palette opens only from the palette button. It sits below the tool strip at the right edge, uses the shared popover surface and floating shadow, and scrolls in short panes. Escape, pressing the canvas or switching tools dismisses it. Selecting or dragging a shape keeps it closed.
+
+Labels are edited directly on the canvas with a transparent background, no border or shadow, the drawing’s font, ink, alignment and line height, and the theme’s selection highlight. The field follows canvas zoom and leaves room for the caret. Dragging the text tool sets the wrap width. Enter inserts a line, Tab and Shift+Tab or Command+] and Command+[ adjust indentation, and Escape or Command+Enter commits the text.
+
+The tool lock stays highlighted while a tool is set to repeat. Object snapping and grid snapping are mutually exclusive. The swatches represent saved document colors. The tool strip wraps in narrow panes. Both the overflow button and right-click open the same editing menu. Markdown drawing embeds accept a positive pixel width following a pipe in the alt text and stay within the preview column.
+
+Drawing tabs use the grid spacing and major line interval saved in each document. The middle mouse button pans the canvas. Arrow keys move the selection by one grid unit, or one pixel with the grid off. Shift changes the step to one pixel with the grid on and five pixels with it off. Holding a key creates a single undo step.
+
+While dragging, the selected artwork and its outline follow the same pointer offset. Only attached arrows and their labels redraw during motion. Dragging a frame previews the movement of its children and their connectors. Arrow labels wrap to the available width as endpoints move. Image imports wait for the current gesture to finish. Grid snapping discards collapsed shapes without adding an undo step.
+
+Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh individual drawings when the referenced files change.
+
+Drawing colors come from the document. The Excalidraw dark filter applies only when rendering, including embedded previews, and leaves the saved colors unchanged.

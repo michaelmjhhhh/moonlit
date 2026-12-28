@@ -50,6 +50,9 @@ debug = "limited"
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.dev.package.board]
+opt-level = 3
+
 [profile.release]
 # EXTERNAL(gpui): GPUI invokes callbacks across extern "C" boundaries, so aborting on panic changes no behavior.
 opt-level = "z"
@@ -57,6 +60,9 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.release.package.board]
+opt-level = 3
 
 [profile.release.package.markdown]
 opt-level = 3

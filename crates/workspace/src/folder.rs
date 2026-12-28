@@ -56,14 +56,14 @@ impl FolderEntry {
             for child in &self.children {
                 child.collect_notes(paths);
             }
-        } else if is_markdown(&self.path) {
+        } else if is_markdown(&self.path) || board::is_board(&self.path) {
             paths.push(self.path.clone());
         }
     }
 
     pub(super) fn count_files(&self, counts: &mut HashMap<SharedString, usize>) -> usize {
         if !self.is_dir {
-            return usize::from(is_markdown(&self.path));
+            return usize::from(is_markdown(&self.path) || board::is_board(&self.path));
         }
         let count = self
             .children
@@ -133,7 +133,11 @@ fn scan_dir(path: &Path) -> std::io::Result<DirScan> {
 }
 
 pub(super) fn markdown_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    matching_files(folder, is_markdown)
+}
+
+fn matching_files(folder: &Path, accepts: fn(&Path) -> bool) -> io::Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>, accepts: fn(&Path) -> bool) -> io::Result<()> {
         let mut dirs = Vec::new();
         let mut notes = Vec::new();
         for entry in std::fs::read_dir(dir)? {
@@ -145,20 +149,20 @@ pub(super) fn markdown_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 dirs.push(entry.path());
-            } else if kind.is_file() && is_markdown(Path::new(&name)) {
+            } else if kind.is_file() && accepts(Path::new(&name)) {
                 notes.push(entry.path());
             }
         }
         dirs.sort_by(|a, b| cmp_name_ascii_ci(a.file_name(), b.file_name()));
         notes.sort_by(|a, b| cmp_name_ascii_ci(a.file_name(), b.file_name()));
         for sub in dirs {
-            walk(&sub, files)?;
+            walk(&sub, files, accepts)?;
         }
         files.extend(notes);
         Ok(())
     }
     let mut files = Vec::new();
-    walk(folder, &mut files)?;
+    walk(folder, &mut files, accepts)?;
     Ok(files)
 }
 
@@ -169,6 +173,7 @@ pub(super) fn is_markdown(path: &Path) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileKind {
     Markdown,
+    Board,
     Image,
     Attachment(AttachmentKind),
 }
@@ -208,7 +213,9 @@ fn attachment_kind(ext: &str) -> Option<AttachmentKind> {
 pub(super) fn file_kind(path: &Path) -> Option<FileKind> {
     let ext = path.extension()?.to_str()?;
     let listed = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(ext));
-    if listed(&["md", "markdown"]) {
+    if board::is_board(path) {
+        Some(FileKind::Board)
+    } else if listed(&["md", "markdown"]) {
         Some(FileKind::Markdown)
     } else if listed(IMAGE_EXTENSIONS) {
         Some(FileKind::Image)
@@ -235,13 +242,13 @@ pub(super) fn markdown_link(from_dir: &Path, target: &Path) -> String {
     };
     let kind = file_kind(target);
     let text = match kind {
-        Some(FileKind::Markdown | FileKind::Image) => target.file_stem(),
+        Some(FileKind::Markdown | FileKind::Board | FileKind::Image) => target.file_stem(),
         _ => target.file_name(),
     }
     .unwrap_or_default()
     .to_string_lossy()
     .replace(['[', ']'], "");
-    let embed = if kind == Some(FileKind::Image) {
+    let embed = if matches!(kind, Some(FileKind::Image | FileKind::Board)) {
         "!"
     } else {
         ""
@@ -297,8 +304,12 @@ pub(super) fn find_note(folder: &Path, link: &Path) -> Option<PathBuf> {
     if wanted.is_empty() {
         return None;
     }
-    markdown_files(folder)
-        .ok()?
+    let candidates = if board::is_board(link) {
+        matching_files(folder, board::is_board)
+    } else {
+        markdown_files(folder)
+    };
+    candidates.ok()?
         .into_iter()
         .filter(|path| {
             let relative = path.strip_prefix(folder).unwrap_or(path);

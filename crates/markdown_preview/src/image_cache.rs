@@ -1,14 +1,17 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use foldhash::HashMap;
+use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{
     App, AppContext as _, Entity, EntityId, ImageCache, ImageCacheError, ImageCacheItem,
     RenderImage, Resource, Task, WeakEntity, Window,
 };
+use notify::Watcher as _;
 
 use crate::image_decode;
+use gpui_kit::component::ActiveTheme as _;
 
 const DECODED_BYTE_BUDGET: usize = 64 * 1024 * 1024;
 const ENTRY_BUDGET: usize = 128;
@@ -24,6 +27,7 @@ enum State {
 }
 
 struct Entry {
+    drawing_path: Option<PathBuf>,
     state: State,
     task: Option<Task<()>>,
     last_used: u64,
@@ -40,22 +44,39 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
+struct DrawingChanges {
+    paths: HashSet<PathBuf>,
+    rescan: bool,
+}
+
+struct DrawingWatcher {
+    watcher: notify::RecommendedWatcher,
+    folders: HashSet<PathBuf>,
+    views: HashSet<EntityId>,
+    _task: Task<()>,
+}
+
 pub struct PreviewImageCache {
+    drawings: Option<DrawingWatcher>,
     this: WeakEntity<Self>,
     entries: HashMap<Resource, Entry>,
     total_bytes: usize,
     loading_count: usize,
     frame: u64,
+    dark: bool,
 }
 
 impl PreviewImageCache {
     pub fn new(cx: &mut App) -> Entity<Self> {
         let cache = cx.new(|cx| Self {
             this: cx.weak_entity(),
+            drawings: None,
             entries: HashMap::default(),
             total_bytes: 0,
             loading_count: 0,
             frame: 0,
+            dark: cx.theme().is_dark(),
         });
         cx.observe_release(&cache, |cache, cx| cache.clear(cx))
             .detach();
@@ -63,6 +84,7 @@ impl PreviewImageCache {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut App) {
+        self.drawings = None;
         self.total_bytes = 0;
         self.loading_count = 0;
         let images = std::mem::take(&mut self.entries)
@@ -77,6 +99,107 @@ impl PreviewImageCache {
                 }
             });
         }
+    }
+
+    fn watch_drawing(&mut self, path: &std::path::Path, view: EntityId, cx: &mut App) {
+        let Some(folder) = path.parent() else { return };
+        if cx.is_test() {
+            return;
+        }
+        if self.drawings.is_none() {
+            let (mut sender, mut events) = mpsc::channel(1);
+            let changes = Arc::new(Mutex::new(DrawingChanges::default()));
+            let pending = changes.clone();
+            let Ok(watcher) =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    if let Ok(event) = event
+                        && !event.kind.is_access()
+                        && (event.need_rescan() || event.paths.iter().any(|p| board::is_board(p)))
+                    {
+                        let mut batch = pending.lock().unwrap();
+                        if event.need_rescan() || batch.paths.len() >= ENTRY_BUDGET {
+                            batch.rescan = true;
+                        } else if !batch.rescan {
+                            batch.paths.extend(event.paths);
+                        }
+                        sender.try_send(()).ok();
+                    }
+                })
+            else {
+                return;
+            };
+            let this = self.this.clone();
+            let task = cx.spawn(async move |cx| {
+                while events.next().await.is_some() {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    while events.try_recv().is_ok() {}
+                    let DrawingChanges { paths, rescan } =
+                        std::mem::take(&mut *changes.lock().unwrap());
+                    if this
+                        .update(cx, |cache, cx| {
+                            if cache.invalidate_drawings(|path| rescan || paths.contains(path), cx)
+                                && let Some(drawings) = &cache.drawings
+                            {
+                                let cx: &mut App = cx;
+                                for view in &drawings.views {
+                                    cx.notify(*view);
+                                }
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            self.drawings = Some(DrawingWatcher {
+                watcher,
+                folders: HashSet::new(),
+                views: HashSet::new(),
+                _task: task,
+            });
+        }
+        let Some(drawings) = &mut self.drawings else {
+            return;
+        };
+        drawings.views.insert(view);
+        // EXTERNAL(posix): Atomic saves replace the file, so watch its parent directory.
+        if !drawings.folders.contains(folder)
+            && drawings
+                .watcher
+                .watch(folder, notify::RecursiveMode::NonRecursive)
+                .is_ok()
+        {
+            drawings.folders.insert(folder.to_owned());
+        }
+    }
+
+    pub(crate) fn invalidate_drawings(
+        &mut self,
+        changed: impl Fn(&Path) -> bool,
+        cx: &mut App,
+    ) -> bool {
+        let count = self.entries.len();
+        self.entries.retain(|resource, entry| {
+            let Some(path) = entry.drawing_path.as_deref() else {
+                return true;
+            };
+            if !changed(path) && !matches!(resource, Resource::Path(original) if changed(original))
+            {
+                return true;
+            }
+            self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+            if matches!(entry.state, State::Loading(_)) {
+                self.loading_count = self.loading_count.saturating_sub(1);
+            }
+            if let Some(image) = entry.image() {
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+            false
+        });
+        count != self.entries.len()
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -124,14 +247,36 @@ impl PreviewImageCache {
                 }
             }
         }
+        if let Some(drawings) = &mut self.drawings {
+            let folders: HashSet<_> = self
+                .entries
+                .keys()
+                .filter_map(|source| match source {
+                    Resource::Path(path) if board::is_board(path) => path.parent(),
+                    _ => None,
+                })
+                .collect();
+            drawings.folders.retain(|folder| {
+                if folders.contains(folder.as_path()) {
+                    return true;
+                }
+                drawings.watcher.unwatch(folder).ok();
+                false
+            });
+        }
     }
 
     fn decode_local(&self, resource: Resource, path: PathBuf, cx: &mut App) -> Task<()> {
         let this = self.this.clone();
+        let dark = self.dark;
         cx.spawn(async move |cx| {
             let decoded = cx
                 .background_spawn(async move {
-                    image_decode::decode_fitted(&path, MAX_DECODED_WIDTH)
+                    if board::is_board(&path) {
+                        image_decode::drawing(&path, MAX_DECODED_WIDTH, dark)
+                    } else {
+                        image_decode::decode_fitted(&path, MAX_DECODED_WIDTH)
+                    }
                 })
                 .await;
             this.update(cx, |cache, cx| {
@@ -143,11 +288,7 @@ impl PreviewImageCache {
                         let bytes = decoded_bytes(&image);
                         (State::Loaded(Ok(image)), bytes, false)
                     }
-                    None => (
-                        State::Loading(ImageCacheItem::new(&resource, cx)),
-                        0,
-                        true,
-                    ),
+                    None => (State::Loading(ImageCacheItem::new(&resource, cx)), 0, true),
                 };
                 let Some(entry) = cache.entries.get_mut(&resource) else {
                     return;
@@ -210,13 +351,27 @@ impl ImageCache for PreviewImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<LoadResult> {
+        if self.dark != cx.theme().is_dark() {
+            self.dark = cx.theme().is_dark();
+            self.invalidate_drawings(|_| true, cx);
+        }
         let frame = self.frame;
         if !self.entries.contains_key(resource) {
             if let Resource::Path(path) = resource {
+                let drawing_path = board::is_board(path).then(|| {
+                    self.watch_drawing(path, window.current_view(), cx);
+                    path.canonicalize()
+                        .ok()
+                        .or_else(|| {
+                            Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+                        })
+                        .unwrap_or_else(|| path.to_path_buf())
+                });
                 let task = self.decode_local(resource.clone(), path.to_path_buf(), cx);
                 self.entries.insert(
                     resource.clone(),
                     Entry {
+                        drawing_path,
                         state: State::Decoding(HashSet::from([window.current_view()])),
                         task: Some(task),
                         last_used: frame,
@@ -229,6 +384,7 @@ impl ImageCache for PreviewImageCache {
             self.entries.insert(
                 resource.clone(),
                 Entry {
+                    drawing_path: None,
                     state: State::Loading(ImageCacheItem::new(resource, cx)),
                     task: None,
                     last_used: frame,

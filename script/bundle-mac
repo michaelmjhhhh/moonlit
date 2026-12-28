@@ -57,6 +57,8 @@ package() (
     chmod +x "$app/Contents/MacOS/moonlit"
 
     cp assets/icon/Moonlit.icns "$app/Contents/Resources/Moonlit.icns"
+    cp patches/quiet-board/NOTICE.md "$app/Contents/Resources/Board-Notices.md"
+    cp patches/quiet-board/OFL.txt "$app/Contents/Resources/Board-Fonts.txt"
 
     updater_keys=""
     if [ -n "$sparkle_public_key" ]; then
@@ -118,6 +120,13 @@ package() (
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
+            <key>CFBundleTypeName</key><string>Excalidraw Drawing</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>com.excalidraw.drawing</string></array>
+            <key>CFBundleTypeExtensions</key><array><string>excalidraw</string></array>
+        </dict>
+        <dict>
             <key>CFBundleTypeName</key>
             <string>Markdown Document</string>
             <key>CFBundleTypeRole</key>
@@ -139,6 +148,13 @@ package() (
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.excalidraw.drawing</string>
+            <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+            <key>UTTypeDescription</key><string>Excalidraw Drawing</string>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>excalidraw</string></array></dict>
+        </dict>
         <dict>
             <key>UTTypeIdentifier</key>
             <string>net.daringfireball.markdown</string>

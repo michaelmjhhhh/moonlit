@@ -14,6 +14,15 @@ const JPEG_IDCT_TOLERANCE_PERCENT: u64 = 85;
 const MAX_RGBA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PROGRESSIVE_JPEG_PIXELS: u64 = 16_000_000;
 
+pub(crate) fn drawing(path: &Path, max_width: u32, dark: bool) -> Option<Arc<RenderImage>> {
+    let scene = board::Drawing::parse(&std::fs::read_to_string(path).ok()?).ok()?;
+    let area = scene.extent();
+    let scale = (max_width as f64 / (area[2] - area[0]).max(area[3] - area[1])).min(2.);
+    Some(Arc::new(RenderImage::new([
+        scene.render(area, scale, dark)?
+    ])))
+}
+
 pub(crate) fn decode_fitted(path: &Path, max_width: u32) -> Option<Arc<RenderImage>> {
     if max_width == 0 {
         return None;

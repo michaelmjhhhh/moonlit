@@ -30,6 +30,17 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 
 ## Features
 
+**Drawings**
+
+- Open an `.excalidraw` file or choose **New Whiteboard…** on Home, in the folder sidebar or from the **File** menu. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
+- Press **Q** to keep drawing with the same tool. Hold **Shift** for a square, circle or constrained line. Click to place line or arrow points, then double-click or press **Enter** to finish. Drag an arrow endpoint onto a shape to connect it.
+- Press **N** to add a sticky note or double-click a shape to edit its label. **Enter** starts a new line. **⌘Enter** or **Esc** finishes editing.
+- With **Select (V)**, drag from empty space to draw a selection box. **Option**-drag from empty space to lasso, or from a shape to duplicate it. Hold **Shift** to extend the selection. Drag handles to resize or rotate.
+- Right-click to group, arrange, align or flip objects. Use the palette to change styles. Press **Option+S** for object snapping or **⌘'** for the grid. Hold **⌘** during a drag to temporarily toggle snapping.
+- Hold **Space** and drag to pan. Press **Shift+1** to fit the drawing, **Shift+2** to zoom to a selection or **⌘0** for 100%. See **Settings → Shortcuts → Drawing** for more keys.
+- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Use `![Sketch|480](assets/sketch.excalidraw)` for a 480 px preview. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
+- Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
+
 **Writing**
 
 - **Markdown highlighting** in the editor, with line numbers you can hide or count from the cursor, as Vim's `relativenumber`.
@@ -145,10 +156,11 @@ If the Metal compiler is missing, run `xcodebuild -downloadComponent MetalToolch
 | --- | --- |
 | `crates/moonlit` | App entry point, menus and windows |
 | `crates/workspace` | Document window: editor, tabs, sidebar, status bar, file handling |
+| `crates/board` | Drawing model, Excalidraw file handling and rendering |
 | `crates/markdown_preview` | Virtualized, incrementally updated preview |
 | `crates/markdown` | Markdown parsing into blocks, with source ranges |
 | `crates/export` | HTML, PDF and Word export |
 
 ## License
 
-[Apache-2.0](Cargo.toml).
+[Apache-2.0](Cargo.toml). The drawing engine adapts [s1dashu’s Quiet MD](https://github.com/s1dashu/quiet-md) Rust port of [Excalidraw](https://github.com/excalidraw/excalidraw). See the [MIT notices and credits](patches/quiet-board/NOTICE.md) and [font licenses](patches/quiet-board/OFL.txt).

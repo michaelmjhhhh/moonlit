@@ -27,7 +27,9 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
 pub(crate) fn for_path(path: &Path) -> &'static str {
     match file_kind(path) {
         Some(FileKind::Markdown) => NOTE,
-        Some(FileKind::Image | FileKind::Attachment(AttachmentKind::Image)) => IMAGE,
+        Some(FileKind::Board | FileKind::Image | FileKind::Attachment(AttachmentKind::Image)) => {
+            IMAGE
+        }
         Some(FileKind::Attachment(AttachmentKind::Pdf)) => PDF,
         Some(FileKind::Attachment(AttachmentKind::Media)) => MEDIA,
         Some(FileKind::Attachment(AttachmentKind::Document)) | None => FILE,
