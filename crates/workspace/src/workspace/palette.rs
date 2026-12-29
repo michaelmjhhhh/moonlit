@@ -15,7 +15,7 @@ use gpui_kit::{
     Action, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     ScrollStrategy, SharedString, Styled as _, StyledText, Task, UniformListScrollHandle,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -595,6 +595,7 @@ impl Render for Palette {
         let primary = theme.primary;
         let border = theme.border;
         let radius = theme.radius;
+        let badge_radius = crate::chrome::badge_radius(window, cx);
         let value = self.input.read(cx).value();
         let raw = value.trim_start();
         let in_commands = raw.starts_with('>');
@@ -647,7 +648,7 @@ impl Render for Palette {
                             .w_6()
                             .h_5()
                             .flex_none()
-                            .rounded(px(4.))
+                            .rounded(badge_radius)
                             .bg(muted_bg)
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
@@ -740,7 +741,7 @@ impl Render for Palette {
             .flex_none()
             .px_2()
             .py_0p5()
-            .rounded(px(5.))
+            .rounded(badge_radius)
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .map(|pill| {

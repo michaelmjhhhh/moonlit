@@ -252,6 +252,10 @@ pub(crate) fn icon_control(
         .accessibility_label(label)
 }
 
+pub(crate) fn badge_radius(window: &Window, cx: &App) -> gpui_kit::Pixels {
+    (cx.theme().radius - window.rem_size() * 0.125).max(px(2.))
+}
+
 pub(crate) fn dialog_border(cx: &App) -> Hsla {
     cx.theme().input.opacity(0.65)
 }
