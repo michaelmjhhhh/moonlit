@@ -14,14 +14,15 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, ScrollStrategy, SharedString,
-    Styled as _, StyledText, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 
 use super::{
@@ -328,7 +329,7 @@ impl Workspace {
     }
 
     fn search_shown(&self) -> bool {
-        self.sidebar_visible && self.sidebar_view == SidebarView::Search
+        self.sidebar_active() && self.sidebar_view == SidebarView::Search
     }
 
     fn run_search(&mut self, delay: Option<Duration>, window: &mut Window, cx: &mut Context<Self>) {
@@ -808,8 +809,9 @@ impl Workspace {
                 .iter()
                 .map(|file| file.matches.len())
                 .sum();
+            let suffix = if search.truncated { "+" } else { "" };
             format!(
-                "{} of {}",
+                "{} of {}{suffix}",
                 format_count(before + index.match_ix + 1),
                 format_count(search.match_count)
             )
@@ -828,9 +830,11 @@ impl Workspace {
                     .accessibility_label(label)
                     .tooltip_with_action(label, action, Some(FIELD_KEY_CONTEXT))
             };
-        let summary_text: SharedString = match position {
-            Some(position) if search.problem.is_none() && has_matches => position.into(),
-            _ => summary,
+        let (summary_text, summary_tooltip): (SharedString, Option<SharedString>) = match position {
+            Some(position) if search.problem.is_none() && has_matches => {
+                (position.into(), Some(summary))
+            }
+            _ => (summary, None),
         };
         let status = div()
             .flex()
@@ -850,10 +854,14 @@ impl Workspace {
             })
             .child(
                 div()
+                    .id("search-status-summary")
                     .flex_1()
                     .min_w_0()
                     .font_features(tnum)
                     .when(has_matches, |this| this.truncate())
+                    .when_some(summary_tooltip, |this, tip| {
+                        this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
                     .child(summary_text),
             )
             .when(searching && !empty_query, |this| {

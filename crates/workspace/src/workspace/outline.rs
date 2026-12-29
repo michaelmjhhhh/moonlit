@@ -369,7 +369,7 @@ fn section_spans(depths: &[usize], active: usize) -> Vec<std::ops::Range<usize>>
 
 impl Workspace {
     pub(super) fn outline_shown(&self) -> bool {
-        self.sidebar_visible
+        self.sidebar_active()
             && self.sidebar_view == super::SidebarView::Outline
             && !self.settings_open
     }

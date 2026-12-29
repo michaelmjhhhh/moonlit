@@ -622,52 +622,48 @@ impl SettingsView {
             |label: &'static str, description: Option<&'static str>, switch: Switch| {
                 settings_switch_row(label, description, switch, layout, cx)
             };
-        let display = section(
-            "Display",
+        let mut display_rows = vec![switch_row(
+            "Line numbers",
             None,
-            None,
-            card(vec![
-                switch_row(
-                    "Line numbers",
-                    None,
-                    Switch::new("line-numbers")
-                        .checked(self.line_numbers)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.line_numbers = *checked;
-                            settings_file::update(cx, |settings| settings.line_numbers = *checked);
-                            cx.emit(LineNumbersChanged(*checked));
-                            cx.notify();
-                        })),
-                ),
-                switch_row(
-                    "Relative line numbers",
-                    Some("Count lines from the cursor."),
-                    Switch::new("relative-line-numbers")
-                        .checked(self.relative_line_numbers)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.relative_line_numbers = *checked;
-                            settings_file::update(cx, |settings| {
-                                settings.relative_line_numbers = *checked
-                            });
-                            cx.emit(RelativeLineNumbersChanged(*checked));
-                            cx.notify();
-                        })),
-                ),
-                switch_row(
-                    "Readable line length",
-                    Some("Center notes in a comfortable reading column."),
-                    Switch::new("readable-line-length")
-                        .checked(self.readable_line_length)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.readable_line_length = *checked;
-                            settings_file::update(cx, |settings| {
-                                settings.readable_line_length = *checked
-                            });
-                            cx.notify();
-                        })),
-                ),
-            ]),
-        );
+            Switch::new("line-numbers")
+                .checked(self.line_numbers)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.line_numbers = *checked;
+                    settings_file::update(cx, |settings| settings.line_numbers = *checked);
+                    cx.emit(LineNumbersChanged(*checked));
+                    cx.notify();
+                })),
+        )];
+        if self.line_numbers {
+            display_rows.push(switch_row(
+                "Relative line numbers",
+                Some("Count lines from the cursor."),
+                Switch::new("relative-line-numbers")
+                    .checked(self.relative_line_numbers)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.relative_line_numbers = *checked;
+                        settings_file::update(cx, |settings| {
+                            settings.relative_line_numbers = *checked
+                        });
+                        cx.emit(RelativeLineNumbersChanged(*checked));
+                        cx.notify();
+                    })),
+            ));
+        }
+        display_rows.push(switch_row(
+            "Readable line length",
+            Some("Center notes in a comfortable reading column."),
+            Switch::new("readable-line-length")
+                .checked(self.readable_line_length)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.readable_line_length = *checked;
+                    settings_file::update(cx, |settings| {
+                        settings.readable_line_length = *checked
+                    });
+                    cx.notify();
+                })),
+        ));
+        let display = section("Display", None, None, card(display_rows));
         let mut editing_rows = vec![switch_row(
             "Vim mode",
             Some("Navigate and edit with Vim motions."),
@@ -696,7 +692,7 @@ impl SettingsView {
         }
         editing_rows.push(switch_row(
             "Lint notes",
-            Some("Reads rules from .neonlint.toml or lint.toml."),
+            Some("Uses .neonlint.toml in the folder or lint.toml beside settings."),
             Switch::new("linting")
                 .checked(self.linting)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {

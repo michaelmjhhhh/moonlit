@@ -7,7 +7,8 @@ use gpui_kit::component::input::{EditorState, RopeExt as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
@@ -190,8 +191,15 @@ impl ScrollMetrics {
                 self.offsets.editor,
             )
         };
-        self.viewed_percent = (fraction.clamp(0., 1.) * 100.).floor() as u8;
-        self.scrollable = offset > 0.5 || self.viewed_percent < 100;
+        match fraction {
+            Some(fraction) => {
+                self.viewed_percent = (fraction.clamp(0., 1.) * 100.).floor() as u8;
+                self.scrollable = offset > 0.5 || self.viewed_percent < 100;
+            }
+            None => {
+                self.scrollable = false;
+            }
+        }
     }
 }
 
@@ -214,21 +222,24 @@ impl Render for ScrollMetrics {
                 .justify_end()
                 .child(format!("{percent}%"))
         });
-        let metrics = div().flex().items_center().gap_4();
+        let has_content = cfg!(feature = "diagnostics") || progress.is_some();
+        let metrics = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .when(has_content, |this| this.ml_4());
         #[cfg(feature = "diagnostics")]
         let metrics = metrics.child(div().min_w_16().child(fps));
         metrics.children(progress)
     }
 }
 
-fn editor_viewed_fraction(editor: &EditorState) -> f32 {
+fn editor_viewed_fraction(editor: &EditorState) -> Option<f32> {
     let text = editor.text();
     if text.len() == 0 {
-        return 1.;
+        return Some(1.);
     }
-    let Some(text_bounds) = editor.text_bounds() else {
-        return 0.;
-    };
+    let text_bounds = editor.text_bounds()?;
     let viewport_bottom = editor.input_bounds().bottom() - text_bounds.top();
     let mut last_visible = None;
     for (row, top, bottom) in editor.laid_out_row_bounds() {
@@ -237,14 +248,12 @@ fn editor_viewed_fraction(editor: &EditorState) -> f32 {
             last_visible = Some((row, top, height));
         }
     }
-    let Some((row, top, height)) = last_visible else {
-        return 0.;
-    };
+    let (row, top, height) = last_visible?;
     let start = text.line_start_offset(row);
     let end = text.line_end_offset(row);
     let fraction = ((viewport_bottom - top) / height).clamp(0., 1.);
     let viewed = start as f32 + (end - start) as f32 * fraction;
-    (viewed / text.len() as f32).clamp(0., 1.)
+    Some((viewed / text.len() as f32).clamp(0., 1.))
 }
 
 // EXTERNAL(gpui): Window::frame_duration_snapshot reports presented frames without enabling trace collection.

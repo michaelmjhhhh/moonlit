@@ -22,7 +22,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, WindowExt as _,
+};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Corners, Entity, FocusHandle,
     Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -1278,8 +1280,7 @@ impl Workspace {
         let radius = rem * crate::chrome::SIDEBAR_ROW_RADIUS_REMS;
         let row_height = rem * crate::chrome::SIDEBAR_ROW_HEIGHT_REMS;
         let sidebar_inset = rem * crate::chrome::SIDEBAR_INSET_REMS;
-        let active_folder = self.folder.as_deref();
-        let home_open = self.home_open;
+        let folder_icon_color = crate::chrome::sidebar_icon_color(false, cx);
 
         let home_prefix = home_dir();
         let folder_rows: Vec<AnyElement> = folders
@@ -1288,7 +1289,6 @@ impl Workspace {
             .map(|(folder, label)| {
                 let path = folder.path().to_path_buf();
                 let pinned = folder.is_pinned();
-                let is_current = !home_open && active_folder == Some(path.as_path());
                 let a11y = label.to_string();
                 let tooltip_path = label.parents.is_some().then(|| {
                     SharedString::from(
@@ -1303,7 +1303,6 @@ impl Workspace {
                 });
                 let click_path = path.clone();
                 let ctx_path = path.clone();
-                let folder_icon_color = crate::chrome::sidebar_icon_color(is_current, cx);
                 ListItem::new(SharedString::from(format!(
                     "sidebar-folder-{}",
                     path.display()
@@ -1315,7 +1314,6 @@ impl Workspace {
                 .pr(rem * 0.5)
                 .rounded(radius)
                 .text_size(crate::chrome::label_size())
-                .selected(is_current)
                 .disabled(!enabled)
                 .accessibility_label(a11y)
                 .when_some(tooltip_path, |el, location| {
@@ -1369,11 +1367,28 @@ impl Workspace {
                 .into_any_element()
         } else if folder_rows.is_empty() {
             div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
                 .px_2()
                 .py_2()
-                .text_xs()
-                .text_color(muted)
-                .child("No recent folders")
+                .child(div().text_xs().text_color(muted).child("No recent folders"))
+                .child(
+                    crate::chrome::sidebar_action("open-folder-sidebar-empty", window)
+                        .small()
+                        .icon(IconName::FolderOpen)
+                        .label("Open Folder…")
+                        .tooltip_with_action(
+                            "Open folder…",
+                            &OpenFolder,
+                            Some(WORKSPACE_KEY_CONTEXT),
+                        )
+                        .disabled(!enabled)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_folder(&OpenFolder, window, cx)
+                        })),
+                )
                 .into_any_element()
         } else {
             div()

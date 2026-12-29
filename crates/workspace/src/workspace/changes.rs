@@ -564,11 +564,12 @@ impl Workspace {
         if view.needs_repository() && !self.has_repository() {
             return;
         }
+        let was_home = self.home_open;
+        let shown = self.sidebar_active() && self.sidebar_view == view;
         self.close_home_quietly(cx);
         if view != SidebarView::Files {
             self.commit_rename(false, window, cx);
         }
-        let shown = self.sidebar_visible && self.sidebar_view == view;
         self.sidebar_visible = true;
         self.sidebar_view = view;
         if view == SidebarView::Changes && !shown {
@@ -592,6 +593,9 @@ impl Workspace {
         }
         if view == SidebarView::History && !shown {
             self.load_history(cx);
+        }
+        if was_home && view != SidebarView::Search {
+            self.focus_content(window, cx);
         }
         self.catch_up_search(window, cx);
         cx.notify();

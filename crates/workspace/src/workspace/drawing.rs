@@ -1632,53 +1632,66 @@ impl Render for BoardView {
                         v.pick(tool, cx)
                     }))
             };
+        let group = || div().flex().flex_none().items_center().gap_0p5();
         let tools = bar()
             .max_w_full()
             .flex_wrap()
             .child(
-                button(
-                    "Lock tool",
-                    if self.tool_locked {
-                        AssetIcon::Lock
-                    } else {
-                        AssetIcon::LockOpen
-                    },
-                )
-                .tooltip("Lock tool  Q")
-                .selected(self.tool_locked)
-                .on_click(cx.listener(|v, _, w, cx| {
-                    v.focus.focus(w, cx);
-                    v.tool_locked = !v.tool_locked;
-                    cx.notify()
-                })),
-            )
-            .child(divider())
-            .children(TOOLS[..3].iter().copied().map(&tool_button))
-            .child(divider())
-            .children(TOOLS[3..10].iter().copied().map(&tool_button))
-            .child(divider())
-            .children(TOOLS[10..12].iter().copied().map(&tool_button))
-            .child(
-                button("Insert image", AssetIcon::Image)
-                    .tooltip("Insert image  9")
-                    .on_click(cx.listener(|v, _, w, cx| v.choose_images(w, cx))),
-            )
-            .child(tool_button(TOOLS[12]))
-            .child(divider())
-            .child(
-                button("Style", AssetIcon::Palette)
-                    .selected(show_styles)
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.styles_open = !show_styles;
-                        v.focus.focus(w, cx);
-                        cx.notify()
-                    })),
+                group()
+                    .child(
+                        button(
+                            "Lock tool",
+                            if self.tool_locked {
+                                AssetIcon::Lock
+                            } else {
+                                AssetIcon::LockOpen
+                            },
+                        )
+                        .tooltip("Lock tool  Q")
+                        .selected(self.tool_locked)
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.focus.focus(w, cx);
+                            v.tool_locked = !v.tool_locked;
+                            cx.notify()
+                        })),
+                    )
+                    .child(divider())
+                    .children(TOOLS[..3].iter().copied().map(&tool_button)),
             )
             .child(
-                button("Options", AssetIcon::Ellipsis)
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
-                        controls::menu(menu, options.clone(), w, cx)
-                    }),
+                group()
+                    .child(divider())
+                    .children(TOOLS[3..10].iter().copied().map(&tool_button)),
+            )
+            .child(
+                group()
+                    .child(divider())
+                    .children(TOOLS[10..12].iter().copied().map(&tool_button))
+                    .child(
+                        button("Insert image", AssetIcon::Image)
+                            .tooltip("Insert image  9")
+                            .on_click(cx.listener(|v, _, w, cx| v.choose_images(w, cx))),
+                    )
+                    .child(tool_button(TOOLS[12])),
+            )
+            .child(
+                group()
+                    .child(divider())
+                    .child(
+                        button("Style", AssetIcon::Palette)
+                            .selected(show_styles)
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.styles_open = !show_styles;
+                                v.focus.focus(w, cx);
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        button("Options", AssetIcon::Ellipsis)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, cx| {
+                                controls::menu(menu, options.clone(), w, cx)
+                            }),
+                    ),
             );
         let actions = bar()
             .child(

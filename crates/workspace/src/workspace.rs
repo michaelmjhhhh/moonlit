@@ -697,6 +697,7 @@ impl Workspace {
             self.set_settings_open(false, window, cx);
         }
         self.home.update(cx, |home, cx| home.set_active(open, cx));
+        self.catch_up_search(window, cx);
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -2849,7 +2850,7 @@ impl Workspace {
         }
 
         let hover_bg = theme.sidebar_accent;
-        let show_create_tools = !(self.folder_empty && !reading);
+        let show_create_tools = !self.folder_empty;
         let header =
             self.folder.as_deref().map(|folder| {
                 div()
@@ -3548,7 +3549,14 @@ impl Workspace {
         } else {
             rem * 0.5
         };
-        let closed_toggle = rem * if self.home_open { 4.25 } else { 6. };
+        let closed_toggle = rem
+            * motion::spring(
+                "home-toggle-width",
+                if self.home_open { 4.25 } else { 6. },
+                TAB_STRIP_SPRING,
+                window,
+                cx,
+            );
         let width = self.sidebar_width(window, cx);
         let open_toggle = (width - leading).max(closed_toggle);
         let progress = motion::spring(
@@ -3661,6 +3669,7 @@ impl Workspace {
                             .flex_none()
                             .items_center()
                             .gap_2()
+                            .ml_2()
                             .children(save_button)
                             .when(self.tab().board.is_none(), |this| {
                                 this.child(
@@ -4166,8 +4175,13 @@ impl Workspace {
                     .when(self.is_loading(), |this| this.child("Opening…"))
                     .when(self.save_task.is_some(), |this| this.child("Saving…")),
             )
-            .right(self.word_count.clone())
-            .right(self.scroll_metrics.clone())
+            .right(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(self.word_count.clone())
+                    .child(self.scroll_metrics.clone()),
+            )
     }
 }
 

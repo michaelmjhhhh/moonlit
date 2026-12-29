@@ -172,7 +172,11 @@ impl BoardView {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let active_fg = theme.foreground;
-        let track_bg = theme.tab_bar_segmented;
+        let track_bg = if theme.is_dark() {
+            theme.background
+        } else {
+            theme.tab_bar_segmented
+        };
         let segment_active_bg = if theme.is_dark() {
             theme.accent
         } else {
@@ -202,13 +206,14 @@ impl BoardView {
                     .bg(track_bg)
                     .children(values.into_iter().map(|(text, p)| {
                         let selected = style.matches(&p);
-                        Button::new(text)
+                        Button::new(SharedString::from(format!("{name}-{text}")))
                             .ghost()
                             .xsmall()
                             .flex_1()
                             .rounded(segment_radius)
                             .label(text)
                             .selected(selected)
+                            .toggled(selected)
                             .when(!selected, |b| b.text_color(muted))
                             .when(selected, |b| {
                                 b.bg(segment_active_bg)

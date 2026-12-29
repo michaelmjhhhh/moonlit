@@ -633,7 +633,7 @@ impl Workspace {
     }
 
     pub(super) fn history_visible(&self) -> bool {
-        self.sidebar_visible && self.sidebar_view == SidebarView::History
+        self.sidebar_active() && self.sidebar_view == SidebarView::History
     }
 }
 
