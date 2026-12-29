@@ -31,4 +31,10 @@ Press **⌘T** for a blank tab and **⌘S** to save. Once saved, paste a screens
 
 Choose **File → Open Folder…**, then press **⌘K** to find a note by name. Type `#` to find a heading or `>` to search commands.
 
-For a copy to share, choose **File → Export → PDF…**.
+## Export notes and whiteboards
+
+Choose **File → Export** for HTML, PDF or Word. On a whiteboard, **… → Export** also offers PNG and SVG. Exporting the open board includes your latest edits and leaves the original file unchanged.
+
+In a note, use a fenced `mermaid` code block or embed a local drawing with `![Sketch|480](assets/sketch.excalidraw)`. The optional `|480` sets the width in pixels. Save changes to the linked drawing before exporting the note.
+
+The exported diagrams work offline. If Moonlit cannot render a diagram, it warns you and keeps the Mermaid source or marks the missing drawing in the document.

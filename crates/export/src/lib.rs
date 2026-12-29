@@ -1,3 +1,4 @@
+mod diagrams;
 mod docx;
 mod html;
 mod images;
@@ -9,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
+pub use diagrams::ExportWarnings;
+use diagrams::Items;
 pub use docx::render_docx;
 pub use html::render_html;
 
@@ -35,6 +38,7 @@ pub struct ExportStyle {
     pub text_size_px: f32,
     pub code_font: Option<String>,
     pub paper: (f32, f32),
+    pub mermaid_theme: mermaid::MermaidTheme,
 }
 
 impl Default for ExportStyle {
@@ -44,6 +48,7 @@ impl Default for ExportStyle {
             text_size_px: 16.,
             code_font: None,
             paper: A4,
+            mermaid_theme: mermaid::MermaidTheme::default(),
         }
     }
 }
@@ -61,12 +66,111 @@ impl ExportStyle {
     pub(crate) fn content_width_pt(&self) -> f32 {
         (self.paper.0 - 2. * MARGIN_PT).max(72.)
     }
+
+    pub(crate) fn diagram_height_px(&self) -> f32 {
+        ((self.paper.1 - 2. * MARGIN_PT) / CSS_PX_TO_PT - 2. * self.text_size_px).max(1.)
+    }
 }
 
+#[derive(Clone, Copy)]
 pub struct ExportSource<'a> {
     pub markdown: &'a str,
     pub title: &'a str,
     pub base_dir: Option<&'a Path>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Document<'a> {
+    Markdown(ExportSource<'a>),
+    Drawing {
+        drawing: &'a board::Drawing,
+        title: &'a str,
+    },
+}
+
+impl<'a> From<&ExportSource<'a>> for Document<'a> {
+    fn from(source: &ExportSource<'a>) -> Self {
+        Self::Markdown(*source)
+    }
+}
+
+pub struct Destination {
+    path: PathBuf,
+    allow_replace: bool,
+}
+
+impl Destination {
+    pub fn selected(mut path: PathBuf, extension: &str) -> Self {
+        let allow_replace = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
+        if !allow_replace {
+            path.as_mut_os_string().push(format!(".{extension}"));
+        }
+        Self {
+            path,
+            allow_replace,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        self.stage(|temp| {
+            temp.write_all(bytes)?;
+            Ok(())
+        })
+    }
+
+    // EXTERNAL(macos): The save dialog confirms replacement only for the exact filename the user chose.
+    fn stage(&self, write: impl FnOnce(&mut tempfile::NamedTempFile) -> Result<()>) -> Result<()> {
+        let dir = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(dir)
+            .with_context(|| format!("couldn’t write to {}", dir.display()))?;
+        write(&mut temp)?;
+        std::fs::File::open(temp.path())?.sync_all()?;
+        if self.allow_replace {
+            temp.persist(&self.path)
+                .with_context(|| format!("couldn’t write {}", self.path.display()))?;
+        } else {
+            temp.persist_noclobber(&self.path).with_context(|| format!(
+                "Couldn’t create {}. Choose an unused name or select the existing file to replace it.",
+                self.path.display()
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+pub fn export_document(
+    format: ExportFormat,
+    document: Document<'_>,
+    style: &ExportStyle,
+    destination: &Destination,
+) -> Result<ExportWarnings> {
+    let items = Items::new(document, style, format)?;
+    match format {
+        ExportFormat::Html => {
+            let (page, warnings) = html::render(items);
+            destination.write(page.as_bytes())?;
+            Ok(warnings)
+        }
+        ExportFormat::Docx => {
+            let (bytes, warnings) = docx::render(items)?;
+            destination.write(&bytes)?;
+            Ok(warnings)
+        }
+        #[cfg(target_os = "macos")]
+        ExportFormat::Pdf => pdf::print(items, destination, &pdf::current_executable()?),
+        #[cfg(not(target_os = "macos"))]
+        ExportFormat::Pdf => anyhow::bail!("PDF export is only available on macOS"),
+    }
 }
 
 pub fn export(
@@ -75,72 +179,20 @@ pub fn export(
     style: &ExportStyle,
     path: &Path,
 ) -> Result<()> {
-    match format {
-        ExportFormat::Html => write_atomically(path, render_html(source, style).as_bytes()),
-        ExportFormat::Docx => write_atomically(path, &render_docx(source, style)?),
-        #[cfg(target_os = "macos")]
-        ExportFormat::Pdf => pdf::export(source, style, path, &pdf::current_executable()?),
-        #[cfg(not(target_os = "macos"))]
-        ExportFormat::Pdf => anyhow::bail!("PDF export is only available on macOS"),
-    }
-}
-
-pub fn write_drawing(path: &Path, bytes: &[u8], allow_replace: bool) -> Result<()> {
-    if allow_replace {
-        return write_atomically(path, bytes);
-    }
-    // EXTERNAL(macos): The save dialog confirms replacement only for the exact filename the user chose.
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist_noclobber(path).with_context(|| {
-        format!(
-            "Couldn’t create {}. Choose an unused name or select the existing file to replace it.",
-            path.display()
-        )
-    })?;
+    let destination = Destination {
+        path: path.to_owned(),
+        allow_replace: true,
+    };
+    export_document(format, source.into(), style, &destination)?;
     Ok(())
 }
 
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temp = temp_path_beside(path)?;
-    let result = (|| {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        std::fs::remove_file(&temp).ok();
+    Destination {
+        path: path.to_owned(),
+        allow_replace: true,
     }
-    result.with_context(|| format!("couldn’t write {}", path.display()))
-}
-
-// EXTERNAL(posix): rename(2) is atomic only within the same filesystem; stage beside the target.
-pub fn temp_path_beside(path: &Path) -> Result<PathBuf> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path
-        .file_name()
-        .context("the export path has no file name")?
-        .to_string_lossy();
-    let pid = std::process::id();
-    for attempt in 0..100u32 {
-        let candidate = dir.join(format!(".{name}.{pid}-{attempt}.tmp"));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    anyhow::bail!(
-        "couldn’t find a free temporary file name in {}",
-        dir.display()
-    )
+    .write(bytes)
 }
 
 pub(crate) const ACCENT: u32 = 0xEB4B10;
@@ -184,10 +236,13 @@ mod tests {
     fn appended_drawing_extension_never_overwrites_an_existing_export() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("board.svg");
-        write_drawing(&path, b"first", false).unwrap();
-        assert!(write_drawing(&path, b"second", false).is_err());
+        let destination = Destination::selected(dir.path().join("board"), "svg");
+        destination.write(b"first").unwrap();
+        assert!(destination.write(b"second").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        write_drawing(&path, b"confirmed", true).unwrap();
+        Destination::selected(path.clone(), "svg")
+            .write(b"confirmed")
+            .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"confirmed");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

@@ -4,7 +4,9 @@ use anyhow::Result;
 use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
 use serde::Serialize;
 
-pub use render::{CancelHandle, RenderedSvg, render_to_svg, render_to_svg_cancellable};
+pub use render::{
+    CancelHandle, RenderedSvg, render_to_svg, render_to_svg_cancellable, usvg_options,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MermaidColor {
@@ -118,7 +120,6 @@ impl MermaidTheme {
     }
 }
 
-#[cfg(test)]
 impl Default for MermaidTheme {
     fn default() -> Self {
         Self {

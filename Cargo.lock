@@ -1706,13 +1706,17 @@ version = "0.38.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "board",
  "docx-rs",
  "image",
  "markdown 0.38.0",
+ "mermaid",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "pulldown-cmark",
+ "resvg 0.46.0",
+ "roxmltree 0.21.1",
  "tempfile",
  "zip",
 ]
@@ -4829,6 +4833,7 @@ name = "moonlit"
 version = "0.38.0"
 dependencies = [
  "anyhow",
+ "board",
  "export",
  "flate2",
  "futures",

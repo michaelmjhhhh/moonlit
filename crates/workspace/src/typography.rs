@@ -286,10 +286,17 @@ impl Typography {
     }
 
     pub(crate) fn export_style(&self, cx: &App) -> export::ExportStyle {
-        let named = |family: &SharedString| {
-            is_public_font_family(family).then(|| family.to_string())
-        };
+        let named =
+            |family: &SharedString| is_public_font_family(family).then(|| family.to_string());
+        let mut paper_theme = cx.theme().clone();
+        if paper_theme.is_dark() {
+            paper_theme.apply_config(&cx.theme().light_theme);
+        }
         export::ExportStyle {
+            mermaid_theme: markdown_preview::build_mermaid_theme(
+                &self.preview_font(cx),
+                &paper_theme,
+            ),
             text_font: match self.preview_font.as_ref() {
                 SYSTEM_DEFAULT => None,
                 SYSTEM_MONOSPACE => named(&cx.theme().mono_font_family)

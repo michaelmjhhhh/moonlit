@@ -26,6 +26,7 @@ use fonts::Metrics;
 pub use geometry::*;
 
 pub const EMPTY: &str = r##"{"type":"excalidraw","version":2,"source":"https://github.com/michaelmjhhhh/moonlit","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
+const MAX_IMAGE_PIXELS: u64 = 32_000_000;
 pub fn is_board(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("excalidraw"))
@@ -613,7 +614,35 @@ impl Drawing {
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
     }
-    fn svg(&self, area: Rect, dark: bool, standalone: bool) -> String {
+    pub fn export_tree(&self) -> Result<usvg::Tree, String> {
+        if self.is_empty() {
+            return Err("This drawing has no visible elements.".into());
+        }
+        let area = self.extent();
+        if !area.into_iter().all(f64::is_finite) || area[2] <= area[0] || area[3] <= area[1] {
+            return Err("The drawing has invalid dimensions.".into());
+        }
+        let svg = self.svg(
+            area,
+            SvgExportOpts {
+                inline_fonts: false,
+                ..Default::default()
+            },
+        );
+        let mut options = fonts::svg_options();
+        options.image_href_resolver.resolve_data = Box::new(resolve_export_image);
+        let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
+        let images = self
+            .elements
+            .iter()
+            .filter(|e| !e.is_deleted && e.is_image())
+            .count();
+        if images > 0 && image_count(tree.root()) < images {
+            return Err("An image in the drawing is missing or unreadable.".into());
+        }
+        Ok(tree)
+    }
+    fn svg(&self, area: Rect, options: SvgExportOpts<'_>) -> String {
         let [x, y, r, b] = area;
         let visible: Vec<_> = self
             .elements
@@ -635,11 +664,9 @@ impl Drawing {
             &Metrics,
             &SvgExportOpts {
                 area: Some(area),
-                inline_fonts: standalone,
-                paint_background: standalone && !self.transparent,
+                paint_background: options.paint_background && !self.transparent,
                 background: self.source.background.clone(),
-                dark,
-                ..Default::default()
+                ..options
             },
         )
     }
@@ -649,7 +676,15 @@ impl Drawing {
             let [r, g, b, a] = self.background(dark);
             pix.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
         }
-        let svg = self.svg(area, dark, false);
+        let svg = self.svg(
+            area,
+            SvgExportOpts {
+                dark,
+                inline_fonts: false,
+                paint_background: false,
+                ..Default::default()
+            },
+        );
         let opt = fonts::svg_options();
         let tree = usvg::Tree::from_str(&svg, &opt).ok()?;
         resvg::render(
@@ -659,6 +694,41 @@ impl Drawing {
         );
         Some(pix)
     }
+}
+
+// EXTERNAL(svg): usvg accepts an image header even when the raster payload is truncated.
+fn resolve_export_image(
+    mime: &str,
+    data: Arc<Vec<u8>>,
+    options: &usvg::Options,
+) -> Option<usvg::ImageKind> {
+    use image::ImageDecoder as _;
+
+    let resolve = usvg::ImageHrefResolver::default_data_resolver();
+    let Ok(format) = image::guess_format(&data) else {
+        return resolve(mime, data, options).filter(|kind| matches!(kind, usvg::ImageKind::SVG(_)));
+    };
+    let decoder = image::ImageReader::with_format(std::io::Cursor::new(data.as_slice()), format)
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    image::DynamicImage::from_decoder(decoder).ok()?;
+    resolve(format.to_mime_type(), data, options)
+}
+
+fn image_count(group: &usvg::Group) -> usize {
+    group
+        .children()
+        .iter()
+        .map(|node| match node {
+            usvg::Node::Image(_) => 1,
+            usvg::Node::Group(group) => image_count(group),
+            _ => 0,
+        })
+        .sum()
 }
 
 fn paint_padding(element: &Element) -> f64 {

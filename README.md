@@ -32,13 +32,13 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 
 **Drawings**
 
-- Open an `.excalidraw` file or choose **New Whiteboard…** on Home, in the folder sidebar or from the **File** menu. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
+- Open an `.excalidraw` file or choose **New Whiteboard…** on Home, in the folder sidebar or from the **File** menu. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Choose **… → Export** for PNG, SVG, HTML, PDF or Word. The export includes unsaved edits.
 - Press **Q** to keep drawing with the same tool. Hold **Shift** for a square, circle or constrained line. Click to place line or arrow points, then double-click or press **Enter** to finish. Drag an arrow endpoint onto a shape to connect it.
 - Press **N** to add a sticky note or double-click a shape to edit its label. **Enter** starts a new line. **⌘Enter** or **Esc** finishes editing.
 - With **Select (V)**, drag from empty space to draw a selection box. **Option**-drag from empty space to lasso, or from a shape to duplicate it. Hold **Shift** to extend the selection. Drag handles to resize or rotate.
 - Right-click to group, arrange, align or flip objects. Use the palette to change styles. Press **Option+S** for object snapping or **⌘'** for the grid. Hold **⌘** during a drag to temporarily toggle snapping.
 - Hold **Space** and drag to pan. Press **Shift+1** to fit the drawing, **Shift+2** to zoom to a selection or **⌘0** for 100%. See **Settings → Shortcuts → Drawing** for more keys.
-- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Use `![Sketch|480](assets/sketch.excalidraw)` for a 480 px preview. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
+- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Use `![Sketch|480](assets/sketch.excalidraw)` for a 480 px width in the preview and exports, subject to the available space. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
 - Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
 
 **Writing**
@@ -65,7 +65,7 @@ Two guides open side by side in the tab bar on first launch. Reopen either from 
 - **Search the folder** from the sidebar, with match case, whole word and regular expressions. Unsaved edits are searched as they read, in English and Chinese.
 - **Git** for a folder in a Git repository: see what changed since the last commit, word by word, then stage, commit and push from the sidebar, and browse the history as a branch graph.
 - **Picks up where you left off:** Moonlit reopens the last folder and file at launch.
-- **Export** to HTML, PDF or Word in the preview's font, with local images embedded.
+- **File → Export** saves HTML, PDF or Word (`.docx`) with local images, fenced `mermaid` diagrams and saved local `.excalidraw` drawings embedded. Diagrams work offline as vector graphics in HTML and PDF and high-resolution pictures in Word.
 
 **Look**
 

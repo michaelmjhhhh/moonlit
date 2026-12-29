@@ -35,6 +35,8 @@ Groups, in this order:
 
 ### Added
 
+- Export Mermaid diagrams and embedded Excalidraw whiteboards with Markdown notes to HTML, PDF and Word.
+- Export the current whiteboard, including unsaved edits, to HTML, PDF or Word from **File → Export** or the whiteboard’s **… → Export** menu.
 - Insert embedded Excalidraw previews or clickable drawing links with `/drawing`, `/drawing 480`, and `/drawing-link` (also matched by `/excalidraw`, `/diagram`, and `/whiteboard`).
 
 ### Changed

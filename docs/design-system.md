@@ -138,7 +138,7 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
   - `quote_border`: `foreground` at `22%` / `30%`; `quote_text`: `foreground` at `74%` / `78%`.
   - `highlight`: `primary` at `18%` / `30%` (inside callouts, callout tone color at `highlight_opacity + 0.1`).
   - Callout cards: tone color at `7.5%` fill and `18%` border.
-- Mermaid diagrams (`crates/markdown_preview/src/mermaid.rs`, `build_mermaid_theme`): maps `background`, `secondary` (surface), `muted` (container), `border`, `foreground` (text), `warning`, `danger` (error), and 8 accents `[chart_1..chart_5, info, success, warning]`.
+- Mermaid diagrams use `build_mermaid_theme` in `crates/markdown_preview/src/mermaid.rs` to map `background`, `secondary` (surface), `muted` (container), `border`, `foreground` (text), `warning`, `danger` (error), and 8 accents `[chart_1..chart_5, info, success, warning]`. HTML, PDF and Word exports use this mapping with Moonlit Light and the preview font, including when the app uses Moonlit Dark.
 - Git History (`crates/workspace/src/workspace/history.rs`): lane palette `[chart_1..chart_5]`; lane ref pills use `lane_color` at `14%` fill with `lane_color` text; neutral ref pills use `muted` fill with `muted_foreground` text.
 - Editor list indent guides (`crates/workspace/src/list_guides.rs`): active guide uses `muted_foreground` at `0.45` opacity; inactive guide uses `border`.
 
@@ -271,7 +271,7 @@ The palette opens only from the palette button. It sits below the tool strip at 
 
 Labels are edited directly on the canvas with a transparent background, no border or shadow, the drawing’s font, ink, alignment and line height, and the theme’s selection highlight. The field follows canvas zoom and leaves room for the caret. Dragging the text tool sets the wrap width. Enter inserts a line, Tab and Shift+Tab or Command+] and Command+[ adjust indentation, and Escape or Command+Enter commits the text.
 
-The tool lock stays highlighted while a tool is set to repeat. Object snapping and grid snapping are mutually exclusive. The swatches represent saved document colors. The tool strip wraps in narrow panes. Both the overflow button and right-click open the same editing menu. Markdown drawing embeds accept a positive pixel width following a pipe in the alt text and stay within the preview column.
+The tool lock stays highlighted while a tool is set to repeat. Object snapping and grid snapping are mutually exclusive. The swatches represent saved document colors. The tool strip wraps in narrow panes. Both the overflow button and right-click open the same editing menu. Its Export submenu groups PNG and SVG above a divider and HTML, PDF and Word Document below it. Markdown drawing embeds accept a positive pixel width following a pipe in the alt text and stay within the preview column or exported page.
 
 Drawing tabs use the grid spacing and major line interval saved in each document. The middle mouse button pans the canvas. Arrow keys move the selection by one grid unit, or one pixel with the grid off. Shift changes the step to one pixel with the grid on and five pixels with it off. Holding a key creates a single undo step.
 
@@ -279,4 +279,4 @@ While dragging, the selected artwork and its outline follow the same pointer off
 
 Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh individual drawings when the referenced files change.
 
-Drawing colors come from the document. The Excalidraw dark filter applies only when rendering, including embedded previews, and leaves the saved colors unchanged.
+Drawing colors come from the document. The Excalidraw dark filter applies to the canvas and embedded previews. Exports preserve the original colors and background. HTML and PDF embed diagrams as SVG with text converted to paths. A single diagram in HTML can use the full window width. In a note, it fits the text column. Word uses high-resolution PNG pictures fitted to the printable area. All three formats preserve aspect ratios.

@@ -464,9 +464,7 @@ impl<'a> BlockRenderer<'a> {
         {
             let link = link_path(image.url()).unwrap_or_else(|| path.clone());
             let id = self.next_id("drawing");
-            let width = image.alt().rsplit_once('|')
-                .and_then(|(_, width)| width.trim().parse::<u16>().ok())
-                .filter(|width| *width > 0);
+            let (_, width) = markdown::drawing_alt(image.alt());
             return div()
                 .id(id)
                 .cursor_pointer()

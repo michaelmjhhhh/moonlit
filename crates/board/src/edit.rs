@@ -137,7 +137,7 @@ impl Picture {
             return Ok(picture);
         };
         let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
-        if w == 0 || h == 0 || w as u64 * h as u64 > 32_000_000 {
+        if w == 0 || h == 0 || w as u64 * h as u64 > super::MAX_IMAGE_PIXELS {
             return Err("Unsupported image dimensions".into());
         }
         let mut output = std::io::Cursor::new(Vec::new());
@@ -709,7 +709,7 @@ impl Drawing {
         let area = self.extent();
         if svg {
             quiet_board::board::text_measure::set_font_source(fonts::bundled);
-            return Ok(self.svg(area, false, true).into_bytes());
+            return Ok(self.svg(area, SvgExportOpts::default()).into_bytes());
         }
         let w = area[2] - area[0];
         let h = area[3] - area[1];

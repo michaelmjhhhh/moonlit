@@ -457,7 +457,7 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     }
 }
 
-pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
+pub fn usvg_options() -> &'static usvg::Options<'static> {
     static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
         let mut db = usvg::fontdb::Database::new();
         db.load_system_fonts();
@@ -489,6 +489,10 @@ pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
         );
         usvg::Options {
             fontdb,
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _| None),
+                ..Default::default()
+            },
             font_resolver: usvg::FontResolver {
                 select_font,
                 select_fallback,

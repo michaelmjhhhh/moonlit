@@ -9,10 +9,14 @@ publish.workspace = true
 tempfile = "3"
 anyhow.workspace = true
 base64 = "0.22"
+board = { path = "../board" }
 docx-rs = { version = "0.4.22", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 markdown.workspace = true
+mermaid.workspace = true
 pulldown-cmark = { workspace = true, features = ["html"] }
+resvg = { version = "0.46", features = ["raster-images"] }
+roxmltree = "0.21"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
