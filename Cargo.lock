@@ -693,6 +693,7 @@ dependencies = [
 name = "board"
 version = "0.38.0"
 dependencies = [
+ "data-url",
  "image",
  "quiet_board",
  "resvg 0.46.0",

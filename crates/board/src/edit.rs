@@ -118,19 +118,7 @@ impl Picture {
         let Some(format) = reader.format() else {
             let options = fonts::svg_options();
             let svg = usvg::Tree::from_data(bytes, &options).map_err(|_| "Unknown image format")?;
-            let size = svg.size().to_int_size();
-            let scale =
-                (MAX_IMAGE_WIDTH_OR_HEIGHT as f32 / size.width().max(size.height()) as f32).min(1.);
-            let mut pixels = tiny_skia::Pixmap::new(
-                (size.width() as f32 * scale).ceil() as u32,
-                (size.height() as f32 * scale).ceil() as u32,
-            )
-            .ok_or("Unsupported SVG dimensions")?;
-            resvg::render(
-                &svg,
-                tiny_skia::Transform::from_scale(scale, scale),
-                &mut pixels.as_mut(),
-            );
+            let pixels = render_svg_image(&svg)?;
             let png = pixels.encode_png().map_err(|e| e.to_string())?;
             let mut picture = Self::decode(&png)?;
             picture.file.id = id;

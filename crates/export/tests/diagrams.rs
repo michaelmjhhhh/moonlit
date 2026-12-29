@@ -285,6 +285,122 @@ fn a_failed_standalone_render_keeps_previous_exports_intact() {
 }
 
 #[test]
+fn drawing_exports_fit_the_painted_text_and_rotated_strokes() {
+    let dir = tempfile::tempdir().unwrap();
+    for element in [
+        r#"{"id":"t","type":"text","x":40,"y":80,"width":50,"height":20,"fontFamily":5,"fontSize":22,"textAlign":"center","text":"Excalidraw label"}"#,
+        r#"{"id":"r","type":"rectangle","x":40,"y":80,"width":160,"height":100,"angle":0.87,"strokeWidth":45}"#,
+    ] {
+        let drawing = Drawing::parse(&board::EMPTY.replace("[]", &format!("[{element}]"))).unwrap();
+        let document = Document::Drawing {
+            drawing: &drawing,
+            title: "Bounds",
+        };
+        let dest = Destination::selected(dir.path().join("fit.docx"), "docx");
+        export_document(ExportFormat::Docx, document, &Default::default(), &dest).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(fs::read(dest.path()).unwrap())).unwrap();
+        let media = archive
+            .file_names()
+            .find(|n| n.ends_with(".png"))
+            .unwrap()
+            .to_owned();
+        let image = image::load_from_memory(&part(&mut archive, &media))
+            .unwrap()
+            .to_rgb8();
+        let mut ink = 0;
+        for (x, y, pixel) in image.enumerate_pixels() {
+            if pixel[0] < 200 {
+                assert!(
+                    x > 0 && y > 0 && x + 1 < image.width() && y + 1 < image.height(),
+                    "{element} touches the edge at ({x}, {y})"
+                );
+                ink += 1;
+            }
+        }
+        assert!(ink > 100);
+    }
+}
+
+fn scene_with_image(extra: &str, image_props: &str, data: &str) -> Drawing {
+    let json = format!(
+        r#"{{
+        "type":"excalidraw","version":2,
+        "elements":[{extra}{{"id":"picture","type":"image","fileId":"asset","x":65000,"y":20,"width":120,"height":100{image_props}}}],
+        "files":{{"asset":{{"id":"asset","mimeType":"image/png","dataURL":"{data}"}}}}
+    }}"#
+    );
+    Drawing::parse(&json).unwrap()
+}
+
+#[test]
+fn invisible_elements_and_their_assets_are_excluded_before_sizing() {
+    let rect = r#"{"type":"rectangle","id":"box","x":10,"y":10,"width":100,"height":80},"#;
+    let frame =
+        r#"{"id":"frame","type":"frame","x":64000,"y":0,"width":1500,"height":500,"opacity":0},"#;
+    let image = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(solid_png(255))
+    );
+    for drawing in [
+        scene_with_image(rect, r#","opacity":0"#, &image),
+        scene_with_image(rect, r#","opacity":0"#, ""),
+        scene_with_image(&format!("{rect}{frame}"), r#","frameId":"frame""#, &image),
+        scene_with_image(
+            rect,
+            "",
+            &format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(solid_png(0))
+            ),
+        ),
+    ] {
+        let tree = drawing.export_tree().unwrap();
+        assert_eq!(tree.size().width(), 124.);
+        assert!(!tree.to_string(&Default::default()).contains("data:image/"));
+    }
+}
+
+fn solid_png(alpha: u8) -> Vec<u8> {
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([22, 80, 210, alpha]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+#[test]
+fn empty_image_only_scenes_do_not_replace_previous_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let base64 = base64::engine::general_purpose::STANDARD;
+    for data in [
+        format!("data:image/png;base64,{}", base64.encode(solid_png(0))),
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64.encode(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"/>"#)
+        ),
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64.encode(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><g opacity="0"><rect width="18" height="18"/></g></svg>"#)
+        ),
+    ] {
+        let drawing = scene_with_image("", "", &data);
+        for format in [ExportFormat::Html, ExportFormat::Docx, ExportFormat::Pdf] {
+            let dest = Destination::selected(
+                dir.path().join(format!("previous.{}", format.extension())),
+                format.extension(),
+            );
+            fs::write(dest.path(), b"previous").unwrap();
+            let document = Document::Drawing {
+                drawing: &drawing,
+                title: "Blank",
+            };
+            assert!(export_document(format, document, &Default::default(), &dest).is_err());
+            assert_eq!(fs::read(dest.path()).unwrap(), b"previous");
+        }
+    }
+}
+
+#[test]
 fn the_picture_payload_determines_its_format_even_with_a_wrong_mime_type() {
     let dir = tempfile::tempdir().unwrap();
     let serialized = drawing()

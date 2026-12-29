@@ -19,6 +19,7 @@ use resvg::{tiny_skia, usvg};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path, sync::Arc};
 mod edit;
+mod export;
 mod fonts;
 mod geometry;
 pub use edit::*;
@@ -614,34 +615,6 @@ impl Drawing {
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
     }
-    pub fn export_tree(&self) -> Result<usvg::Tree, String> {
-        if self.is_empty() {
-            return Err("This drawing has no visible elements.".into());
-        }
-        let area = self.extent();
-        if !area.into_iter().all(f64::is_finite) || area[2] <= area[0] || area[3] <= area[1] {
-            return Err("The drawing has invalid dimensions.".into());
-        }
-        let svg = self.svg(
-            area,
-            SvgExportOpts {
-                inline_fonts: false,
-                ..Default::default()
-            },
-        );
-        let mut options = fonts::svg_options();
-        options.image_href_resolver.resolve_data = Box::new(resolve_export_image);
-        let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
-        let images = self
-            .elements
-            .iter()
-            .filter(|e| !e.is_deleted && e.is_image())
-            .count();
-        if images > 0 && image_count(tree.root()) < images {
-            return Err("An image in the drawing is missing or unreadable.".into());
-        }
-        Ok(tree)
-    }
     fn svg(&self, area: Rect, options: SvgExportOpts<'_>) -> String {
         let [x, y, r, b] = area;
         let visible: Vec<_> = self
@@ -696,47 +669,29 @@ impl Drawing {
     }
 }
 
-// EXTERNAL(svg): usvg accepts an image header even when the raster payload is truncated.
-fn resolve_export_image(
-    mime: &str,
-    data: Arc<Vec<u8>>,
-    options: &usvg::Options,
-) -> Option<usvg::ImageKind> {
-    use image::ImageDecoder as _;
-
-    let resolve = usvg::ImageHrefResolver::default_data_resolver();
-    let Ok(format) = image::guess_format(&data) else {
-        return resolve(mime, data, options).filter(|kind| matches!(kind, usvg::ImageKind::SVG(_)));
-    };
-    let decoder = image::ImageReader::with_format(std::io::Cursor::new(data.as_slice()), format)
-        .into_decoder()
-        .ok()?;
-    let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
-        return None;
-    }
-    image::DynamicImage::from_decoder(decoder).ok()?;
-    resolve(format.to_mime_type(), data, options)
-}
-
-fn image_count(group: &usvg::Group) -> usize {
-    group
-        .children()
-        .iter()
-        .map(|node| match node {
-            usvg::Node::Image(_) => 1,
-            usvg::Node::Group(group) => image_count(group),
-            _ => 0,
-        })
-        .sum()
-}
-
 fn paint_padding(element: &Element) -> f64 {
     let margin = match element.ty() {
         ElementType::Rectangle | ElementType::Diamond | ElementType::Ellipse => 12.,
         _ => 36.,
     };
     (element.stroke_width * 2.).max(margin)
+}
+
+fn render_svg_image(tree: &usvg::Tree) -> Result<tiny_skia::Pixmap, &'static str> {
+    let size = tree.size().to_int_size();
+    let limit = quiet_board::board::consts::MAX_IMAGE_WIDTH_OR_HEIGHT as f32;
+    let scale = (limit / size.width().max(size.height()) as f32).min(1.);
+    let mut pixels = tiny_skia::Pixmap::new(
+        (size.width() as f32 * scale).ceil() as u32,
+        (size.height() as f32 * scale).ceil() as u32,
+    )
+    .ok_or("Unsupported SVG dimensions")?;
+    resvg::render(
+        tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    Ok(pixels)
 }
 
 fn patch_record(record: &mut Value, before: &Value, after: &Value) {
