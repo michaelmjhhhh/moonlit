@@ -942,14 +942,47 @@ mod tests {
     fn drawing_commands_insert_embed_and_link_templates() {
         assert_eq!(labels("dr"), ["/drawing", "/drawing-link"]);
         assert_eq!(labels("excalidraw"), ["/drawing", "/drawing-link"]);
+        assert_eq!(labels("excalidraw "), ["/drawing"]);
+        assert_eq!(labels("excalidraw-link "), ["/drawing-link"]);
         assert_eq!(labels("diagram"), ["/drawing", "/drawing-link"]);
         assert_eq!(labels("whiteboard"), ["/drawing", "/drawing-link"]);
         assert_eq!(labels("excalidraw 480"), ["/drawing 480"]);
         assert_eq!(labels("excalidraw-l"), ["/drawing-link"]);
+        assert!(labels("ex 480").is_empty());
+        assert!(labels("dr 480").is_empty());
         assert!(labels("drawing 0").is_empty());
         assert!(labels("drawing +480").is_empty());
         assert!(labels("drawing 99999").is_empty());
         assert!(labels("drawing-link 480").is_empty());
+
+        let rope = Rope::from("/drawing");
+        let items = items_at(&rope, rope.len()).unwrap().items;
+        assert_eq!(items[0].hint, Command::Drawing.hint());
+        assert_eq!(items[1].hint, None);
+        let rope = Rope::from("/drawing 480");
+        let items = items_at(&rope, rope.len()).unwrap().items;
+        assert_eq!(items[0].hint, None);
+
+        let mut menu = typed("prose\n  /", "ex");
+        assert_eq!(
+            menu.accept(true),
+            Some(Edit {
+                range: 6..11,
+                text: "  /drawing ".into(),
+                selection: None,
+                placeholders: vec![],
+            })
+        );
+        let mut menu = typed("/", "excalidraw 480");
+        assert_eq!(
+            menu.accept(true),
+            Some(Edit {
+                range: 0..15,
+                text: "/drawing 480".into(),
+                selection: None,
+                placeholders: vec![],
+            })
+        );
 
         let mut menu = typed("prose\n/", "drawing");
         assert_eq!(
@@ -983,6 +1016,20 @@ mod tests {
                 placeholders: vec![7..11, 13..17],
             })
         );
+
+        let mut menu = SlashMenu::default();
+        let text = Rope::from("![alt text](path.excalidraw)");
+        menu.track_placeholders(editor(), &text, 10, vec![2..10, 12..16]);
+        let text = Rope::from("![Flow](path.excalidraw)");
+        assert_eq!(
+            menu.touch_placeholder(editor(), &text, 6, 6..6, false),
+            None
+        );
+        assert_eq!(
+            menu.touch_placeholder(editor(), &text, 8, 8..8, false),
+            Some(8..12)
+        );
+        assert_eq!(&text.slice(8..12).to_string(), "path");
     }
 
     #[test]
