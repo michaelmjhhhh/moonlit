@@ -1691,8 +1691,9 @@ impl Workspace {
             return;
         }
         let name = file_name(&action.link);
+        let drawing = board::is_board(&action.link);
         let Some(folder) = self.folder.clone() else {
-            Self::report_missing_note(&name, window, cx);
+            Self::report_missing_file(&name, drawing, window, cx);
             return;
         };
         let link = action.link.clone();
@@ -1701,7 +1702,7 @@ impl Workspace {
             let found = search.await;
             this.update_in(cx, |this, window, cx| match found {
                 Some(path) => this.open_linked_note(path, heading, window, cx),
-                None => Self::report_missing_note(&name, window, cx),
+                None => Self::report_missing_file(&name, drawing, window, cx),
             })
             .ok();
         })
@@ -1734,9 +1735,10 @@ impl Workspace {
         self.open_path(path, window, cx);
     }
 
-    fn report_missing_note(name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn report_missing_file(name: &str, drawing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = if drawing { "drawing" } else { "note" };
         window.push_notification(
-            Notification::warning(format!("There is no note named “{name}” yet.")),
+            Notification::warning(format!("There is no {kind} named “{name}” yet.")),
             cx,
         );
     }

@@ -20,17 +20,21 @@ enum Command {
     Code,
     Link,
     Image,
+    Drawing,
+    DrawingLink,
     Table,
 }
 
 impl Command {
-    const ALL: [Command; 7] = [
+    const ALL: [Command; 9] = [
         Command::Bullet,
         Command::Numbered,
         Command::Todo,
         Command::Code,
         Command::Link,
         Command::Image,
+        Command::Drawing,
+        Command::DrawingLink,
         Command::Table,
     ];
 
@@ -42,7 +46,26 @@ impl Command {
             Command::Code => "code",
             Command::Link => "link",
             Command::Image => "image",
+            Command::Drawing => "drawing",
+            Command::DrawingLink => "drawing-link",
             Command::Table => "table",
+        }
+    }
+
+    fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Command::Drawing => &["excalidraw", "diagram", "whiteboard"],
+            Command::DrawingLink => &["excalidraw-link", "diagram-link", "whiteboard-link"],
+            _ => &[],
+        }
+    }
+
+    fn matches(self, name: &str, has_argument: bool) -> bool {
+        let mut names = std::iter::once(self.name()).chain(self.aliases().iter().copied());
+        if has_argument {
+            names.any(|candidate| candidate == name)
+        } else {
+            names.any(|candidate| candidate.starts_with(name))
         }
     }
 
@@ -52,8 +75,9 @@ impl Command {
             Command::Numbered => Some("Add a count: `/numbered 5`"),
             Command::Todo => Some("Add a count: `/todo 5`"),
             Command::Code => Some("Add a language: `/code rust`"),
+            Command::Drawing => Some("Add a width: `/drawing 480`"),
             Command::Table => Some("Add a size: `/table 4x5`, columns x rows"),
-            Command::Link | Command::Image => None,
+            Command::Link | Command::Image | Command::DrawingLink => None,
         }
     }
 
@@ -71,7 +95,13 @@ impl Command {
                 blank_line_before: true,
                 ..Template::fields("Image", "![alt text](path)", &["alt text", "path"])
             }),
-            Command::Link | Command::Image => None,
+            Command::Drawing => drawing(argument),
+            Command::DrawingLink if argument.is_empty() => Some(Template::fields(
+                "Excalidraw link",
+                "[text](path.excalidraw)",
+                &["text", "path"],
+            )),
+            Command::Link | Command::Image | Command::DrawingLink => None,
             Command::Table => table(argument),
         }
     }
@@ -152,6 +182,31 @@ fn code(language: &str) -> Option<Template> {
     Some(template)
 }
 
+fn drawing(argument: &str) -> Option<Template> {
+    let (detail, text, width) = if argument.is_empty() {
+        (
+            "Excalidraw preview".into(),
+            "![alt text](path.excalidraw)".into(),
+            None,
+        )
+    } else {
+        if !argument.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let width: u16 = argument.parse().ok().filter(|&width| width > 0)?;
+        (
+            format!("Excalidraw preview, {width} px"),
+            format!("![alt text|{width}](path.excalidraw)"),
+            Some(width.to_string()),
+        )
+    };
+    let mut template = Template::fields(&detail, &text, &["alt text", "path"]);
+    template.argument = width;
+    // EXTERNAL(commonmark): Without a preceding blank line, an image line joins the previous paragraph instead of forming a standalone block.
+    template.blank_line_before = true;
+    Some(template)
+}
+
 fn table(argument: &str) -> Option<Template> {
     let size = |digits: &str| -> Option<usize> {
         if digits.is_empty() {
@@ -200,10 +255,7 @@ fn matching(query: &str) -> Vec<Match> {
     };
     Command::ALL
         .into_iter()
-        .filter(|command| match argument {
-            Some(_) => command.name() == name,
-            None => command.name().starts_with(name),
-        })
+        .filter(|command| command.matches(name, argument.is_some()))
         .filter_map(|command| {
             let template = command.template(argument.unwrap_or(""))?;
             let label = match &template.argument {
@@ -882,6 +934,53 @@ mod tests {
                 text: "\n![alt text](path)".into(),
                 selection: Some(9..17),
                 placeholders: vec![9..17, 19..23],
+            })
+        );
+    }
+
+    #[test]
+    fn drawing_commands_insert_embed_and_link_templates() {
+        assert_eq!(labels("dr"), ["/drawing", "/drawing-link"]);
+        assert_eq!(labels("excalidraw"), ["/drawing", "/drawing-link"]);
+        assert_eq!(labels("diagram"), ["/drawing", "/drawing-link"]);
+        assert_eq!(labels("whiteboard"), ["/drawing", "/drawing-link"]);
+        assert_eq!(labels("excalidraw 480"), ["/drawing 480"]);
+        assert_eq!(labels("excalidraw-l"), ["/drawing-link"]);
+        assert!(labels("drawing 0").is_empty());
+        assert!(labels("drawing +480").is_empty());
+        assert!(labels("drawing 99999").is_empty());
+        assert!(labels("drawing-link 480").is_empty());
+
+        let mut menu = typed("prose\n/", "drawing");
+        assert_eq!(
+            menu.accept(false),
+            Some(Edit {
+                range: 6..14,
+                text: "\n![alt text](path.excalidraw)".into(),
+                selection: Some(9..17),
+                placeholders: vec![9..17, 19..23],
+            })
+        );
+
+        let mut menu = typed("/", "drawing 480");
+        assert_eq!(
+            menu.accept(false),
+            Some(Edit {
+                range: 0..12,
+                text: "![alt text|480](path.excalidraw)".into(),
+                selection: Some(2..10),
+                placeholders: vec![2..10, 16..20],
+            })
+        );
+
+        let mut menu = typed("prose\n/", "drawing-link");
+        assert_eq!(
+            menu.accept(false),
+            Some(Edit {
+                range: 6..19,
+                text: "[text](path.excalidraw)".into(),
+                selection: Some(7..11),
+                placeholders: vec![7..11, 13..17],
             })
         );
     }

@@ -10,6 +10,7 @@ Try these on an empty line, then press **Return**.
 - `/bullet` or `/numbered` starts a list.
 - `/table 3x2` creates three columns and two rows below the headings.
 - `/link` or `/image` inserts a template.
+- `/drawing` or `/drawing-link` embeds or links an Excalidraw drawing.
 - `/code` adds a code block.
 
 In a list, press **Return** for another item or **Return** twice to finish. **Tab** indents an item. **Shift+Tab** moves it back.
