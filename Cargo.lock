@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "board"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "data-url",
  "image",
@@ -1703,14 +1703,14 @@ dependencies = [
 
 [[package]]
 name = "export"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "board",
  "docx-rs",
  "image",
- "markdown 0.38.0",
+ "markdown 0.39.0",
  "mermaid",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4034,7 +4034,7 @@ checksum = "7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616"
 
 [[package]]
 name = "lint"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "foldhash 0.2.0",
  "memchr",
@@ -4212,7 +4212,7 @@ dependencies = [
 
 [[package]]
 name = "markdown"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "foldhash 0.2.0",
  "memchr",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "markdown_preview"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "board",
@@ -4241,7 +4241,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "jpeg-decoder",
- "markdown 0.38.0",
+ "markdown 0.39.0",
  "mermaid",
  "notify",
  "png 0.18.1",
@@ -4332,7 +4332,7 @@ dependencies = [
 
 [[package]]
 name = "mermaid"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "foldhash 0.2.0",
@@ -4831,7 +4831,7 @@ dependencies = [
 
 [[package]]
 name = "moonlit"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "board",
@@ -9513,7 +9513,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workspace"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -9524,7 +9524,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "lint",
- "markdown 0.38.0",
+ "markdown 0.39.0",
  "markdown_preview",
  "memchr",
  "notify",

@@ -37,6 +37,17 @@ Groups, in this order:
 
 - Export Mermaid diagrams and embedded Excalidraw whiteboards with Markdown notes to HTML, PDF and Word. If a diagram cannot be rendered, Moonlit warns you and keeps its source or a placeholder.
 - Export the current whiteboard, including unsaved edits, to HTML, PDF or Word from **File → Export** or the whiteboard’s **… → Export** menu.
+
+## [0.39.0] - 2026-12-29
+
+### Highlights
+
+- Insert embedded Excalidraw previews or clickable links with `/drawing` and `/drawing-link`.
+- Browse files with layered macOS folder icons and distinct Material file icons.
+- Refined Quick Open, Switch Folder, Find bar, floating dialogs, and streamlined workspace chrome.
+
+### Added
+
 - Insert embedded Excalidraw previews or clickable drawing links with `/drawing`, `/drawing 480`, and `/drawing-link` (also matched by `/excalidraw`, `/diagram`, and `/whiteboard`).
 
 ### Changed
