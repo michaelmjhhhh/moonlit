@@ -3,13 +3,13 @@ use gpui_kit::component::input::{
     EditorState, Escape, IndentInline, Input, InputEvent, InputState, OutdentInline, Replace,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, IconName, Selectable as _, Sizable as _,
-    ThemeStyled as _,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Selectable as _,
+    Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    rems,
+    px, rems,
 };
 
 const KEY_CONTEXT: &str = "FindBar";
@@ -285,13 +285,14 @@ impl Render for FindBar {
         let theme = cx.theme();
         let button =
             |id: &'static str| Button::new(id).focus_ring(window.last_input_was_keyboard());
+        let no_results = !self.query.read(cx).value().is_empty() && !has_matches;
         let controls = || {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap_0p5()
-                .w(rems(9.5))
+                .w(rems(10.))
         };
         let lead = || div().flex().flex_none().justify_center().w_5();
         let replace_label = if replacing {
@@ -328,6 +329,11 @@ impl Render for FindBar {
                     .flex_1()
                     .min_w_0()
                     .aria_label("Find")
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(theme.muted_foreground),
+                    )
                     .suffix(
                         button("match-case")
                             .xsmall()
@@ -349,9 +355,16 @@ impl Render for FindBar {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .pr_1()
                             .truncate()
+                            .text_right()
+                            .font_features(crate::workspace::tabular_nums())
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(if no_results {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
                             .children(count),
                     )
                     .child(
@@ -374,6 +387,7 @@ impl Render for FindBar {
                             .tooltip("Next match")
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
+                    .child(div().w(px(1.)).h_3p5().mx_0p5().bg(theme.border))
                     .child(
                         button("close-find")
                             .xsmall()
@@ -404,7 +418,7 @@ impl Render for FindBar {
                         .child(
                             button("replace-one")
                                 .xsmall()
-                                .outline()
+                                .secondary()
                                 .flex_1()
                                 .label("Replace")
                                 .disabled(!has_matches)
@@ -415,7 +429,7 @@ impl Render for FindBar {
                         .child(
                             button("replace-all")
                                 .xsmall()
-                                .outline()
+                                .secondary()
                                 .flex_1()
                                 .label("Replace All")
                                 .disabled(!has_matches)
@@ -451,12 +465,12 @@ impl Render for FindBar {
                     .shadow(crate::chrome::floating_surface_shadow(cx))
                     .rounded(cx.theme().radius_lg)
                     .text_size(crate::chrome::label_size())
-                    .w(rems(28.))
+                    .w(rems(29.))
                     .max_w_full()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_1p5()
+                    .gap_1p5()
+                    .p_2()
                     .child(find_row)
                     .children(replace_row),
             )

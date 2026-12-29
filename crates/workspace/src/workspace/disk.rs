@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _};
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, point, px};
 use notify::Watcher as _;
 
@@ -420,10 +420,15 @@ impl Workspace {
     ) {
         let this = cx.weak_entity();
         let title = format!("“{}” changed on disk", file_name(&path));
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let (replace_view, replace_path) = (this.clone(), path.clone());
             let (take_view, take_path) = (this.clone(), path.clone());
-            alert
+            crate::chrome::style_alert_dialog(alert, window, cx)
+                .icon(crate::chrome::dialog_icon_badge(
+                    IconName::TriangleAlert,
+                    cx.theme().warning,
+                    cx,
+                ))
                 .title(title.clone())
                 .description(
                     "Another app changed this file after Moonlit opened or saved it. \

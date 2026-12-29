@@ -6,7 +6,7 @@ use super::{
 };
 use crate::KEY_CONTEXT;
 use crate::updater::CheckForUpdates;
-use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Rope};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -15,7 +15,7 @@ use gpui_kit::{
     Action, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     ScrollStrategy, SharedString, Styled as _, StyledText, Task, UniformListScrollHandle,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, uniform_list,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,9 +25,24 @@ use std::sync::{Arc, OnceLock};
 gpui_kit::actions!(palette, [Choose, Previous, Next, OpenBeside]);
 
 #[derive(Clone)]
+enum CommandIcon {
+    Component(IconName),
+    Asset(AssetIcon),
+}
+
+impl CommandIcon {
+    fn into_icon(self) -> Icon {
+        match self {
+            Self::Component(name) => Icon::new(name),
+            Self::Asset(name) => Icon::new(name),
+        }
+    }
+}
+
+#[derive(Clone)]
 enum Target {
     File(PathBuf),
-    Command(fn() -> Box<dyn Action>),
+    Command(fn() -> Box<dyn Action>, CommandIcon),
     Heading(usize, u8),
 }
 
@@ -61,72 +76,164 @@ pub(super) fn index_files(root: &Path, paths: Vec<PathBuf>) -> Arc<Vec<Entry>> {
 }
 
 fn commands(is_dark: bool) -> Vec<Entry> {
-    let command =
-        |name: &'static str, alias: &'static str, action: fn() -> Box<dyn Action>| Entry {
-            name: name.into(),
-            detail: "".into(),
-            key: format!("{} {alias}", name.to_lowercase()),
-            target: Target::Command(action),
-        };
+    let command = |name: &'static str,
+                   alias: &'static str,
+                   icon: CommandIcon,
+                   action: fn() -> Box<dyn Action>| Entry {
+        name: name.into(),
+        detail: "".into(),
+        key: format!("{} {alias}", name.to_lowercase()),
+        target: Target::Command(action, icon),
+    };
     let toggle_theme = if is_dark {
         command(
             "Switch to Light Mode",
             "toggle dark theme appearance 切换 浅色 深色 暗黑 明亮 主题 外观",
+            CommandIcon::Asset(AssetIcon::Palette),
             || Box::new(ToggleTheme),
         )
     } else {
         command(
             "Switch to Dark Mode",
             "toggle light theme appearance 切换 浅色 深色 暗黑 明亮 主题 外观",
+            CommandIcon::Asset(AssetIcon::Palette),
             || Box::new(ToggleTheme),
         )
     };
     vec![
-        command("New Tab", "新建标签", || Box::new(NewTab)),
+        command(
+            "New Tab",
+            "新建标签",
+            CommandIcon::Component(IconName::Plus),
+            || Box::new(NewTab),
+        ),
         command(
             "Reopen Closed Tab",
             "恢复关闭的标签 重新打开",
+            CommandIcon::Asset(AssetIcon::Undo2),
             || Box::new(ReopenClosedTab),
         ),
-        command("Go Back", "navigation history 后退 返回", || {
-            Box::new(super::GoBack)
-        }),
-        command("Go Forward", "navigation history 前进", || {
-            Box::new(super::GoForward)
-        }),
-        command("New File", "新建文件", || Box::new(NewFile)),
+        command(
+            "Go Back",
+            "navigation history 后退 返回",
+            CommandIcon::Component(IconName::ChevronLeft),
+            || Box::new(super::GoBack),
+        ),
+        command(
+            "Go Forward",
+            "navigation history 前进",
+            CommandIcon::Component(IconName::ChevronRight),
+            || Box::new(super::GoForward),
+        ),
+        command(
+            "New File",
+            "新建文件",
+            CommandIcon::Asset(AssetIcon::FilePlus),
+            || Box::new(NewFile),
+        ),
         command(
             "New Whiteboard",
             "new drawing excalidraw 新建画板 新建白板",
+            CommandIcon::Asset(AssetIcon::Shapes),
             || Box::new(super::NewBoard),
         ),
-        command("Home", "folders library 首页 主页 文件夹", || {
-            Box::new(ToggleHome)
-        }),
-        command("Open Folder…", "打开文件夹", || Box::new(OpenFolder)),
-        command("Switch Folder…", "切换文件夹", || {
-            Box::new(SwitchFolder)
-        }),
-        command("Search in Folder", "搜索", || Box::new(ShowSearch)),
-        command("Show Outline", "目录 大纲", || Box::new(ShowOutline)),
-        command("Editor", "编辑", || Box::new(ShowEditor)),
-        command("Split View", "分栏", || Box::new(ShowSplit)),
-        command("Preview", "预览", || Box::new(ShowPreview)),
-        command("Toggle Sidebar", "侧边栏", || Box::new(ToggleSidebar)),
+        command(
+            "Home",
+            "folders library 首页 主页 文件夹",
+            CommandIcon::Asset(AssetIcon::House),
+            || Box::new(ToggleHome),
+        ),
+        command(
+            "Open Folder…",
+            "打开文件夹",
+            CommandIcon::Component(IconName::FolderOpen),
+            || Box::new(OpenFolder),
+        ),
+        command(
+            "Switch Folder…",
+            "切换文件夹",
+            CommandIcon::Component(IconName::Folder),
+            || Box::new(SwitchFolder),
+        ),
+        command(
+            "Search in Folder",
+            "搜索",
+            CommandIcon::Component(IconName::Search),
+            || Box::new(ShowSearch),
+        ),
+        command(
+            "Show Outline",
+            "目录 大纲",
+            CommandIcon::Asset(AssetIcon::TableOfContents),
+            || Box::new(ShowOutline),
+        ),
+        command(
+            "Editor",
+            "编辑",
+            CommandIcon::Asset(AssetIcon::PenLine),
+            || Box::new(ShowEditor),
+        ),
+        command(
+            "Split View",
+            "分栏",
+            CommandIcon::Asset(AssetIcon::Columns2),
+            || Box::new(ShowSplit),
+        ),
+        command(
+            "Preview",
+            "预览",
+            CommandIcon::Asset(AssetIcon::BookOpen),
+            || Box::new(ShowPreview),
+        ),
+        command(
+            "Toggle Sidebar",
+            "侧边栏",
+            CommandIcon::Component(IconName::PanelLeftOpen),
+            || Box::new(ToggleSidebar),
+        ),
         toggle_theme,
-        command("Fix Lint Issues", "format 格式化", || {
-            Box::new(FixLintIssues)
-        }),
-        command("Export PDF…", "导出", || Box::new(ExportPdf)),
-        command("Export HTML…", "导出", || Box::new(ExportHtml)),
-        command("Export Word…", "docx 导出", || Box::new(ExportDocx)),
-        command("Show Changes", "git 更改", || Box::new(ShowChanges)),
+        command(
+            "Fix Lint Issues",
+            "format 格式化",
+            CommandIcon::Component(IconName::Check),
+            || Box::new(FixLintIssues),
+        ),
+        command(
+            "Export PDF…",
+            "导出",
+            CommandIcon::Component(IconName::ExternalLink),
+            || Box::new(ExportPdf),
+        ),
+        command(
+            "Export HTML…",
+            "导出",
+            CommandIcon::Component(IconName::ExternalLink),
+            || Box::new(ExportHtml),
+        ),
+        command(
+            "Export Word…",
+            "docx 导出",
+            CommandIcon::Component(IconName::ExternalLink),
+            || Box::new(ExportDocx),
+        ),
+        command(
+            "Show Changes",
+            "git 更改",
+            CommandIcon::Asset(AssetIcon::GitBranch),
+            || Box::new(ShowChanges),
+        ),
         command(
             "Check for Updates…",
             "software update updates version 更新 检查更新 软件更新",
+            CommandIcon::Asset(AssetIcon::RefreshCw),
             || Box::new(CheckForUpdates),
         ),
-        command("Settings…", "设置", || Box::new(OpenSettings)),
+        command(
+            "Settings…",
+            "设置",
+            CommandIcon::Component(IconName::Settings),
+            || Box::new(OpenSettings),
+        ),
     ]
 }
 
@@ -304,13 +411,10 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, window, cx| {
             let palette = palette.clone();
-            dialog
-                .entrance(DialogEntrance::None)
+            crate::chrome::style_dialog(dialog, cx)
                 .close_button(false)
                 .p_0()
-                .w(window.rem_size() * 34.)
-                .bg(cx.theme().popover)
-                .border_color(cx.theme().input)
+                .w(window.rem_size() * 36.)
                 .content(move |content, _, _| content.child(palette.clone()))
         });
         input.update(cx, |field, cx| field.focus(window, cx));
@@ -439,7 +543,7 @@ impl Palette {
         };
         let target = self.entries[ix].target.clone();
         window.close_dialog(cx);
-        if let Target::Command(action) = target {
+        if let Target::Command(action, _) = target {
             window.dispatch_action(action(), cx);
             return;
         }
@@ -464,7 +568,7 @@ impl Palette {
     }
 }
 
-fn highlighted(text: SharedString, query: &str) -> StyledText {
+fn highlighted(text: SharedString, query: &str, accent: gpui_kit::Hsla) -> StyledText {
     let mut ranges = Vec::new();
     let mut chars = text.char_indices();
     for expected in query.chars() {
@@ -474,7 +578,8 @@ fn highlighted(text: SharedString, query: &str) -> StyledText {
         ranges.push((
             i..i + ch.len_utf8(),
             HighlightStyle {
-                font_weight: Some(FontWeight::BOLD),
+                color: Some(accent),
+                font_weight: Some(FontWeight::SEMIBOLD),
                 ..Default::default()
             },
         ));
@@ -486,13 +591,17 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
+        let muted_bg = theme.muted;
+        let primary = theme.primary;
         let border = theme.border;
         let radius = theme.radius;
         let value = self.input.read(cx).value();
         let raw = value.trim_start();
-        let mode = if raw.starts_with('>') {
+        let in_commands = raw.starts_with('>');
+        let in_headings = raw.starts_with('#');
+        let mode = if in_commands {
             "Commands"
-        } else if raw.starts_with('#') {
+        } else if in_headings {
             "Headings"
         } else if raw.is_empty() && !self.initial.is_empty() {
             "Recent"
@@ -505,27 +614,58 @@ impl Render for Palette {
         let query = self.query.clone();
         let selected = self.selected;
         let palette = cx.weak_entity();
-        let list = uniform_list("quick-results", count, move |range, window, _| {
+        let list = uniform_list("quick-results", count, move |range, window, cx| {
             range
                 .map(|row| {
                     let item = &entries[rows[row]];
                     let palette = palette.clone();
-                    let icon = match item.target {
-                        Target::File(_) => div().child(Icon::new(IconName::FileText).small()),
-                        Target::Command(_) => div().child("›"),
-                        Target::Heading(_, level) => div().text_xs().child(format!("H{level}")),
+                    let is_selected = row == selected;
+                    let icon = match &item.target {
+                        Target::File(path) => div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w_5()
+                            .flex_none()
+                            .child(gpui_kit::img(crate::file_icons::for_path(path)).size_4()),
+                        Target::Command(_, icon) => div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w_5()
+                            .flex_none()
+                            .text_color(if is_selected {
+                                cx.theme().foreground
+                            } else {
+                                muted
+                            })
+                            .child(icon.clone().into_icon().small()),
+                        Target::Heading(_, level) => div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w_6()
+                            .h_5()
+                            .flex_none()
+                            .rounded(px(4.))
+                            .bg(muted_bg)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("H{level}")),
                     };
-                    let shortcut = if let Target::Command(action) = item.target {
+                    let shortcut = if let Target::Command(action, _) = &item.target {
                         Kbd::binding_for_action(action().as_ref(), Some(KEY_CONTEXT), window)
+                            .map(|kbd| crate::chrome::picker_kbd(kbd, cx))
                     } else {
                         None
                     };
                     let result = ListItem::new(("quick-result", row))
                         .h_9()
-                        .px_2()
+                        .px_2p5()
                         .py_0()
                         .rounded(radius)
-                        .selected(row == selected)
+                        .selected(is_selected)
                         .accessibility_label(item.name.clone())
                         .on_click(move |_, window, cx| {
                             palette
@@ -539,15 +679,18 @@ impl Render for Palette {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_2p5()
                                 .w_full()
                                 .min_w_0()
-                                .child(icon.w_5().flex_none().text_color(muted))
+                                .child(icon)
                                 .child(
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .child(highlighted(item.name.clone(), &query)),
+                                        .when(is_selected, |this| {
+                                            this.font_weight(FontWeight::MEDIUM)
+                                        })
+                                        .child(highlighted(item.name.clone(), &query, primary)),
                                 )
                                 .child(
                                     div()
@@ -557,11 +700,11 @@ impl Render for Palette {
                                         .text_color(muted)
                                         .overflow_hidden()
                                         .text_ellipsis_start()
-                                        .child(highlighted(item.detail.clone(), &query)),
+                                        .child(highlighted(item.detail.clone(), &query, primary)),
                                 )
                                 .children(shortcut),
                         );
-                    div().px_1p5().child(result).into_any_element()
+                    div().px_2().child(result).into_any_element()
                 })
                 .collect::<Vec<_>>()
         })
@@ -569,18 +712,49 @@ impl Render for Palette {
         .h(window.rem_size() * 2.25 * count.min(8) as f32);
         let empty = if self.task.is_some() {
             "Searching…"
-        } else if raw.starts_with('#') {
+        } else if in_headings {
             "No matching headings"
-        } else if raw.starts_with('>') {
+        } else if in_commands {
             "No matching commands"
         } else if self.files.is_empty() {
             "Open a folder to search files"
         } else {
             "No matching files"
         };
-        let hints = if raw.starts_with('>') {
+        let empty_hint = if self.task.is_none() && !in_commands && !in_headings {
+            Some("Type > for commands or # for headings.")
+        } else {
+            None
+        };
+        let count_label = match (mode, count) {
+            ("Commands", 1) => "1 command".to_string(),
+            ("Commands", n) => format!("{n} commands"),
+            ("Headings", 1) => "1 heading".to_string(),
+            ("Headings", n) => format!("{n} headings"),
+            ("Recent", 1) => "1 recent file".to_string(),
+            ("Recent", n) => format!("{n} recent"),
+            (_, 1) => "1 file".to_string(),
+            (_, n) => format!("{n} files"),
+        };
+        let mode_badge = div()
+            .flex_none()
+            .px_2()
+            .py_0p5()
+            .rounded(px(5.))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .map(|pill| {
+                if in_commands || in_headings {
+                    pill.bg(primary.opacity(if theme.is_dark() { 0.18 } else { 0.11 }))
+                        .text_color(primary)
+                } else {
+                    pill.bg(muted_bg).text_color(muted)
+                }
+            })
+            .child(mode);
+        let hints = if in_commands {
             vec![crate::chrome::picker_shortcut_hint("enter", "Run", cx)]
-        } else if raw.starts_with('#') {
+        } else if in_headings {
             vec![crate::chrome::picker_shortcut_hint("enter", "Jump", cx)]
         } else {
             vec![
@@ -603,10 +777,10 @@ impl Render for Palette {
             .child(
                 div()
                     .h_12()
-                    .px_3()
+                    .px_3p5()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_2p5()
                     .border_b_1()
                     .border_color(border)
                     .child(Icon::new(IconName::Search).small().text_color(muted))
@@ -616,32 +790,49 @@ impl Render for Palette {
                             .flex_1()
                             .min_w_0()
                             .aria_label("Quick Open"),
-                    ),
+                    )
+                    .child(mode_badge),
             )
             .child(
                 div()
-                    .py_1p5()
+                    .py_2()
                     .when(count > 0, |this| this.child(list))
                     .when(count == 0, |this| {
-                        this.child(div().py_5().text_center().text_color(muted).child(empty))
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_1()
+                                .py_6()
+                                .text_center()
+                                .child(
+                                    Icon::new(
+                                        if self.files.is_empty() && !in_commands && !in_headings {
+                                            IconName::FolderOpen
+                                        } else {
+                                            IconName::Search
+                                        },
+                                    )
+                                    .small()
+                                    .text_color(muted.opacity(0.7)),
+                                )
+                                .child(div().text_color(theme.foreground).child(empty))
+                                .when_some(empty_hint, |this, hint| {
+                                    this.child(div().text_xs().text_color(muted).child(hint))
+                                }),
+                        )
                     }),
             )
             .when(count > 0, |this| {
                 this.child(
-                    div()
-                        .border_t_1()
-                        .border_color(border)
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
+                    crate::chrome::picker_footer(cx)
                         .justify_between()
-                        .gap_y_1()
-                        .px_3()
-                        .min_h_8()
-                        .py_1()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(mode)
+                        .child(
+                            div()
+                                .font_features(super::tabular_nums())
+                                .child(count_label),
+                        )
                         .child(div().flex().items_center().gap_3().children(hints)),
                 )
             })

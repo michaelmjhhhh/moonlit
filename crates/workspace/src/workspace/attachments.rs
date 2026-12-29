@@ -442,7 +442,7 @@ impl Workspace {
                     cx.open_with_system(&path)
                 }
             };
-            dialog
+            crate::chrome::style_dialog(dialog, cx)
                 .title(
                     div()
                         .min_w_0()
@@ -481,6 +481,7 @@ impl Workspace {
                                         div()
                                             .pl_1()
                                             .text_sm()
+                                            .font_features(super::tabular_nums())
                                             .text_color(muted)
                                             .child(format!("{position} of {count}")),
                                     )

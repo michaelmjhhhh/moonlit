@@ -39,6 +39,7 @@ Groups, in this order:
 
 ### Changed
 
+- Refine Quick Open (⌘K), Switch Folder (⇧⌘P), Find and Replace, and floating confirmation/creation dialogs with unified elevated surfaces, smooth FadeSlide motion, file and semantic command icons, primary match highlights, recessed shortcut footers, and tinted alert icon badges.
 - Replace the file tree and Git Changes icons with layered macOS-style folder icons (including `assets`, `images`, `docs`, `archive`, and `templates` folders) and distinct Material file icons for Markdown, `README`, `CHANGELOG`, `.excalidraw`, images, SVG, PDF, audio, video, Word, spreadsheets, and slides.
 - Separate alternative shortcuts in Settings with a slash.
 - Simplify Settings copy and group related Editor toggles into Display, Editing, and Files cards.

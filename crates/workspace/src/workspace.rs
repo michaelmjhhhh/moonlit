@@ -354,7 +354,7 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
-pub(super) fn tabular_nums() -> FontFeatures {
+pub(crate) fn tabular_nums() -> FontFeatures {
     static TNUM: OnceLock<FontFeatures> = OnceLock::new();
     TNUM.get_or_init(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
         .clone()
@@ -2142,9 +2142,53 @@ impl Workspace {
                         true
                     }
                 };
-                dialog
-                    .title("New Folder")
-                    .w(window.rem_size() * 22.)
+                let seat = (window.viewport_size().height * 0.22).max(window.rem_size() * 4.);
+                crate::chrome::style_dialog(dialog, cx)
+                    .close_button(false)
+                    .w(window.rem_size() * 26.)
+                    .margin_top(seat)
+                    .p_5()
+                    .title(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .child(crate::chrome::dialog_icon_badge(
+                                AssetIcon::FolderPlus,
+                                theme.primary,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("New Folder"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("folder-destination")
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(muted)
+                                            .tooltip({
+                                                let location = location.clone();
+                                                move |window, cx| {
+                                                    Tooltip::new(location.clone()).build(window, cx)
+                                                }
+                                            })
+                                            .child(location.clone()),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -2153,21 +2197,6 @@ impl Workspace {
                             // EXTERNAL(gpui-kit): dialog body clips at its top edge, cutting off Input's outer focus ring without top padding.
                             .pt_1()
                             .child(Input::new(&input).aria_label("Folder name"))
-                            .child(
-                                div()
-                                    .id("folder-destination")
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .tooltip({
-                                        let location = location.clone();
-                                        move |window, cx| {
-                                            Tooltip::new(location.clone()).build(window, cx)
-                                        }
-                                    })
-                                    .child(location.clone()),
-                            )
                             .when_some(error, |this, error| {
                                 this.child(div().text_xs().text_color(danger).child(error))
                             }),
@@ -2535,9 +2564,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let (this, path) = (this.clone(), path.clone());
-            alert
+            crate::chrome::style_alert_dialog(alert, window, cx)
+                .icon(crate::chrome::dialog_icon_badge(
+                    AssetIcon::Trash,
+                    cx.theme().danger,
+                    cx,
+                ))
                 .title(title.clone())
                 .description(description.clone())
                 .confirm()
@@ -3519,11 +3553,16 @@ impl Workspace {
     ) {
         let this = cx.weak_entity();
         let then = Rc::new(then);
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let this = this.clone();
             let then = then.clone();
             let cancel_view = this.clone();
-            alert
+            crate::chrome::style_alert_dialog(alert, window, cx)
+                .icon(crate::chrome::dialog_icon_badge(
+                    IconName::TriangleAlert,
+                    cx.theme().warning,
+                    cx,
+                ))
                 .title(title.clone())
                 .description("Your unsaved edits will be lost.")
                 .confirm()
