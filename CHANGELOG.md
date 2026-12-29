@@ -33,6 +33,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Insert embedded Excalidraw previews or clickable drawing links with `/drawing`, `/drawing 480`, and `/drawing-link` (also matched by `/excalidraw`, `/diagram`, and `/whiteboard`).
+
 ### Changed
 
 - Separate alternative shortcuts in Settings with a slash.
