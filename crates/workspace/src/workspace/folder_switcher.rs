@@ -6,14 +6,13 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, Keystroke, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -392,56 +391,39 @@ impl Switcher {
                             };
                             let pin_label = if folder.is_pinned() { "Unpin" } else { "Pin" };
                             let theme = cx.theme();
-                            let primary_border = theme.input;
-                            let secondary_border = theme.input.opacity(0.65);
-                            let primary_fg = theme.foreground;
-                            let muted_fg = theme.muted_foreground;
-                            let hint = |keys: &str, label: &'static str, primary: bool| {
-                                let (border, fg) = if primary {
-                                    (primary_border, primary_fg)
-                                } else {
-                                    (secondary_border, muted_fg)
-                                };
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .children(Keystroke::parse(keys).ok().map(|stroke| {
-                                        Kbd::new(stroke)
-                                            .outline()
-                                            .border_color(border)
-                                            .text_color(fg)
-                                            .px_1p5()
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_color(fg)
-                                            .when(primary, |this| {
-                                                this.font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .child(label),
-                                    )
-                            };
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_x_4()
+                                .gap_x_3()
                                 .gap_y_1()
                                 .px_3()
-                                .py_2()
+                                .min_h_8()
+                                .py_1()
                                 .border_t_1()
                                 .border_color(theme.border)
                                 .text_xs()
-                                .child(hint("enter", "Open", true))
-                                .child(hint("secondary-enter", "New window", false))
+                                .child(crate::chrome::picker_shortcut_hint("enter", "Open", cx))
+                                .child(crate::chrome::picker_shortcut_hint(
+                                    "secondary-enter",
+                                    "New window",
+                                    cx,
+                                ))
                                 .child(
                                     div()
                                         .flex()
-                                        .gap_x_4()
+                                        .gap_x_3()
                                         .ml_auto()
-                                        .child(hint("secondary-p", pin_label, false))
-                                        .child(hint("secondary-backspace", "Remove", false)),
+                                        .child(crate::chrome::picker_shortcut_hint(
+                                            "secondary-p",
+                                            pin_label,
+                                            cx,
+                                        ))
+                                        .child(crate::chrome::picker_shortcut_hint(
+                                            "secondary-backspace",
+                                            "Remove",
+                                            cx,
+                                        )),
                                 )
                                 .into_any_element()
                         })

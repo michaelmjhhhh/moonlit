@@ -563,7 +563,7 @@ impl SettingsView {
         let dark = Palette::from_config(&cx.theme().dark_theme, cx);
         section(
             "Theme",
-            Some("System follows the appearance set in macOS."),
+            None,
             None,
             div()
                 .flex()
@@ -595,7 +595,7 @@ impl SettingsView {
         let palette = Palette::current(cx);
         let default_view = section(
             "Default view",
-            Some("New windows open in this view. ⌘1, ⌘2 and ⌘3 switch it in a window."),
+            None,
             None,
             div()
                 .flex()
@@ -622,15 +622,13 @@ impl SettingsView {
             |label: &'static str, description: Option<&'static str>, switch: Switch| {
                 settings_switch_row(label, description, switch, layout, cx)
             };
-        let line_numbers = section(
-            "Line numbers",
-            Some(
-                "Show line numbers in the editor gutter. ⇧⌘L toggles them for the current window.",
-            ),
+        let display = section(
+            "Display",
+            None,
             None,
             card(vec![
                 switch_row(
-                    "Show line numbers",
+                    "Line numbers",
                     None,
                     Switch::new("line-numbers")
                         .checked(self.line_numbers)
@@ -643,10 +641,7 @@ impl SettingsView {
                 ),
                 switch_row(
                     "Relative line numbers",
-                    Some(
-                        "Count lines from the cursor when line numbers are shown, so motions like \
-                         5j land on line 5.",
-                    ),
+                    Some("Count lines from the cursor."),
                     Switch::new("relative-line-numbers")
                         .checked(self.relative_line_numbers)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -658,31 +653,24 @@ impl SettingsView {
                             cx.notify();
                         })),
                 ),
+                switch_row(
+                    "Readable line length",
+                    Some("Center notes in a comfortable reading column."),
+                    Switch::new("readable-line-length")
+                        .checked(self.readable_line_length)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.readable_line_length = *checked;
+                            settings_file::update(cx, |settings| {
+                                settings.readable_line_length = *checked
+                            });
+                            cx.notify();
+                        })),
+                ),
             ]),
         );
-        let line_length = section(
-            "Line length",
-            Some(
-                "Center notes in a comfortable reading column instead of spanning the full window width.",
-            ),
-            None,
-            card(vec![switch_row(
-                "Readable line length",
-                None,
-                Switch::new("readable-line-length")
-                    .checked(self.readable_line_length)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.readable_line_length = *checked;
-                        settings_file::update(cx, |settings| {
-                            settings.readable_line_length = *checked
-                        });
-                        cx.notify();
-                    })),
-            )]),
-        );
-        let mut vim_rows = vec![switch_row(
-            "Use Vim keys in the editor",
-            None,
+        let mut editing_rows = vec![switch_row(
+            "Vim mode",
+            Some("Navigate and edit with Vim motions."),
             Switch::new("vim-mode")
                 .checked(self.vim_mode)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -692,7 +680,7 @@ impl SettingsView {
                 })),
         )];
         if self.vim_mode {
-            vim_rows.push(switch_row(
+            editing_rows.push(switch_row(
                 "Absolute line numbers in Insert mode",
                 None,
                 Switch::new("absolute-line-numbers-in-insert")
@@ -706,39 +694,9 @@ impl SettingsView {
                     })),
             ));
         }
-        let vim_mode = section(
-            "Vim keys",
-            Some(
-                "Navigate and edit with Vim motions (i to insert, v to select, Esc for Normal). \
-                 Toggle with ⌃⌘V.",
-            ),
-            None,
-            card(vim_rows),
-        );
-        let attachments = section(
-            "Attachments",
-            Some(
-                "Images and files pasted or dropped into a note are copied here, \
-                 and the note links to them.",
-            ),
-            None,
-            card(vec![switch_row(
-                "Save in an assets folder beside the note",
-                None,
-                Switch::new("attachments-in-assets")
-                    .checked(self.attachments_in_assets)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.attachments_in_assets = *checked;
-                        settings_file::update(cx, |settings| {
-                            settings.attachments_in_assets = *checked
-                        });
-                        cx.notify();
-                    })),
-            )]),
-        );
-        let mut lint_rows = vec![switch_row(
+        editing_rows.push(switch_row(
             "Lint notes",
-            None,
+            Some("Reads rules from .neonlint.toml or lint.toml."),
             Switch::new("linting")
                 .checked(self.linting)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -746,9 +704,9 @@ impl SettingsView {
                     settings_file::update(cx, |settings| settings.linting = *checked);
                     cx.notify();
                 })),
-        )];
+        ));
         if self.linting {
-            lint_rows.push(switch_row(
+            editing_rows.push(switch_row(
                 "Mark issues in the editor",
                 None,
                 Switch::new("lint-issues")
@@ -759,7 +717,7 @@ impl SettingsView {
                         cx.notify();
                     })),
             ));
-            lint_rows.push(switch_row(
+            editing_rows.push(switch_row(
                 "Fix spacing on save",
                 None,
                 Switch::new("lint-on-save")
@@ -770,115 +728,101 @@ impl SettingsView {
                         cx.notify();
                     })),
             ));
-            if let Some(shortcut) = self.shortcut("Fix lint issues") {
-                lint_rows.push(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .min_h_10()
-                        .px_4()
-                        .py_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(crate::chrome::label_size())
-                                .child("Fix lint issues in the note"),
-                        )
-                        .child(shortcut_keys(shortcut, cx))
-                        .into_any_element(),
-                );
-            }
         }
-        let linting = section(
-            "Linting",
-            Some(
-                "Rules come from a .neonlint.toml in the note’s folder or above it, \
-                 or from lint.toml beside Moonlit’s settings.",
-            ),
-            None,
-            card(lint_rows),
-        );
+        let editing = section("Editing", None, None, card(editing_rows));
         let success = theme.success;
-        let default_app = self.markdown_handler.clone().map(|handler| {
-            let (label, is_moonlit) = match handler {
-                Handler::Moonlit => ("Moonlit is the default app for Markdown files".into(), true),
-                Handler::Other(Some(app)) => (
-                    SharedString::from(format!("Markdown files open in {app}")),
-                    false,
-                ),
-                Handler::Other(None) => ("No default app set for Markdown files".into(), false),
+        let mut file_rows = vec![switch_row(
+            "Save attachments in an assets folder",
+            Some("Copy pasted or dropped files beside the note."),
+            Switch::new("attachments-in-assets")
+                .checked(self.attachments_in_assets)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.attachments_in_assets = *checked;
+                    settings_file::update(cx, |settings| settings.attachments_in_assets = *checked);
+                    cx.notify();
+                })),
+        )];
+        if let Some(handler) = self.markdown_handler.clone() {
+            let (detail, is_moonlit): (Option<SharedString>, bool) = match handler {
+                Handler::Moonlit => (None, true),
+                Handler::Other(Some(app)) => {
+                    (Some(SharedString::from(format!("Opens in {app}."))), false)
+                }
+                Handler::Other(None) => (Some("No app set.".into()), false),
             };
-            section(
-                "Default app",
-                Some("Choose which app opens Markdown files from Finder."),
-                None,
-                card(vec![
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .min_h_10()
-                        .px_4()
-                        .py_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(crate::chrome::label_size())
-                                .child(label),
-                        )
-                        .map(|this| {
-                            if is_moonlit {
+            file_rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .min_h_10()
+                    .px_4()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(crate::chrome::label_size())
+                                    .child("Default app for Markdown"),
+                            )
+                            .when_some(detail, |this, detail| {
                                 this.child(
                                     div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap_1()
                                         .text_size(crate::chrome::status_size())
-                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(muted)
-                                        .child(
-                                            Icon::new(IconName::Check).small().text_color(success),
-                                        )
-                                        .child("Default"),
+                                        .child(detail),
                                 )
-                            } else {
-                                this.child(
-                                    Button::new("make-default-app")
-                                        .focus_ring(layout.keyboard_focus)
-                                        .small()
-                                        .outline()
-                                        .label("Make Default")
-                                        .accessibility_label(
-                                            "Make Moonlit the default app for Markdown files",
-                                        )
-                                        .loading(self.asking_default_app)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.make_default_app(cx)),
-                                        ),
-                                )
-                            }
-                        })
-                        .into_any_element(),
-                ]),
-            )
-        });
+                            }),
+                    )
+                    .map(|this| {
+                        if is_moonlit {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(crate::chrome::status_size())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(muted)
+                                    .child(Icon::new(IconName::Check).small().text_color(success))
+                                    .child("Moonlit"),
+                            )
+                        } else {
+                            this.child(
+                                Button::new("make-default-app")
+                                    .focus_ring(layout.keyboard_focus)
+                                    .small()
+                                    .outline()
+                                    .label("Make Default")
+                                    .accessibility_label(
+                                        "Make Moonlit the default app for Markdown files",
+                                    )
+                                    .loading(self.asking_default_app)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.make_default_app(cx)),
+                                    ),
+                            )
+                        }
+                    })
+                    .into_any_element(),
+            );
+        }
+        let files = section("Files", None, None, card(file_rows));
         div()
             .flex()
             .flex_col()
             .gap(rems(layout.section_gap_rems))
-            .children(default_app)
             .child(default_view)
-            .child(line_numbers)
-            .child(line_length)
-            .child(vim_mode)
-            .child(attachments)
-            .child(linting)
+            .child(display)
+            .child(editing)
+            .child(files)
     }
 
     fn make_default_app(&mut self, cx: &mut Context<Self>) {
@@ -895,13 +839,6 @@ impl SettingsView {
             .ok();
         })
         .detach();
-    }
-
-    fn shortcut(&self, label: &str) -> Option<&shortcuts::Shortcut> {
-        self.shortcuts
-            .iter()
-            .flat_map(|group| &group.shortcuts)
-            .find(|shortcut| shortcut.label == label)
     }
 
     fn shortcut_filter(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -1016,9 +953,9 @@ impl SettingsView {
         let is_default = typography.is_default(pane, cx);
         let title = pane.title();
         let (description, sample) = match pane {
-            Pane::Editor => ("The Markdown source.", "# A place for your ideas"),
+            Pane::Editor => (None, "# A place for your ideas"),
             Pane::Preview => (
-                "The formatted document. Code keeps its monospace font.",
+                Some("Code keeps its monospace font."),
                 "A place for your ideas",
             ),
         };
@@ -1056,7 +993,7 @@ impl SettingsView {
 
         let pane = section(
             title,
-            Some(description),
+            description,
             reset,
             div()
                 .flex()
@@ -1244,10 +1181,7 @@ impl SettingsView {
             if status.automatically_checks() {
                 rows.push(settings_switch_row(
                     "Download updates automatically",
-                    Some(
-                        "Download new versions in the background so they are ready to install \
-                         on relaunch.",
-                    ),
+                    Some("Install on next relaunch."),
                     Switch::new("auto-download-updates")
                         .checked(status.automatically_downloads())
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -1258,12 +1192,7 @@ impl SettingsView {
                     cx,
                 ));
             }
-            section(
-                "Automatic updates",
-                Some("Check for new versions in the background."),
-                None,
-                settings_card(rows, cx),
-            )
+            section("Automatic updates", None, None, settings_card(rows, cx))
         });
         div()
             .flex()

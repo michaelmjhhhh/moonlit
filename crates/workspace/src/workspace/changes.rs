@@ -1089,14 +1089,16 @@ impl Workspace {
             .shown_patch
             .as_ref()
             .is_some_and(|shown| shown.path == path);
-        let counts = shown.then(|| {
-            self.changes
-                .diff
-                .read(cx)
-                .files()
-                .first()
-                .map(|file| (file.additions(), file.deletions()))
-        }).flatten();
+        let counts = shown
+            .then(|| {
+                self.changes
+                    .diff
+                    .read(cx)
+                    .files()
+                    .first()
+                    .map(|file| (file.additions(), file.deletions()))
+            })
+            .flatten();
         let can_edit = change.is_some_and(|change| change.kind() != ChangeKind::Deleted);
         let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
 
@@ -1296,7 +1298,6 @@ impl Workspace {
         if self.sidebar_view == SidebarView::History {
             return self.render_commit_footer(cx);
         }
-        let theme = cx.theme();
         let unsaved = self
             .changes
             .selected
@@ -1304,18 +1305,10 @@ impl Workspace {
             .zip(self.changes.repo.as_ref())
             .and_then(|(path, repo)| self.tab_index_of_path(&repo.absolute(path)))
             .is_some_and(|ix| self.tabs[ix].document.is_dirty());
-        let has_commits = self
-            .changes
-            .status
-            .as_ref()
-            .is_some_and(Status::has_commits);
-        let note = if unsaved {
-            "Unsaved edits aren’t shown. Save to include them."
-        } else if has_commits {
-            "Compared with the last commit"
-        } else {
-            "Nothing committed yet"
-        };
+        if !unsaved {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
@@ -1323,7 +1316,7 @@ impl Workspace {
             .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
-            .left(div().child(note))
+            .left(div().child("Unsaved edits aren’t shown. Save to include them."))
             .into_any_element()
     }
 }

@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Rope, RopeExt as _};
-use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
+use gpui_kit::component::input::{
+    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
@@ -23,8 +25,8 @@ use gpui_kit::{
 };
 
 use super::{
-    NewTab, OpenFolder, SidebarView, Workspace, disclosure_slot, file_name, format_count,
-    sentence, sidebar_empty_state, split_extension,
+    NewTab, OpenFolder, SidebarView, Workspace, disclosure_slot, file_name, format_count, sentence,
+    sidebar_empty_state, split_extension,
 };
 use crate::KEY_CONTEXT;
 use crate::folder::markdown_files;
@@ -373,7 +375,8 @@ impl Workspace {
             .cached_files
             .as_ref()
             .filter(|(cached_folder, cached_at, _)| {
-                cached_folder == &folder && now.saturating_duration_since(*cached_at) < FILE_LIST_TTL
+                cached_folder == &folder
+                    && now.saturating_duration_since(*cached_at) < FILE_LIST_TTL
             })
             .map(|(_, _, files)| files.clone());
         let had_cached = cached_files.is_some();
@@ -762,24 +765,6 @@ impl Workspace {
         let text = search.query.read(cx).value();
         let empty_query = text.is_empty();
         let has_matches = search.match_count > 0;
-        let empty_state = if search.problem.is_some() {
-            None
-        } else if empty_query {
-            Some(sidebar_empty_state(
-                IconName::Search,
-                "Search in folder",
-                "Search every Markdown file in this folder.",
-            ))
-        } else if !searching && !has_matches {
-            Some(sidebar_empty_state(
-                IconName::Search,
-                "No matches",
-                "No Markdown files in this folder match this search.",
-            ))
-        } else {
-            None
-        };
-
         let container = div()
             .flex()
             .flex_col()
@@ -788,8 +773,17 @@ impl Workspace {
             .pt_2()
             .child(field);
 
-        if let Some(empty) = empty_state {
-            return container.child(empty).into_any_element();
+        if search.problem.is_none() && empty_query {
+            return container.into_any_element();
+        }
+        if search.problem.is_none() && !searching && !has_matches {
+            return container
+                .child(sidebar_empty_state(
+                    IconName::Search,
+                    "No matches",
+                    "Try another term.",
+                ))
+                .into_any_element();
         }
 
         let summary: SharedString = if let Some(problem) = &search.problem {
@@ -820,21 +814,23 @@ impl Workspace {
                 format_count(search.match_count)
             )
         });
-        let step = |id: &'static str,
-                    icon: IconName,
-                    label: &'static str,
-                    direction: StepDirection| {
-            let action: &dyn gpui_kit::Action = match direction {
-                StepDirection::Forward => &SelectNextMatch,
-                StepDirection::Backward => &SelectPreviousMatch,
+        let step =
+            |id: &'static str, icon: IconName, label: &'static str, direction: StepDirection| {
+                let action: &dyn gpui_kit::Action = match direction {
+                    StepDirection::Forward => &SelectNextMatch,
+                    StepDirection::Backward => &SelectPreviousMatch,
+                };
+                Button::new(id)
+                    .xsmall()
+                    .ghost()
+                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
+                    .icon(icon)
+                    .accessibility_label(label)
+                    .tooltip_with_action(label, action, Some(FIELD_KEY_CONTEXT))
             };
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .map(|button| crate::chrome::sidebar_tool(button, window, cx))
-                .icon(icon)
-                .accessibility_label(label)
-                .tooltip_with_action(label, action, Some(FIELD_KEY_CONTEXT))
+        let summary_text: SharedString = match position {
+            Some(position) if search.problem.is_none() && has_matches => position.into(),
+            _ => summary,
         };
         let status = div()
             .flex()
@@ -856,17 +852,15 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .font_features(tnum)
                     .when(has_matches, |this| this.truncate())
-                    .child(summary),
+                    .child(summary_text),
             )
             .when(searching && !empty_query, |this| {
                 this.child(Spinner::new().xsmall().color(muted))
             })
             .when(has_matches, |this| {
-                this.when_some(position, |this, position| {
-                    this.child(div().flex_none().font_features(tnum).child(position))
-                })
-                .child(
+                this.child(
                     step(
                         "previous-match",
                         IconName::ChevronUp,

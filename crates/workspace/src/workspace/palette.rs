@@ -1,7 +1,8 @@
 use super::{
     ExportDocx, ExportHtml, ExportPdf, FixLintIssues, NewFile, NewTab, NoteTarget, OpenFolder,
     OpenSettings, QuickOpen, ReopenClosedTab, ShowChanges, ShowEditor, ShowOutline, ShowPreview,
-    ShowSearch, ShowSplit, SwitchFolder, ToggleHome, ToggleSidebar, ToggleTheme, Workspace, file_name,
+    ShowSearch, ShowSplit, SwitchFolder, ToggleHome, ToggleSidebar, ToggleTheme, Workspace,
+    file_name,
 };
 use crate::KEY_CONTEXT;
 use crate::updater::CheckForUpdates;
@@ -82,9 +83,11 @@ fn commands(is_dark: bool) -> Vec<Entry> {
     };
     vec![
         command("New Tab", "新建标签", || Box::new(NewTab)),
-        command("Reopen Closed Tab", "恢复关闭的标签 重新打开", || {
-            Box::new(ReopenClosedTab)
-        }),
+        command(
+            "Reopen Closed Tab",
+            "恢复关闭的标签 重新打开",
+            || Box::new(ReopenClosedTab),
+        ),
         command("Go Back", "navigation history 后退 返回", || {
             Box::new(super::GoBack)
         }),
@@ -492,7 +495,7 @@ impl Render for Palette {
         } else if raw.starts_with('#') {
             "Headings"
         } else if raw.is_empty() && !self.initial.is_empty() {
-            "Recent files"
+            "Recent"
         } else {
             "Files"
         };
@@ -575,12 +578,15 @@ impl Render for Palette {
         } else {
             "No matching files"
         };
-        let hint = if raw.starts_with('>') {
-            "↵ Run"
+        let hints = if raw.starts_with('>') {
+            vec![crate::chrome::picker_shortcut_hint("enter", "Run", cx)]
         } else if raw.starts_with('#') {
-            "↵ Jump"
+            vec![crate::chrome::picker_shortcut_hint("enter", "Jump", cx)]
         } else {
-            "⌘↵ Open beside    ↵ Open"
+            vec![
+                crate::chrome::picker_shortcut_hint("enter", "Open", cx),
+                crate::chrome::picker_shortcut_hint("secondary-enter", "Open beside", cx),
+            ]
         };
         div()
             .key_context("QuickOpen")
@@ -620,19 +626,21 @@ impl Render for Palette {
                         this.child(div().py_5().text_center().text_color(muted).child(empty))
                     }),
             )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h_8()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(mode)
-                    .when(count > 0, |this| this.child(hint)),
-            )
+            .when(count > 0, |this| {
+                this.child(
+                    div()
+                        .border_t_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .h_8()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(mode)
+                        .child(div().flex().items_center().gap_3().children(hints)),
+                )
+            })
     }
 }

@@ -166,6 +166,7 @@ enum Tool {
 const TOOLS: [(Tool, AssetIcon, &str, &str); 13] = [
     (Tool::Select, AssetIcon::MousePointer2, "Select", "v"),
     (Tool::Pan, AssetIcon::Hand, "Pan", "h"),
+    (Tool::Lasso, AssetIcon::Lasso, "Lasso", ""),
     (Tool::Draw(Shape::Rect), AssetIcon::Square, "Rectangle", "r"),
     (
         Tool::Draw(Shape::Diamond),
@@ -195,7 +196,6 @@ const TOOLS: [(Tool, AssetIcon, &str, &str); 13] = [
         "n",
     ),
     (Tool::Draw(Shape::Frame), AssetIcon::Frame, "Frame", "f"),
-    (Tool::Lasso, AssetIcon::Lasso, "Lasso", ""),
     (Tool::Erase, AssetIcon::Eraser, "Eraser", "e"),
 ];
 struct Tile {
@@ -1555,7 +1555,7 @@ fn canvas_edit<A: 'static>(
 }
 
 impl Render for BoardView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let surface = canvas(
             |_, _, _| (),
@@ -1587,8 +1587,10 @@ impl Render for BoardView {
         let context = options.clone();
         self.wrap_memory.observe(&self.selected);
         let show_styles = self.styles_open && self.editable() && self.editing.is_none();
-        let panel = show_styles.then(|| self.style_panel(cx));
+        let panel = show_styles.then(|| self.style_panel(window, cx));
         let theme = cx.theme();
+        let divider_color = theme.border;
+        let divider = || div().flex_none().w_px().h_4().mx_0p5().bg(divider_color);
         let bar = || {
             div()
                 .occlude()
@@ -1609,6 +1611,27 @@ impl Render for BoardView {
                 .accessibility_label(name)
                 .tooltip(name)
         };
+        let tool_button =
+            |(tool, icon, name, key): (Tool, AssetIcon, &'static str, &'static str)| {
+                let selected = tool == self.tool;
+                let hint = if matches!(tool, Tool::Draw(Shape::Arrow)) {
+                    format!("Arrow · {}  A", self.arrow_type.as_str())
+                } else if tool == Tool::Lasso {
+                    "Lasso · Option-drag".to_owned()
+                } else {
+                    format!("{name}  {}", key.to_uppercase())
+                };
+                button(name, icon)
+                    .tooltip(hint)
+                    .selected(selected)
+                    .when(selected, |b| {
+                        b.bg(theme.primary.opacity(0.13)).text_color(theme.primary)
+                    })
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.focus.focus(window, cx);
+                        v.pick(tool, cx)
+                    }))
+            };
         let tools = bar()
             .max_w_full()
             .flex_wrap()
@@ -1629,31 +1652,19 @@ impl Render for BoardView {
                     cx.notify()
                 })),
             )
-            .children(TOOLS.into_iter().map(|(tool, icon, name, key)| {
-                let selected = tool == self.tool;
-                let hint = if matches!(tool, Tool::Draw(Shape::Arrow)) {
-                    format!("Arrow · {}  A", self.arrow_type.as_str())
-                } else if tool == Tool::Lasso {
-                    "Lasso · Option-drag".to_owned()
-                } else {
-                    format!("{name}  {}", key.to_uppercase())
-                };
-                button(name, icon)
-                    .tooltip(hint)
-                    .selected(selected)
-                    .when(selected, |b| {
-                        b.bg(theme.primary.opacity(0.13)).text_color(theme.primary)
-                    })
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        v.focus.focus(window, cx);
-                        v.pick(tool, cx)
-                    }))
-            }))
+            .child(divider())
+            .children(TOOLS[..3].iter().copied().map(&tool_button))
+            .child(divider())
+            .children(TOOLS[3..10].iter().copied().map(&tool_button))
+            .child(divider())
+            .children(TOOLS[10..12].iter().copied().map(&tool_button))
             .child(
                 button("Insert image", AssetIcon::Image)
                     .tooltip("Insert image  9")
                     .on_click(cx.listener(|v, _, w, cx| v.choose_images(w, cx))),
             )
+            .child(tool_button(TOOLS[12]))
+            .child(divider())
             .child(
                 button("Style", AssetIcon::Palette)
                     .selected(show_styles)
@@ -1680,11 +1691,12 @@ impl Render for BoardView {
                     .disabled(self.redo.is_empty())
                     .on_click(cx.listener(|v, _, _, cx| v.history(true, cx))),
             )
-            .child(
-                button("Delete", AssetIcon::Trash)
-                    .disabled(self.selected.is_empty())
-                    .on_click(cx.listener(|v, _, _, cx| v.delete(cx))),
-            );
+            .when(!self.selected.is_empty(), |bar| {
+                bar.child(divider()).child(
+                    button("Delete", AssetIcon::Trash)
+                        .on_click(cx.listener(|v, _, _, cx| v.delete(cx))),
+                )
+            });
         let zoom = bar()
             .child(
                 button("Zoom out", AssetIcon::Minus)

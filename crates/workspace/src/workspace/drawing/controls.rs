@@ -164,31 +164,63 @@ impl BoardView {
         }
         cx.notify();
     }
-    pub(super) fn style_panel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn style_panel(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let active_fg = theme.foreground;
+        let track_bg = theme.tab_bar_segmented;
+        let segment_active_bg = if theme.is_dark() {
+            theme.accent
+        } else {
+            theme.background
+        };
+        let segment_radius = (theme.radius - window.rem_size() * 0.125).max(Pixels::ZERO);
         let style = self
             .drawing
             .style_for(&self.selected)
             .unwrap_or_else(|| self.style.clone());
+        let label = |name: &'static str| {
+            div()
+                .text_size(crate::chrome::status_size())
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(name)
+        };
         let row = || div().flex().items_center().gap_1();
         let choices = |name: &'static str, values: Vec<(&'static str, Property)>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(name)
-                .child(row().children(values.into_iter().map(|(label, p)| {
-                    Button::new(label)
-                        .ghost()
-                        .small()
-                        .flex_1()
-                        .label(label)
-                        .selected(style.matches(&p))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.focus.focus(w, cx);
-                            v.property(&p, cx)
-                        }))
-                })))
+            div().flex().flex_col().gap_1p5().child(label(name)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .p_0p5()
+                    .rounded(theme.radius)
+                    .bg(track_bg)
+                    .children(values.into_iter().map(|(text, p)| {
+                        let selected = style.matches(&p);
+                        Button::new(text)
+                            .ghost()
+                            .xsmall()
+                            .flex_1()
+                            .rounded(segment_radius)
+                            .label(text)
+                            .selected(selected)
+                            .when(!selected, |b| b.text_color(muted))
+                            .when(selected, |b| {
+                                b.bg(segment_active_bg)
+                                    .text_color(active_fg)
+                                    .shadow(crate::chrome::segment_shadow(cx))
+                            })
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.focus.focus(w, cx);
+                                v.property(&p, cx)
+                            }))
+                    })),
+            )
         };
         let colors = |fill: bool| {
             let palette = if fill { board::FILLS } else { board::INKS };
@@ -239,17 +271,30 @@ impl BoardView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_2p5()
             .p_3()
             .rounded(theme.radius_lg)
             .bg(theme.popover)
             .text_color(theme.foreground)
             .text_xs()
             .shadow(crate::chrome::floating_surface_shadow(cx))
-            .child("Stroke")
-            .child(colors(false))
-            .child("Background")
-            .child(colors(true))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(label("Stroke"))
+                    .child(colors(false)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(label("Background"))
+                    .child(colors(true)),
+            )
+            .child(div().h_px().bg(theme.border))
             .child(choices(
                 "Fill",
                 vec![
