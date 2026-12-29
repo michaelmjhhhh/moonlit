@@ -249,7 +249,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 ## 7. Icons and Standard Controls
 
 - **UI icons:** Use `gpui_kit::component::IconName` first, or register additional Lucide icons in `ExtraIcons` in `crates/workspace/src/lib.rs`.
-- **File icons:** Seven custom monochrome SVGs in `crates/workspace/assets/file_icons/` (`folder`, `open`, `note`, `image`, `pdf`, `media`, `file`), mapped in `crates/workspace/src/file_icons.rs`.
+- **File icons:** Hybrid SVG icon set in `crates/workspace/assets/file_icons/`, mapped in `crates/workspace/src/file_icons.rs`. Folders use layered macOS-style SVGs with closed/open states for the default Finder-blue folder and semantic folders (`assets`/`attachments`, `images`/`media`, `docs`/`notes`/`guides`, `archive`, `templates`). Files use Material Icon Theme (MIT) SVGs distinguishing Markdown, `README`, `CHANGELOG`, `.excalidraw`, raster images, `.svg`, `.pdf`, audio, video, Word/Pages, spreadsheets/CSV, slides, and generic documents.
 - **Icon buttons:** Use `chrome::icon_button` (with action tooltip) or `chrome::icon_control` (`small ghost size_6`, `small` icon, `muted_foreground` when inactive, `selected(current)` when active).
 - **Base components:** Compose UI from `gpui-kit` components (`gpui_kit::component::{Button, Clipboard, Command, Dialog, Diff, Empty, Input, Kbd, ListItem, Notification, PopupMenuItem, Select, Spinner, StatusBar, Switch, Textarea, TitleBar, Tooltip, Tree, h_resizable, resizable_panel}` and `gpui_kit::base::{Link, Tabs}`) rather than hand-building duplicates. Follow `.agents/skills/gpui-kit-design-guides/references/design-guides.md` for interaction states, overlays, and desktop copy.
 

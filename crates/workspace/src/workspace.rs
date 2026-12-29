@@ -3109,11 +3109,10 @@ impl Workspace {
                         let kind_icon = if entry.is_disabled() {
                             None
                         } else if entry.is_folder() {
-                            Some(if entry.is_expanded() {
-                                crate::file_icons::OPEN
-                            } else {
-                                crate::file_icons::FOLDER
-                            })
+                            Some(crate::file_icons::for_folder(
+                                Path::new(item.id.as_ref()),
+                                entry.is_expanded(),
+                            ))
                         } else {
                             Some(crate::file_icons::for_path(Path::new(item.id.as_ref())))
                         };

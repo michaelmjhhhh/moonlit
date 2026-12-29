@@ -1497,11 +1497,10 @@ fn render_row(
                     )
                     .child(
                         super::icon_slot().child(
-                            gpui_kit::img(if *expanded {
-                                crate::file_icons::OPEN
-                            } else {
-                                crate::file_icons::FOLDER
-                            })
+                            gpui_kit::img(crate::file_icons::for_folder(
+                                Path::new(path.as_ref()),
+                                *expanded,
+                            ))
                             .size_4(),
                         ),
                     )

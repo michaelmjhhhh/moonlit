@@ -39,6 +39,7 @@ Groups, in this order:
 
 ### Changed
 
+- Replace the file tree and Git Changes icons with layered macOS-style folder icons (including `assets`, `images`, `docs`, `archive`, and `templates` folders) and distinct Material file icons for Markdown, `README`, `CHANGELOG`, `.excalidraw`, images, SVG, PDF, audio, video, Word, spreadsheets, and slides.
 - Separate alternative shortcuts in Settings with a slash.
 - Simplify Settings copy and group related Editor toggles into Display, Editing, and Files cards.
 - Open Home full-bleed without repeating the folder list in the sidebar, remove duplicate empty-state actions, and simplify Home folder card hover buttons.
