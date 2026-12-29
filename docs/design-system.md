@@ -191,9 +191,12 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | Status bar | `h_6` (`24px`), `px_4`, `gap_4` | `workspace.rs` | Bottom workspace footer |
 | Settings sheet | Inner column `38..45.5rem` (`78%` of sheet), `pad_x` `1.25..2.25rem`, picker `11.5..15rem` | `settings.rs` | Responsive single-column settings layout |
 | Settings shortcuts | Right-aligned `Kbd` per key, minimum width `22/16 rem`, medium weight, `input.border` outline, `foreground` at 88% | `settings.rs` | At 16px base, use 3px between simultaneous keys and 8px between sequential strokes; separate alternatives with a `/` (`muted.foreground` at 60%) and 6px (`gap_1p5`) on each side. Show Escape as Esc. |
-| Quick Open palette | Width `34rem`, header `h_12`, up to `8` rows at `2.25rem`, `min_h_8` footer via `chrome::picker_shortcut_hint` | `palette.rs`, `chrome.rs` | Command / file / heading picker |
-| Switch Folder picker | Width `34rem`, `24rem` max-height `Command` list, `min_h_8` footer via `chrome::picker_shortcut_hint` | `folder_switcher.rs`, `chrome.rs` | Recent and pinned folder picker |
-| Find bar | `w(28rem)`, `p_1p5`, `gap_1` | `find_bar.rs` | Top-right floating search/replace bar |
+| Quick Open palette | Width `36rem`, header `h_12` with `badge_radius` mode pill, up to `8` rows at `2.25rem` (file icons, semantic command icons, primary match highlight, `picker_kbd` shortcuts), recessed `min_h_9` footer via `chrome::picker_footer` | `palette.rs`, `chrome.rs` | Command / file / heading picker (`⌘K`) |
+| Switch Folder picker | Width `36rem`, `24rem` max-height `Command` list with `file_icons::for_folder` icons, recessed `min_h_9` footer via `chrome::picker_footer` | `folder_switcher.rs`, `chrome.rs` | Recent and pinned folder picker (`⇧⌘P`) |
+| Confirmation alerts | `chrome::style_alert_dialog`: `popover` surface, `dialog_border` (`input` at 65%), `DialogEntrance::FadeSlide`, `w(26rem)`, `p_5`, seated at `24%` viewport height with `36px` tinted `chrome::dialog_icon_badge` | `chrome.rs`, `workspace.rs`, `disk.rs` | Unsaved discard, delete/trash, disk conflict |
+| New Folder dialog | `chrome::style_dialog`: `popover` surface, `dialog_border`, `DialogEntrance::FadeSlide`, `w(26rem)`, `p_5`, seated at `22%` viewport height with `FolderPlus` primary badge | `chrome.rs`, `workspace.rs` | Create folder prompt |
+| Image Viewer dialog | `chrome::style_dialog`: `popover` surface, `dialog_border`, `DialogEntrance::FadeSlide`, `w(60rem)`, `6%` viewport top offset, `tabular_nums` position counter | `chrome.rs`, `attachments.rs` | Full-size attachment viewer |
+| Find bar | `w(29rem)`, `p_2`, `gap_1p5`, responsive wrapping for narrow panes, right-aligned `tabular_nums` count (`danger` on no results), `1px` `border` divider before Close, `secondary` Replace buttons | `find_bar.rs` | Top-right floating search/replace bar |
 
 ### Motion
 

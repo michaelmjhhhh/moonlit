@@ -140,6 +140,7 @@ impl Switcher {
         let switcher = self.clone();
         let folder = folder.clone();
         let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
         CommandItem::new()
             .label(label.to_string())
             .keywords([shown_path])
@@ -149,10 +150,23 @@ impl Switcher {
                 } else {
                     (AssetIcon::Pin, "Pin")
                 };
-                let icon = if missing {
-                    Icon::new(AssetIcon::FolderX)
+                let folder_icon = if missing {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size_4()
+                        .flex_none()
+                        .text_color(danger.opacity(0.8))
+                        .child(Icon::new(AssetIcon::FolderX).small())
                 } else {
-                    Icon::new(IconName::Folder)
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size_4()
+                        .flex_none()
+                        .child(gpui_kit::img(crate::file_icons::for_folder(&path, false)).size_4())
                 };
                 let has_parents = !parents.is_empty();
                 div()
@@ -161,8 +175,8 @@ impl Switcher {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
-                    .child(icon.small().flex_none().text_color(muted))
+                    .gap_2p5()
+                    .child(folder_icon)
                     .child(
                         div()
                             .flex()
@@ -390,19 +404,7 @@ impl Switcher {
                                 return div().into_any_element();
                             };
                             let pin_label = if folder.is_pinned() { "Unpin" } else { "Pin" };
-                            let theme = cx.theme();
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_x_3()
-                                .gap_y_1()
-                                .px_3()
-                                .min_h_8()
-                                .py_1()
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .text_xs()
+                            crate::chrome::picker_footer(cx)
                                 .child(crate::chrome::picker_shortcut_hint("enter", "Open", cx))
                                 .child(crate::chrome::picker_shortcut_hint(
                                     "secondary-enter",
@@ -469,13 +471,10 @@ impl Workspace {
         let state = switcher.state.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
             let switcher = switcher.clone();
-            let theme = cx.theme();
-            dialog
+            crate::chrome::style_dialog(dialog, cx)
                 .close_button(false)
                 .p_0()
-                .w(window.rem_size() * 34.)
-                .bg(theme.popover)
-                .border_color(theme.input)
+                .w(window.rem_size() * 36.)
                 .content(move |content, window, cx| content.child(switcher.render(window, cx)))
         });
         // EXTERNAL(gpui-kit): open_dialog focuses the dialog on open; focus the search field afterward.

@@ -1,5 +1,6 @@
 use crate::{KEY_CONTEXT, workspace::Workspace};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
@@ -251,21 +252,99 @@ pub(crate) fn icon_control(
         .accessibility_label(label)
 }
 
-pub(crate) fn picker_shortcut_hint(keys: &str, label: &'static str, cx: &App) -> gpui_kit::Div {
+pub(crate) fn badge_radius(window: &Window, cx: &App) -> gpui_kit::Pixels {
+    (cx.theme().radius - window.rem_size() * 0.125).max(px(2.))
+}
+
+pub(crate) fn dialog_border(cx: &App) -> Hsla {
+    cx.theme().input.opacity(0.65)
+}
+
+pub(crate) fn picker_footer_bg(cx: &App) -> Hsla {
     let theme = cx.theme();
-    let border = theme.input.opacity(0.65);
-    let fg = theme.muted_foreground;
+    if theme.is_dark() {
+        theme.background.opacity(0.45)
+    } else {
+        theme.muted
+    }
+}
+
+pub(crate) fn style_dialog(dialog: Dialog, cx: &App) -> Dialog {
+    dialog
+        .entrance(DialogEntrance::FadeSlide)
+        .bg(cx.theme().popover)
+        .border_color(dialog_border(cx))
+}
+
+pub(crate) fn style_alert_dialog(alert: AlertDialog, window: &Window, cx: &App) -> AlertDialog {
+    let rem = window.rem_size();
+    let seat = (window.viewport_size().height * 0.24).max(rem * 4.);
+    alert
+        .entrance(DialogEntrance::FadeSlide)
+        .width(rem * 26.)
+        .margin_top(seat)
+        .p_5()
+        .bg(cx.theme().popover)
+        .border_color(dialog_border(cx))
+}
+
+pub(crate) fn dialog_icon_badge(icon: impl Into<Icon>, tone: Hsla, cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    let fill_opacity = if theme.is_dark() { 0.16 } else { 0.11 };
+    let border_opacity = if theme.is_dark() { 0.28 } else { 0.20 };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size_9()
+        .rounded(theme.radius_lg)
+        .bg(tone.opacity(fill_opacity))
+        .border_1()
+        .border_color(tone.opacity(border_opacity))
+        .text_color(tone)
+        .child(icon.into().small())
+}
+
+pub(crate) fn picker_footer(cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    div()
+        .bg(picker_footer_bg(cx))
+        .border_t_1()
+        .border_color(theme.border)
+        .rounded_b(theme.radius_lg - px(1.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_3()
+        .gap_y_1()
+        .px_3p5()
+        .min_h_9()
+        .py_1p5()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+}
+
+pub(crate) fn picker_kbd(kbd: Kbd, cx: &App) -> Kbd {
+    let theme = cx.theme();
+    kbd.outline()
+        .bg(theme.popover)
+        .border_color(dialog_border(cx))
+        .text_color(theme.muted_foreground)
+        .px_1p5()
+}
+
+pub(crate) fn picker_shortcut_hint(keys: &str, label: &'static str, cx: &App) -> gpui_kit::Div {
+    let fg = cx.theme().muted_foreground;
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap_1p5()
-        .children(Keystroke::parse(keys).ok().map(|stroke| {
-            Kbd::new(stroke)
-                .outline()
-                .border_color(border)
-                .text_color(fg)
-                .px_1p5()
-        }))
+        .children(
+            Keystroke::parse(keys)
+                .ok()
+                .map(|stroke| picker_kbd(Kbd::new(stroke), cx)),
+        )
         .child(div().text_color(fg).child(label))
 }

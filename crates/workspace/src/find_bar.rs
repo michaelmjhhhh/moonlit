@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    rems,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 const KEY_CONTEXT: &str = "FindBar";
@@ -262,7 +262,7 @@ impl FindBar {
     }
 
     fn count(&self, cx: &gpui_kit::App) -> Option<SharedString> {
-        if self.query.read(cx).value().is_empty() {
+        if self.query.read(cx).text().len() == 0 {
             return None;
         }
         let matcher = &self.editor.read(cx).search_session().matcher;
@@ -285,14 +285,7 @@ impl Render for FindBar {
         let theme = cx.theme();
         let button =
             |id: &'static str| Button::new(id).focus_ring(window.last_input_was_keyboard());
-        let controls = || {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_0p5()
-                .w(rems(9.5))
-        };
+        let no_results = count.is_some() && !has_matches;
         let lead = || div().flex().flex_none().justify_center().w_5();
         let replace_label = if replacing {
             "Hide replace"
@@ -302,58 +295,84 @@ impl Render for FindBar {
 
         let find_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1p5()
             .child(
-                lead().child(
-                    button("toggle-replace")
-                        .xsmall()
-                        .ghost()
-                        .icon(if replacing {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .disabled(!can_replace)
-                        .accessibility_label(replace_label)
-                        .tooltip_with_action(replace_label, &Replace, Some(INPUT_KEY_CONTEXT))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_replacing(window, cx)),
-                        ),
-                ),
-            )
-            .child(
-                Input::new(&self.query)
-                    .small()
+                div()
+                    .flex()
                     .flex_1()
-                    .min_w_0()
-                    .aria_label("Find")
-                    .suffix(
-                        button("match-case")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::CaseSensitive)
-                            .selected(self.match_case)
-                            .toggled(self.match_case)
-                            .accessibility_label("Match case")
-                            .tooltip("Match case")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.match_case = !this.match_case;
-                                this.search(cx);
-                            })),
+                    .min_w(rems(10.))
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        lead().child(
+                            button("toggle-replace")
+                                .xsmall()
+                                .ghost()
+                                .icon(if replacing {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .disabled(!can_replace)
+                                .accessibility_label(replace_label)
+                                .tooltip_with_action(
+                                    replace_label,
+                                    &Replace,
+                                    Some(INPUT_KEY_CONTEXT),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_replacing(window, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        Input::new(&self.query)
+                            .small()
+                            .flex_1()
+                            .min_w_0()
+                            .aria_label("Find")
+                            .suffix(
+                                button("match-case")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::CaseSensitive)
+                                    .selected(self.match_case)
+                                    .toggled(self.match_case)
+                                    .accessibility_label("Match case")
+                                    .tooltip("Match case")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.match_case = !this.match_case;
+                                        this.search(cx);
+                                    })),
+                            ),
                     ),
             )
             .child(
-                controls()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .children(count),
-                    )
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_0p5()
+                    .ml_auto()
+                    .when_some(count, |row, count| {
+                        row.child(
+                            div()
+                                .max_w(rems(5.5))
+                                .pr_1()
+                                .truncate()
+                                .text_right()
+                                .font_features(crate::workspace::tabular_nums())
+                                .text_xs()
+                                .text_color(if no_results {
+                                    theme.danger
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(count),
+                        )
+                    })
                     .child(
                         button("previous-match")
                             .xsmall()
@@ -374,6 +393,7 @@ impl Render for FindBar {
                             .tooltip("Next match")
                             .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
                     )
+                    .child(div().w(px(1.)).h_3p5().mx_0p5().bg(theme.border))
                     .child(
                         button("close-find")
                             .xsmall()
@@ -388,24 +408,36 @@ impl Render for FindBar {
         let replace_row = replacing.then(|| {
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_1p5()
-                .child(lead())
                 .child(
-                    Input::new(&self.replacement)
-                        .small()
+                    div()
+                        .flex()
                         .flex_1()
-                        .min_w_0()
-                        .aria_label("Replace with"),
+                        .min_w(rems(10.))
+                        .items_center()
+                        .gap_1p5()
+                        .child(lead())
+                        .child(
+                            Input::new(&self.replacement)
+                                .small()
+                                .flex_1()
+                                .min_w_0()
+                                .aria_label("Replace with"),
+                        ),
                 )
                 .child(
-                    controls()
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
                         .gap_1()
+                        .ml_auto()
                         .child(
                             button("replace-one")
                                 .xsmall()
-                                .outline()
-                                .flex_1()
+                                .secondary()
                                 .label("Replace")
                                 .disabled(!has_matches)
                                 .on_click(
@@ -415,8 +447,7 @@ impl Render for FindBar {
                         .child(
                             button("replace-all")
                                 .xsmall()
-                                .outline()
-                                .flex_1()
+                                .secondary()
                                 .label("Replace All")
                                 .disabled(!has_matches)
                                 .on_click(
@@ -451,12 +482,12 @@ impl Render for FindBar {
                     .shadow(crate::chrome::floating_surface_shadow(cx))
                     .rounded(cx.theme().radius_lg)
                     .text_size(crate::chrome::label_size())
-                    .w(rems(28.))
+                    .w(rems(29.))
                     .max_w_full()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_1p5()
+                    .gap_1p5()
+                    .p_2()
                     .child(find_row)
                     .children(replace_row),
             )
