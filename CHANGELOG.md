@@ -33,6 +33,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Separate alternative shortcuts in Settings with a slash.
+
 ## [0.38.0] - 2026-12-28
 
 ### Highlights

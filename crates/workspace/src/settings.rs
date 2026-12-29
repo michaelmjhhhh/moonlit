@@ -1419,12 +1419,20 @@ fn settings_switch_row(
 
 fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_3()
-        .children(shortcut.keys.iter().map(|chord| {
+    let separator = theme.muted_foreground.opacity(0.6);
+    let mut row = div().flex().flex_none().items_center().gap_1p5();
+    for (index, chord) in shortcut.keys.iter().enumerate() {
+        if index > 0 {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .line_height(relative(1.))
+                    .text_color(separator)
+                    .child("/"),
+            );
+        }
+        row = row.child(
             div()
                 .flex()
                 .items_center()
@@ -1441,8 +1449,10 @@ fn shortcut_keys(shortcut: &shortcuts::Shortcut, cx: &App) -> impl IntoElement {
                                 .py_1()
                         }),
                     )
-                }))
-        }))
+                })),
+        );
+    }
+    row
 }
 
 fn shortcut_keycaps(stroke: &Keystroke) -> impl Iterator<Item = Keystroke> + '_ {

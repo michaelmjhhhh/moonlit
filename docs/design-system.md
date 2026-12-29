@@ -190,7 +190,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | `EDITOR_MEASURE_CHARS` | `80` | `workspace.rs` | Readable line-length target in Editor |
 | Status bar | `h_6` (`24px`), `px_4`, `gap_4` | `workspace.rs` | Bottom workspace footer |
 | Settings sheet | Inner column `38..45.5rem` (`78%` of sheet), `pad_x` `1.25..2.25rem`, picker `11.5..15rem` | `settings.rs` | Responsive single-column settings layout |
-| Settings shortcuts | Right-aligned `Kbd` per key, minimum width `22/16 rem`, medium weight, `input.border` outline, `foreground` at 88% | `settings.rs` | At 16px base, use 3px between simultaneous keys, 8px between sequential strokes and 12px between alternatives. Show Escape as Esc. |
+| Settings shortcuts | Right-aligned `Kbd` per key, minimum width `22/16 rem`, medium weight, `input.border` outline, `foreground` at 88% | `settings.rs` | At 16px base, use 3px between simultaneous keys and 8px between sequential strokes; separate alternatives with a `/` (`muted.foreground` at 60%) and 6px (`gap_1p5`) on each side. Show Escape as Esc. |
 | Quick Open palette | Width `34rem`, header `h_12`, up to `8` rows at `2.25rem`, footer `h_8` | `palette.rs` | Command / file / heading picker |
 | Find bar | `w(28rem)`, `p_1p5`, `gap_1` | `find_bar.rs` | Top-right floating search/replace bar |
 
