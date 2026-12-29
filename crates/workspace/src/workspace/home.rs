@@ -22,7 +22,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme, WindowExt as _,
+};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, BoxShadow, Context, Corners, Entity, FocusHandle,
     Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -119,7 +121,13 @@ struct Spring1D {
 
 impl Spring1D {
     fn new(p: f32, k: f32, d: f32) -> Self {
-        Self { p, v: 0., to: p, k, d }
+        Self {
+            p,
+            v: 0.,
+            to: p,
+            k,
+            d,
+        }
     }
 
     fn snap(&mut self) {
@@ -295,7 +303,6 @@ struct FolderCard {
     label: Label,
     pinned: bool,
     card_id: SharedString,
-    pin_id: SharedString,
     more_id: SharedString,
     a11y_label: SharedString,
     count_text: SharedString,
@@ -329,7 +336,6 @@ impl FolderCard {
             label,
             pinned,
             card_id: SharedString::from(format!("home-folder-{display}")),
-            pin_id: SharedString::from(format!("home-pin-{display}")),
             more_id: SharedString::from(format!("home-more-{display}")),
             a11y_label,
             count_text: "Scanning…".into(),
@@ -384,11 +390,9 @@ impl Render for FolderCard {
         let now = Instant::now();
         let is_selected = self.selected && self.home_focus.is_focused(window);
 
-        let dt = self
-            .fx
-            .last
-            .replace(now)
-            .map_or(1. / 120., |prev| now.duration_since(prev).as_secs_f32().min(0.032));
+        let dt = self.fx.last.replace(now).map_or(1. / 120., |prev| {
+            now.duration_since(prev).as_secs_f32().min(0.032)
+        });
         let target = if self.hovered || is_selected { 1. } else { 0. };
         self.fx.open.to = target;
         for paper in &mut self.fx.papers {
@@ -515,7 +519,6 @@ impl Render for FolderCard {
         };
         let border_color = theme.input;
         let pinned = self.pinned;
-        let pin_path = self.path.clone();
         let menu_path = self.path.clone();
         let ctx_path = self.path.clone();
         let click_path = self.path.clone();
@@ -527,33 +530,7 @@ impl Render for FolderCard {
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
             .opacity(reveal)
-            .child(
-                Button::new(self.pin_id.clone())
-                    .xsmall()
-                    .outline()
-                    .rounded_full()
-                    .size_6()
-                    .bg(surface_bg)
-                    .border_color(border_color)
-                    .icon(
-                        Icon::new(if pinned {
-                            AssetIcon::PinOff
-                        } else {
-                            AssetIcon::Pin
-                        })
-                        .xsmall(),
-                    )
-                    .text_color(muted)
-                    .accessibility_label(if pinned { "Unpin folder" } else { "Pin folder" })
-                    .tooltip(if pinned { "Unpin" } else { "Pin" })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        recent_folders::set_pinned(&pin_path, !pinned, cx);
-                    }),
-            )
             .child(
                 Button::new(self.more_id.clone())
                     .xsmall()
@@ -571,7 +548,7 @@ impl Render for FolderCard {
                     }),
             );
 
-        let actions_room = px(reveal * (f32::from(rem) * 3.5));
+        let actions_room = px(reveal * (f32::from(rem) * 1.85));
         let label_layer = div()
             .absolute()
             .left(rem * 0.9)
@@ -938,7 +915,10 @@ impl HomeView {
     }
 
     fn open_selected(&mut self, new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.selected.clone().or_else(|| self.order.first().cloned());
+        let path = self
+            .selected
+            .clone()
+            .or_else(|| self.order.first().cloned());
         let Some(path) = path else {
             return;
         };
@@ -1026,95 +1006,99 @@ impl Render for HomeView {
         } else {
             "Hide note previews"
         };
-        let header = div()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .px_6()
-            .pt(px(7.))
-            .pb_3()
-            .gap_3()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child("Folders")
-                    .child(
-                        Button::new("home-privacy")
-                            .small()
-                            .ghost()
-                            .text_color(muted_fg)
-                            .icon(if hidden {
-                                AssetIcon::Eye
-                            } else {
-                                AssetIcon::EyeOff
-                            })
-                            .tooltip(privacy_label)
-                            .accessibility_label(privacy_label)
-                            .on_click(move |_, window, cx| {
-                                let result = crate::settings_file::try_update(cx, |settings| {
-                                    settings.hide_note_previews = !hidden;
-                                });
-                                if result.is_err() {
-                                    let message = if crate::settings_file::hide_note_previews(cx) == hidden {
-                                        "Couldn’t change note preview visibility."
-                                    } else if hidden {
-                                        "Couldn’t save this setting. Note previews may be hidden after restart."
-                                    } else {
-                                        "Couldn’t save this setting. Note previews may reappear after restart."
-                                    };
-                                    window.push_notification(Notification::error(message), cx);
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .min_h_7()
-                    .child(
-                        Button::new("home-new-note")
-                            .small()
-                            .ghost()
-                            .text_color(muted_fg)
-                            .icon(AssetIcon::FilePlus)
-                            .label("New Note")
-                            .tooltip_with_action(
-                                "New note",
-                                &NewTab,
-                                Some(WORKSPACE_KEY_CONTEXT),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NewTab), cx);
-                            }),
-                    )
-                    .child(new_whiteboard("home-new-whiteboard").text_color(muted_fg))
-                    .child(
-                        Button::new("home-open-folder")
-                            .small()
-                            .ghost()
-                            .text_color(muted_fg)
-                            .icon(IconName::FolderOpen)
-                            .label("Open Folder…")
-                            .tooltip_with_action(
-                                "Open folder…",
-                                &OpenFolder,
-                                Some(WORKSPACE_KEY_CONTEXT),
-                            )
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(OpenFolder), cx);
-                            }),
-                    ),
-            );
+        let header = (!self.order.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .px_6()
+                .pt(px(7.))
+                .pb_3()
+                .gap_3()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child("Folders")
+                        .child(
+                            Button::new("home-privacy")
+                                .small()
+                                .ghost()
+                                .text_color(muted_fg)
+                                .icon(if hidden {
+                                    AssetIcon::Eye
+                                } else {
+                                    AssetIcon::EyeOff
+                                })
+                                .tooltip(privacy_label)
+                                .accessibility_label(privacy_label)
+                                .on_click(move |_, window, cx| {
+                                    let result = crate::settings_file::try_update(cx, |settings| {
+                                        settings.hide_note_previews = !hidden;
+                                    });
+                                    if result.is_err() {
+                                        let message = if crate::settings_file::hide_note_previews(cx)
+                                            == hidden
+                                        {
+                                            "Couldn’t change note preview visibility."
+                                        } else if hidden {
+                                            "Couldn’t save this setting. Note previews may be hidden after restart."
+                                        } else {
+                                            "Couldn’t save this setting. Note previews may reappear after restart."
+                                        };
+                                        window.push_notification(Notification::error(message), cx);
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .min_h_7()
+                        .child(
+                            Button::new("home-new-note")
+                                .small()
+                                .ghost()
+                                .text_color(muted_fg)
+                                .icon(AssetIcon::FilePlus)
+                                .label("New Note")
+                                .tooltip_with_action(
+                                    "New note",
+                                    &NewTab,
+                                    Some(WORKSPACE_KEY_CONTEXT),
+                                )
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(NewTab), cx);
+                                }),
+                        )
+                        .child(new_whiteboard("home-new-whiteboard").text_color(muted_fg))
+                        .child(
+                            Button::new("home-open-folder")
+                                .small()
+                                .ghost()
+                                .text_color(muted_fg)
+                                .icon(IconName::FolderOpen)
+                                .label("Open Folder…")
+                                .tooltip_with_action(
+                                    "Open folder…",
+                                    &OpenFolder,
+                                    Some(WORKSPACE_KEY_CONTEXT),
+                                )
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(OpenFolder), cx);
+                                }),
+                        ),
+                )
+        });
 
         let body = if self.order.is_empty() {
             Empty::new()
@@ -1266,14 +1250,16 @@ impl Render for HomeView {
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                 this.open_selected(false, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenSelectedInNewWindow, window, cx| {
-                this.open_selected(true, window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &OpenSelectedInNewWindow, window, cx| {
+                    this.open_selected(true, window, cx);
+                }),
+            )
             .flex()
             .flex_col()
             .size_full()
             .min_h_0()
-            .child(header)
+            .children(header)
             .child(body)
     }
 }
@@ -1294,44 +1280,7 @@ impl Workspace {
         let radius = rem * crate::chrome::SIDEBAR_ROW_RADIUS_REMS;
         let row_height = rem * crate::chrome::SIDEBAR_ROW_HEIGHT_REMS;
         let sidebar_inset = rem * crate::chrome::SIDEBAR_INSET_REMS;
-        let active_folder = self.folder.as_deref();
-        let home_open = self.home_open;
-        let home_icon_color = crate::chrome::sidebar_icon_color(home_open, cx);
-
-        let home_row = ListItem::new("sidebar-home")
-            .h(row_height)
-            .px_0()
-            .py_0()
-            .pl(rem * 0.5)
-            .pr(rem * 0.5)
-            .rounded(radius)
-            .text_size(crate::chrome::label_size())
-            .selected(home_open)
-            .accessibility_label("Home")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.set_home_open(true, window, cx);
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .min_w_0()
-                    .child(
-                        Icon::new(AssetIcon::House)
-                            .small()
-                            .flex_none()
-                            .text_color(home_icon_color),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(home_open, |el| el.font_weight(FontWeight::MEDIUM))
-                            .child("Home"),
-                    ),
-            );
+        let folder_icon_color = crate::chrome::sidebar_icon_color(false, cx);
 
         let home_prefix = home_dir();
         let folder_rows: Vec<AnyElement> = folders
@@ -1340,7 +1289,6 @@ impl Workspace {
             .map(|(folder, label)| {
                 let path = folder.path().to_path_buf();
                 let pinned = folder.is_pinned();
-                let is_current = !home_open && active_folder == Some(path.as_path());
                 let a11y = label.to_string();
                 let tooltip_path = label.parents.is_some().then(|| {
                     SharedString::from(
@@ -1355,7 +1303,6 @@ impl Workspace {
                 });
                 let click_path = path.clone();
                 let ctx_path = path.clone();
-                let folder_icon_color = crate::chrome::sidebar_icon_color(is_current, cx);
                 ListItem::new(SharedString::from(format!(
                     "sidebar-folder-{}",
                     path.display()
@@ -1367,7 +1314,6 @@ impl Workspace {
                 .pr(rem * 0.5)
                 .rounded(radius)
                 .text_size(crate::chrome::label_size())
-                .selected(is_current)
                 .disabled(!enabled)
                 .accessibility_label(a11y)
                 .when_some(tooltip_path, |el, location| {
@@ -1421,11 +1367,28 @@ impl Workspace {
                 .into_any_element()
         } else if folder_rows.is_empty() {
             div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
                 .px_2()
                 .py_2()
-                .text_xs()
-                .text_color(muted)
-                .child("No recent folders")
+                .child(div().text_xs().text_color(muted).child("No recent folders"))
+                .child(
+                    crate::chrome::sidebar_action("open-folder-sidebar-empty", window)
+                        .small()
+                        .icon(IconName::FolderOpen)
+                        .label("Open Folder…")
+                        .tooltip_with_action(
+                            "Open folder…",
+                            &OpenFolder,
+                            Some(WORKSPACE_KEY_CONTEXT),
+                        )
+                        .disabled(!enabled)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_folder(&OpenFolder, window, cx)
+                        })),
+                )
                 .into_any_element()
         } else {
             div()
@@ -1443,22 +1406,16 @@ impl Workspace {
             .min_h_0()
             .pb_2()
             .text_color(theme.sidebar_foreground)
-            .child(div().flex_none().px(sidebar_inset).pt_2().child(home_row))
             .child(
                 div()
+                    .flex()
                     .flex_none()
-                    .h_px()
-                    .my_2()
+                    .items_center()
+                    .h_8()
                     .mx(sidebar_inset)
-                    .bg(theme.sidebar_border),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .px(sidebar_inset)
-                    .pl(sidebar_inset + rem * 0.5)
-                    .pb_1()
-                    .text_xs()
+                    .pl_2()
+                    .text_size(crate::chrome::label_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(muted)
                     .child("Folders"),
             )
@@ -1539,12 +1496,7 @@ fn paint_back_plate(
     }
 }
 
-fn paint_plate_outline(
-    origin: Point<Pixels>,
-    pose: &CardPose,
-    color: Hsla,
-    window: &mut Window,
-) {
+fn paint_plate_outline(origin: Point<Pixels>, pose: &CardPose, color: Hsla, window: &mut Window) {
     let mut pb = PathBuilder::stroke(px(1.5));
     trace_plate(&mut pb, origin, pose.w, pose.h, pose.lift);
     if let Ok(path) = pb.build() {
@@ -1568,11 +1520,7 @@ fn trace_plate(pb: &mut PathBuilder, origin: Point<Pixels>, w: f32, h: f32, lift
     pb.line_to(pt(0., tab_top + r));
     pb.curve_to(pt(r, tab_top), pt(0., tab_top));
     pb.line_to(pt(tab - 20., tab_top));
-    pb.cubic_bezier_to(
-        pt(tab + 12., top),
-        pt(tab - 5., tab_top),
-        pt(tab - 2., top),
-    );
+    pb.cubic_bezier_to(pt(tab + 12., top), pt(tab - 5., tab_top), pt(tab - 2., top));
     pb.line_to(pt(w - r, top));
     pb.curve_to(pt(w, top + r), pt(w, top));
     pb.line_to(pt(w, h - r + lift));
@@ -1691,11 +1639,7 @@ fn paint_glass_front(
         pb.move_to(pt(i, yl + r));
         pb.curve_to(pt(i + r, yl), pt(i, yl));
         pb.line_to(pt(step - 14., yl));
-        pb.cubic_bezier_to(
-            pt(step + 24., yr),
-            pt(step + 5., yl),
-            pt(step + 5., yr),
-        );
+        pb.cubic_bezier_to(pt(step + 24., yr), pt(step + 5., yl), pt(step + 5., yr));
         pb.line_to(pt(w - i - r, yr));
         pb.curve_to(pt(w - i, yr + r), pt(w - i, yr));
     };
@@ -1802,10 +1746,7 @@ fn open_regular_nofollow(path: &Path) -> io::Result<File> {
             target_os = "dragonfly"
         ))]
         const O_NOFOLLOW: i32 = 0x0100;
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "aarch64", target_arch = "arm")
-        ))]
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
         const O_NOFOLLOW: i32 = 0o100000;
         #[cfg(all(
             target_os = "linux",
@@ -2005,7 +1946,8 @@ fn extract_note_preview(path: &Path, raw: &str) -> NotePreview {
     let mut excerpt_chars = 0usize;
     let mut skip_depth = 0usize;
 
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     for event in Parser::new_ext(body, options) {
         match event {
             Event::Start(Tag::Heading { .. })
@@ -2045,7 +1987,12 @@ fn extract_note_preview(path: &Path, raw: &str) -> NotePreview {
                 if in_title_heading {
                     title.push_str(&text);
                 } else if excerpt_chars <= MAX_EXCERPT_CHARS {
-                    push_normalized(&mut excerpt, &mut excerpt_chars, &text, MAX_EXCERPT_CHARS + 1);
+                    push_normalized(
+                        &mut excerpt,
+                        &mut excerpt_chars,
+                        &text,
+                        MAX_EXCERPT_CHARS + 1,
+                    );
                 }
             }
             Event::SoftBreak | Event::HardBreak if skip_depth == 0 => {

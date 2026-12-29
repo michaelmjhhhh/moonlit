@@ -288,9 +288,7 @@ impl Workspace {
                         this.changes.status = Some(status);
                         this.changes.rebuild_rows();
                         this.load_diff(cx);
-                        if this.history_visible() {
-                            this.load_history(cx);
-                        }
+                        this.refresh_history(cx);
                     }
                     Err(error) => {
                         this.changes.status_error = Some(sentence(&error.to_string()).into());
@@ -564,13 +562,14 @@ impl Workspace {
         if view.needs_repository() && !self.has_repository() {
             return;
         }
-        self.close_home_quietly(cx);
+        let was_home = self.home_open;
+        let shown = self.sidebar_active() && self.sidebar_view == view;
+        self.sidebar_visible = true;
+        self.sidebar_view = view;
+        self.close_home_quietly(window, cx);
         if view != SidebarView::Files {
             self.commit_rename(false, window, cx);
         }
-        let shown = self.sidebar_visible && self.sidebar_view == view;
-        self.sidebar_visible = true;
-        self.sidebar_view = view;
         if view == SidebarView::Changes && !shown {
             let active = self.tab().document.path().and_then(|path| {
                 let repo = self.changes.repo.as_ref()?;
@@ -592,6 +591,9 @@ impl Workspace {
         }
         if view == SidebarView::History && !shown {
             self.load_history(cx);
+        }
+        if was_home && view != SidebarView::Search {
+            self.focus_content(window, cx);
         }
         self.catch_up_search(window, cx);
         cx.notify();
@@ -1089,14 +1091,16 @@ impl Workspace {
             .shown_patch
             .as_ref()
             .is_some_and(|shown| shown.path == path);
-        let counts = shown.then(|| {
-            self.changes
-                .diff
-                .read(cx)
-                .files()
-                .first()
-                .map(|file| (file.additions(), file.deletions()))
-        }).flatten();
+        let counts = shown
+            .then(|| {
+                self.changes
+                    .diff
+                    .read(cx)
+                    .files()
+                    .first()
+                    .map(|file| (file.additions(), file.deletions()))
+            })
+            .flatten();
         let can_edit = change.is_some_and(|change| change.kind() != ChangeKind::Deleted);
         let tnum = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
 
@@ -1296,7 +1300,6 @@ impl Workspace {
         if self.sidebar_view == SidebarView::History {
             return self.render_commit_footer(cx);
         }
-        let theme = cx.theme();
         let unsaved = self
             .changes
             .selected
@@ -1304,18 +1307,10 @@ impl Workspace {
             .zip(self.changes.repo.as_ref())
             .and_then(|(path, repo)| self.tab_index_of_path(&repo.absolute(path)))
             .is_some_and(|ix| self.tabs[ix].document.is_dirty());
-        let has_commits = self
-            .changes
-            .status
-            .as_ref()
-            .is_some_and(Status::has_commits);
-        let note = if unsaved {
-            "Unsaved edits aren’t shown. Save to include them."
-        } else if has_commits {
-            "Compared with the last commit"
-        } else {
-            "Nothing committed yet"
-        };
+        if !unsaved {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
         StatusBar::new()
             .bg(gpui_kit::transparent_black())
             .border_color(theme.border)
@@ -1323,7 +1318,7 @@ impl Workspace {
             .text_size(crate::chrome::status_size())
             .py_0()
             .px_4()
-            .left(div().child(note))
+            .left(div().child("Unsaved edits aren’t shown. Save to include them."))
             .into_any_element()
     }
 }

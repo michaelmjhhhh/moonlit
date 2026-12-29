@@ -39,6 +39,7 @@ pub(super) struct History {
     error: Option<SharedString>,
     task: Option<Task<()>>,
     reload_queued: bool,
+    outdated: bool,
     selected: Option<String>,
     diff: Entity<DiffState>,
     shown: Option<String>,
@@ -60,6 +61,7 @@ impl History {
             error: None,
             task: None,
             reload_queued: false,
+            outdated: false,
             selected: None,
             // EXTERNAL(gpui-kit): Diff notifies DiffState after measuring during paint; observe it so the parent sheet re-renders.
             _diff_subscription: cx.observe(&diff, |_, _, cx| cx.notify()),
@@ -94,6 +96,7 @@ impl Workspace {
         self.history.error = None;
         self.history.task = None;
         self.history.reload_queued = false;
+        self.history.outdated = false;
         self.history.selected = None;
         self.history.shown = None;
         self.history.diff_cache.clear();
@@ -102,10 +105,25 @@ impl Workspace {
         self.history.diff_error = None;
     }
 
+    pub(super) fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        if self.history_visible() {
+            self.load_history(cx);
+        } else {
+            self.history.outdated = true;
+        }
+    }
+
+    pub(super) fn catch_up_history(&mut self, cx: &mut Context<Self>) {
+        if self.history_visible() && self.history.outdated {
+            self.load_history(cx);
+        }
+    }
+
     pub(super) fn load_history(&mut self, cx: &mut Context<Self>) {
         let Some(repo) = self.changes.repo().cloned() else {
             return;
         };
+        self.history.outdated = false;
         if self.history.task.is_some() {
             self.history.reload_queued = true;
             return;
@@ -633,7 +651,7 @@ impl Workspace {
     }
 
     pub(super) fn history_visible(&self) -> bool {
-        self.sidebar_visible && self.sidebar_view == SidebarView::History
+        self.sidebar_active() && self.sidebar_view == SidebarView::History
     }
 }
 

@@ -346,14 +346,17 @@ impl MarkdownPreview {
         (-self.list_state.scroll_px_offset_for_scrollbar().y).max(px(0.))
     }
 
-    pub fn viewed_fraction(&self) -> f32 {
+    pub fn viewed_fraction(&self) -> Option<f32> {
         let count = self.row_count();
         if count == 0 {
-            return 1.;
+            return Some(1.);
+        }
+        let first = self.list_state.logical_scroll_top().item_ix;
+        if first < count && self.list_state.bounds_for_item(first).is_none() {
+            return None;
         }
         let total = self.rows.source_range(count - 1, &self.document).end.max(1) as f32;
         let viewport_bottom = self.list_state.viewport_bounds().bottom();
-        let first = self.list_state.logical_scroll_top().item_ix;
         let mut viewed = if first < count {
             self.rows.source_range(first, &self.document).start as f32
         } else {
@@ -377,7 +380,7 @@ impl MarkdownPreview {
                 break;
             }
         }
-        (viewed / total).clamp(0., 1.)
+        Some((viewed / total).clamp(0., 1.))
     }
 
     pub fn is_active(&self) -> bool {

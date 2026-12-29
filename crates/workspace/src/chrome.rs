@@ -1,9 +1,10 @@
 use crate::{KEY_CONTEXT, workspace::Workspace};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
-    App, BoxShadow, Context, Hsla, Rems, Styled as _, Window, black, point,
-    prelude::FluentBuilder as _, px, rems, white,
+    App, BoxShadow, Context, Hsla, Keystroke, ParentElement as _, Rems, Styled as _, Window, black,
+    div, point, prelude::FluentBuilder as _, px, rems, white,
 };
 
 pub(crate) const PANE_HEADER_REMS: f32 = 30. / 16.;
@@ -248,4 +249,23 @@ pub(crate) fn icon_control(
             this.text_color(cx.theme().muted_foreground)
         })
         .accessibility_label(label)
+}
+
+pub(crate) fn picker_shortcut_hint(keys: &str, label: &'static str, cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    let border = theme.input.opacity(0.65);
+    let fg = theme.muted_foreground;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1p5()
+        .children(Keystroke::parse(keys).ok().map(|stroke| {
+            Kbd::new(stroke)
+                .outline()
+                .border_color(border)
+                .text_color(fg)
+                .px_1p5()
+        }))
+        .child(div().text_color(fg).child(label))
 }

@@ -672,10 +672,12 @@ impl Workspace {
         self.set_home_open(!self.home_open, window, cx);
     }
 
-    pub(super) fn close_home_quietly(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_home_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.home_open {
             self.home_open = false;
             self.home.update(cx, |home, cx| home.set_active(false, cx));
+            self.catch_up_search(window, cx);
+            self.catch_up_history(cx);
         }
     }
 
@@ -697,6 +699,8 @@ impl Workspace {
             self.set_settings_open(false, window, cx);
         }
         self.home.update(cx, |home, cx| home.set_active(open, cx));
+        self.catch_up_search(window, cx);
+        self.catch_up_history(cx);
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -970,7 +974,7 @@ impl Workspace {
         let view = board.map(|d| self.make_board(d, window, cx));
         self.tab_mut().board = view;
         self.folder_restore_pending = false;
-        self.close_home_quietly(cx);
+        self.close_home_quietly(window, cx);
         self.tab()
             .editor
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
@@ -1233,12 +1237,17 @@ impl Workspace {
             self.tabs[ix].document = DocumentFile::named_draft(guide.name);
             self.activate_tab(ix, window, cx);
         }
-        self.show_document(DocumentFile::named_draft(guide.name), guide.text, window, cx);
+        self.show_document(
+            DocumentFile::named_draft(guide.name),
+            guide.text,
+            window,
+            cx,
+        );
     }
 
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_some() {
-            self.close_home_quietly(cx);
+            self.close_home_quietly(window, cx);
             self.prompt_create_file(window, cx);
         } else if self.home_open && self.has_blank_only_tab(cx) {
             self.set_home_open(false, window, cx);
@@ -1437,7 +1446,9 @@ impl Workspace {
                 v.finish_input(window, cx);
                 v.document_revision()
             });
-            self.tabs[self.active_tab].document.set_drawing_revision(revision);
+            self.tabs[self.active_tab]
+                .document
+                .set_drawing_revision(revision);
         }
         let tab_id = self.tab().id;
         if self.tab().board.is_some() != board::is_board(&path) {
@@ -1829,11 +1840,13 @@ impl Workspace {
                             .map(|path| SharedString::from(path.to_string_lossy().into_owned()));
                         this.discover_repository(path.clone(), cx);
                         this.folder = Some(path);
-                        if reveal {
-                            this.close_home_quietly(cx);
+                        this.sidebar_visible |= reveal;
+                        if reveal && this.home_open {
+                            this.home_open = false;
+                            this.home.update(cx, |home, cx| home.set_active(false, cx));
                         }
                         this.refresh_search(window, cx);
-                        this.sidebar_visible |= reveal;
+                        this.catch_up_history(cx);
                         this.tree.update(cx, |tree, cx| {
                             tree.set_items(
                                 entries
@@ -2684,11 +2697,15 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if self.home_open {
+            return;
+        }
         self.sidebar_visible = !self.sidebar_visible;
         if !self.sidebar_visible {
             self.focus_content(window, cx);
         }
         self.catch_up_search(window, cx);
+        self.catch_up_history(cx);
         cx.notify();
     }
 
@@ -2796,7 +2813,7 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.home_open || (self.folder.is_none() && self.sidebar_view == SidebarView::Files) {
+        if self.folder.is_none() && self.sidebar_view == SidebarView::Files {
             return self.render_home_sidebar(window, cx);
         }
         let switch = self.render_sidebar_switch(window, cx);
@@ -2839,136 +2856,143 @@ impl Workspace {
         }
 
         let hover_bg = theme.sidebar_accent;
-        let header = self.folder.as_deref().map(|folder| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1()
-                .h_8()
-                .mx(sidebar_inset)
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .min_w_0()
-                        .text_size(crate::chrome::label_size())
+        let show_create_tools = !self.folder_empty;
+        let header =
+            self.folder.as_deref().map(|folder| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .h_8()
+                    .mx(sidebar_inset)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .min_w_0()
+                            .text_size(crate::chrome::label_size())
+                            .child(
+                                // EXTERNAL(gpui-kit): Button does not shrink below its label's intrinsic width, so a div with Role::Button is used for truncation.
+                                div()
+                                    .id("switch-folder")
+                                    .flex()
+                                    .flex_shrink(1.)
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .h_6()
+                                    .px_1()
+                                    .rounded(theme.radius)
+                                    .hover(move |style| style.bg(hover_bg))
+                                    .role(gpui_kit::Role::Button)
+                                    .aria_label(format!("{}, Switch folder…", file_name(folder)))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Switch folder…")
+                                            .action(&SwitchFolder, Some(KEY_CONTEXT))
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.switch_folder(&SwitchFolder, window, cx)
+                                    }))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(file_name(folder)),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .xsmall()
+                                            .flex_none()
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            ),
+                    )
+                    .when(reading, |this| {
+                        this.child(Spinner::new().xsmall().color(theme.muted_foreground))
+                    })
+                    .when(show_create_tools, |this| {
+                        this.child(
+                            crate::chrome::icon_button(
+                                "new-file",
+                                AssetIcon::FilePlus,
+                                "New file…",
+                                &NewFile,
+                                false,
+                                cx,
+                            )
+                            .map(|button| crate::chrome::sidebar_tool(button, window, cx))
+                            .disabled(self.is_busy())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.new_file(&NewFile, window, cx),
+                            )),
+                        )
                         .child(
-                            // EXTERNAL(gpui-kit): Button does not shrink below its label's intrinsic width, so a div with Role::Button is used for truncation.
-                            div()
-                                .id("switch-folder")
-                                .flex()
-                                .flex_shrink(1.)
-                                .min_w_0()
-                                .items_center()
-                                .gap_0p5()
-                                .h_6()
-                                .px_1()
-                                .rounded(theme.radius)
-                                .hover(move |style| style.bg(hover_bg))
-                                .role(gpui_kit::Role::Button)
-                                .aria_label(format!("{}, Switch folder…", file_name(folder)))
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Switch folder…")
-                                        .action(&SwitchFolder, Some(KEY_CONTEXT))
-                                        .build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.switch_folder(&SwitchFolder, window, cx)
-                                }))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(file_name(folder)),
-                                )
-                                .child(
-                                    Icon::new(IconName::ChevronDown)
-                                        .xsmall()
-                                        .flex_none()
-                                        .text_color(theme.muted_foreground),
-                                ),
+                            crate::chrome::icon_button(
+                                "new-whiteboard",
+                                AssetIcon::Shapes,
+                                "New whiteboard…",
+                                &NewBoard,
+                                false,
+                                cx,
+                            )
+                            .map(|button| crate::chrome::sidebar_tool(button, window, cx))
+                            .disabled(self.is_busy())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.new_board(&NewBoard, window, cx),
+                            )),
+                        )
+                        .child(
+                            crate::chrome::icon_button(
+                                "new-folder",
+                                AssetIcon::FolderPlus,
+                                "New folder…",
+                                &NewFolder,
+                                false,
+                                cx,
+                            )
+                            .map(|button| crate::chrome::sidebar_tool(button, window, cx))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.new_folder(&NewFolder, window, cx),
+                            )),
+                        )
+                    })
+                    .child(
+                        crate::chrome::icon_control(
+                            "folder-actions",
+                            IconName::Ellipsis,
+                            "Folder actions",
+                            false,
+                            cx,
+                        )
+                        .map(|button| crate::chrome::sidebar_tool(button, window, cx))
+                        .dropdown_menu_with_anchor(
+                            Anchor::TopRight,
+                            move |menu, _, _| {
+                                let menu = if !show_create_tools {
+                                    menu.menu("New Folder…", Box::new(NewFolder))
+                                } else {
+                                    menu
+                                };
+                                menu.menu_with_disabled("Paste", Box::new(PasteEntry), !can_paste)
+                                    .separator()
+                                    .menu_with_disabled(
+                                        "Open Folder…",
+                                        Box::new(OpenFolder),
+                                        !can_open_folder,
+                                    )
+                                    .menu_with_disabled(
+                                        "Refresh Folder",
+                                        Box::new(RefreshFolder),
+                                        reading,
+                                    )
+                            },
                         ),
-                )
-                .when(reading, |this| {
-                    this.child(Spinner::new().xsmall().color(theme.muted_foreground))
-                })
-                .child(
-                    crate::chrome::icon_button(
-                        "new-file",
-                        AssetIcon::FilePlus,
-                        "New file…",
-                        &NewFile,
-                        false,
-                        cx,
                     )
-                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
-                    .disabled(self.is_busy())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
-                    ),
-                )
-                .child(
-                    crate::chrome::icon_button(
-                        "new-whiteboard",
-                        AssetIcon::Shapes,
-                        "New whiteboard…",
-                        &NewBoard,
-                        false,
-                        cx,
-                    )
-                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
-                    .disabled(self.is_busy())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_board(&NewBoard, window, cx)),
-                    ),
-                )
-                .child(
-                    crate::chrome::icon_button(
-                        "new-folder",
-                        AssetIcon::FolderPlus,
-                        "New folder…",
-                        &NewFolder,
-                        false,
-                        cx,
-                    )
-                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_folder(&NewFolder, window, cx)),
-                    ),
-                )
-                .child(
-                    crate::chrome::icon_control(
-                        "folder-actions",
-                        IconName::Ellipsis,
-                        "Folder actions",
-                        false,
-                        cx,
-                    )
-                    .map(|button| crate::chrome::sidebar_tool(button, window, cx))
-                    .dropdown_menu_with_anchor(
-                        Anchor::TopRight,
-                        move |menu, _, _| {
-                            menu.menu("New Folder…", Box::new(NewFolder))
-                                .menu_with_disabled("Paste", Box::new(PasteEntry), !can_paste)
-                                .separator()
-                                .menu_with_disabled(
-                                    "Open Folder…",
-                                    Box::new(OpenFolder),
-                                    !can_open_folder,
-                                )
-                                .menu("Switch Folder…", Box::new(SwitchFolder))
-                                .menu_with_disabled(
-                                    "Refresh Folder",
-                                    Box::new(RefreshFolder),
-                                    reading,
-                                )
-                        },
-                    ),
-                )
-        });
+            });
 
         let body = if self.folder.is_none() && reading {
             Empty::new()
@@ -3059,17 +3083,20 @@ impl Workspace {
                         let item = entry.item();
                         let rem = window.rem_size();
                         let is_active = active.as_deref() == Some(item.id.as_ref());
-                        let editing = renaming
-                            .as_ref()
-                            .filter(|(id, _)| *id == item.id)
-                            .map(|(_, input)| {
-                                let glow = crate::chrome::sidebar_is_translucent(window)
-                                    && input.focus_handle(cx).is_focused(window);
-                                Input::new(input)
-                                    .small()
-                                    .when(glow, |this| this.shadow(crate::chrome::rename_glow(cx)))
-                                    .aria_label("Name")
-                            });
+                        let editing =
+                            renaming
+                                .as_ref()
+                                .filter(|(id, _)| *id == item.id)
+                                .map(|(_, input)| {
+                                    let glow = crate::chrome::sidebar_is_translucent(window)
+                                        && input.focus_handle(cx).is_focused(window);
+                                    Input::new(input)
+                                        .small()
+                                        .when(glow, |this| {
+                                            this.shadow(crate::chrome::rename_glow(cx))
+                                        })
+                                        .aria_label("Name")
+                                });
                         let chevron = (entry.is_folder() && !entry.is_disabled()).then(|| {
                             if entry.is_expanded() {
                                 IconName::ChevronDown
@@ -3376,7 +3403,7 @@ impl Workspace {
             self.close_diff(window, cx);
         }
         let leaving_home = self.home_open;
-        self.close_home_quietly(cx);
+        self.close_home_quietly(window, cx);
         if self.layout == layout && !leaving_home {
             return;
         }
@@ -3528,12 +3555,19 @@ impl Workspace {
         } else {
             rem * 0.5
         };
-        let closed_toggle = rem * 6.;
+        let closed_toggle = rem
+            * motion::spring(
+                "home-toggle-width",
+                if self.home_open { 4.25 } else { 6. },
+                TAB_STRIP_SPRING,
+                window,
+                cx,
+            );
         let width = self.sidebar_width(window, cx);
         let open_toggle = (width - leading).max(closed_toggle);
         let progress = motion::spring(
             "tab-strip-offset",
-            sidebar_target(self.sidebar_visible),
+            sidebar_target(self.sidebar_active()),
             TAB_STRIP_SPRING,
             window,
             cx,
@@ -3592,6 +3626,7 @@ impl Workspace {
                             .items_center()
                             .gap_1()
                             .w(toggle_area)
+                            .overflow_hidden()
                             .child(
                                 crate::chrome::icon_button(
                                     "toggle-home",
@@ -3626,58 +3661,66 @@ impl Workspace {
                                     },
                                 )),
                             )
-                            .child(sidebar_toggle(self.sidebar_visible, cx)),
+                            .when(!self.home_open, |this| {
+                                this.child(sidebar_toggle(self.sidebar_visible, cx))
+                            }),
                     )
                     .child(self.render_tab_strip(window, cx)),
             )
-            .when(!self.home_open, |this| {
-                this.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_3()
-                        .child(div().flex().justify_end().w_24().children(save_button))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded(theme.radius)
-                                .bg(segment_track_bg)
-                                .when(self.tab().board.is_some(), |el| el.hidden())
-                                .children(LayoutMode::ALL.map(|mode| {
-                                    let current = !self.showing_diff() && mode == self.layout;
-                                    crate::chrome::icon_button(
-                                        mode.id(),
-                                        mode.icon(),
-                                        mode.label(),
-                                        mode.action(),
-                                        current,
-                                        cx,
-                                    )
-                                    .w_7()
-                                    .rounded(segment_radius)
-                                    .when(current, |this| {
-                                        this.bg(segment_active_bg)
-                                            .text_color(active_fg)
-                                            .shadow(crate::chrome::segment_shadow(cx))
-                                    })
-                                    .toggled(current)
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.show_layout(mode, window, cx);
-                                        },
-                                    ))
-                                })),
-                        ),
-                )
-            })
+            .when(
+                !self.home_open && (save_button.is_some() || self.tab().board.is_none()),
+                |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_2()
+                            .ml_2()
+                            .children(save_button)
+                            .when(self.tab().board.is_none(), |this| {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .p_0p5()
+                                        .rounded(theme.radius)
+                                        .bg(segment_track_bg)
+                                        .children(LayoutMode::ALL.map(|mode| {
+                                            let current =
+                                                !self.showing_diff() && mode == self.layout;
+                                            crate::chrome::icon_button(
+                                                mode.id(),
+                                                mode.icon(),
+                                                mode.label(),
+                                                mode.action(),
+                                                current,
+                                                cx,
+                                            )
+                                            .w_7()
+                                            .rounded(segment_radius)
+                                            .when(current, |this| {
+                                                this.bg(segment_active_bg)
+                                                    .text_color(active_fg)
+                                                    .shadow(crate::chrome::segment_shadow(cx))
+                                            })
+                                            .toggled(current)
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.show_layout(mode, window, cx);
+                                                }),
+                                            )
+                                        })),
+                                )
+                            }),
+                    )
+                },
+            )
     }
 
     fn sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
@@ -3693,8 +3736,12 @@ impl Workspace {
         width.max(min).min(max)
     }
 
+    fn sidebar_active(&self) -> bool {
+        self.sidebar_visible && !self.home_open
+    }
+
     fn sidebar_sliding(&self) -> bool {
-        self.sidebar_shown != sidebar_target(self.sidebar_visible)
+        self.sidebar_shown != sidebar_target(self.sidebar_active())
     }
 
     // EXTERNAL(gpui-kit): rendering ResizableState with a single panel overwrites the saved two-panel sizes, so the sheet renders outside h_resizable while hidden.
@@ -3703,7 +3750,7 @@ impl Workspace {
         if self.sidebar_sliding() {
             return self.render_sliding_panes(window, cx);
         }
-        if !self.sidebar_visible {
+        if !self.sidebar_active() {
             return self.render_sheet(window, cx);
         }
         h_resizable("workspace-panes")
@@ -3763,7 +3810,7 @@ impl Workspace {
                                     .cached(StyleRefinement::default().size_full()),
                             ),
                     )
-                    .when(!self.sidebar_visible || opacity == 0., |this| {
+                    .when(!self.sidebar_active() || opacity == 0., |this| {
                         this.child(div().absolute().inset_0().occlude())
                     }),
             )
@@ -3825,9 +3872,10 @@ impl Workspace {
         let dragged = self.dragging_file.get();
         let dragging = dragged.is_some() || self.dragging_paths.get();
         let attachment = |tab: &DocumentTab| {
-            self.dragging_paths.get() || dragged.is_some_and(|kind| {
-                kind != FileKind::Markdown && !(kind == FileKind::Board && tab.board.is_some())
-            })
+            self.dragging_paths.get()
+                || dragged.is_some_and(|kind| {
+                    kind != FileKind::Markdown && !(kind == FileKind::Board && tab.board.is_some())
+                })
         };
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
         else {
@@ -3837,21 +3885,24 @@ impl Workspace {
                 .relative()
                 .size_full()
                 .child(self.render_document(self.tab(), Side::Left, window, cx))
-                .when(dragging && (!attachment || self.tab().board.is_none()), |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .when(attachment, |this| {
-                                this.child(self.link_drop_zone(tab_id, cx))
-                            })
-                            .when(!attachment, |this| {
-                                this.child(self.drop_zone(Side::Left, cx))
-                                    .child(self.drop_zone(Side::Right, cx))
-                            }),
-                    )
-                })
+                .when(
+                    dragging && (!attachment || self.tab().board.is_none()),
+                    |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .when(attachment, |this| {
+                                    this.child(self.link_drop_zone(tab_id, cx))
+                                })
+                                .when(!attachment, |this| {
+                                    this.child(self.drop_zone(Side::Left, cx))
+                                        .child(self.drop_zone(Side::Right, cx))
+                                }),
+                        )
+                    },
+                )
                 .into_any_element();
         };
         let (left, right) = match active_side {
@@ -4131,8 +4182,13 @@ impl Workspace {
                     .when(self.is_loading(), |this| this.child("Opening…"))
                     .when(self.save_task.is_some(), |this| this.child("Saving…")),
             )
-            .right(self.word_count.clone())
-            .right(self.scroll_metrics.clone())
+            .right(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(self.word_count.clone())
+                    .child(self.scroll_metrics.clone()),
+            )
     }
 }
 
@@ -4164,14 +4220,15 @@ impl Render for Workspace {
             });
         }
         let travel = !self.settings_open;
-        let spring = if self.sidebar_visible {
+        let sidebar_active = self.sidebar_active();
+        let spring = if sidebar_active {
             SIDEBAR_OPEN_SPRING
         } else {
             SIDEBAR_CLOSE_SPRING
         };
         self.sidebar_shown = motion::spring(
             "sidebar-shown",
-            sidebar_target(self.sidebar_visible),
+            sidebar_target(sidebar_active),
             spring.with_travel(travel),
             window,
             cx,

@@ -36,6 +36,11 @@ Groups, in this order:
 ### Changed
 
 - Separate alternative shortcuts in Settings with a slash.
+- Simplify Settings copy and group related Editor toggles into Display, Editing, and Files cards.
+- Open Home full-bleed without repeating the folder list in the sidebar, remove duplicate empty-state actions, and simplify Home folder card hover buttons.
+- Streamline the title bar and Files sidebar menu by removing unused Save and layout placeholders and duplicate folder actions.
+- Group whiteboard toolbar buttons with dividers, show Delete only when shapes are selected, and organize the style panel with segmented controls.
+- Simplify the document scroll indicator, show the Diff footer only for unsaved files, remove redundant Folder Search chrome, and unify Quick Open and Switch Folder footer hints.
 
 ## [0.38.0] - 2026-12-28
 
