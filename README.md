@@ -163,4 +163,4 @@ If the Metal compiler is missing, run `xcodebuild -downloadComponent MetalToolch
 
 ## License
 
-[Apache-2.0](Cargo.toml). The drawing engine adapts [s1dashu’s Quiet MD](https://github.com/s1dashu/quiet-md) Rust port of [Excalidraw](https://github.com/excalidraw/excalidraw). See the [MIT notices and credits](patches/quiet-board/NOTICE.md) and [font licenses](patches/quiet-board/OFL.txt).
+[Apache-2.0](Cargo.toml). The drawing engine adapts [s1dashu’s Quiet MD](https://github.com/s1dashu/quiet-md) Rust port of [Excalidraw](https://github.com/excalidraw/excalidraw). See the [MIT notices and credits](patches/quiet-board/NOTICE.md), [font licenses](patches/quiet-board/OFL.txt), and [file icon credits](crates/workspace/assets/file_icons/NOTICE.md).
