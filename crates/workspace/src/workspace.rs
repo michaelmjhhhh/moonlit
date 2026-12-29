@@ -677,6 +677,7 @@ impl Workspace {
             self.home_open = false;
             self.home.update(cx, |home, cx| home.set_active(false, cx));
             self.catch_up_search(window, cx);
+            self.catch_up_history(cx);
         }
     }
 
@@ -699,6 +700,7 @@ impl Workspace {
         }
         self.home.update(cx, |home, cx| home.set_active(open, cx));
         self.catch_up_search(window, cx);
+        self.catch_up_history(cx);
         self.focus_content(window, cx);
         cx.notify();
     }
@@ -1844,6 +1846,7 @@ impl Workspace {
                             this.home.update(cx, |home, cx| home.set_active(false, cx));
                         }
                         this.refresh_search(window, cx);
+                        this.catch_up_history(cx);
                         this.tree.update(cx, |tree, cx| {
                             tree.set_items(
                                 entries
@@ -2702,6 +2705,7 @@ impl Workspace {
             self.focus_content(window, cx);
         }
         self.catch_up_search(window, cx);
+        self.catch_up_history(cx);
         cx.notify();
     }
 

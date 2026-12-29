@@ -288,9 +288,7 @@ impl Workspace {
                         this.changes.status = Some(status);
                         this.changes.rebuild_rows();
                         this.load_diff(cx);
-                        if this.history_visible() {
-                            this.load_history(cx);
-                        }
+                        this.refresh_history(cx);
                     }
                     Err(error) => {
                         this.changes.status_error = Some(sentence(&error.to_string()).into());

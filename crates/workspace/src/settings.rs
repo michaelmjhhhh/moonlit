@@ -692,7 +692,7 @@ impl SettingsView {
         }
         editing_rows.push(switch_row(
             "Lint notes",
-            Some("Uses .neonlint.toml in the folder or lint.toml beside settings."),
+            Some("Uses .neonlint.toml in this folder or a parent, or lint.toml beside settings."),
             Switch::new("linting")
                 .checked(self.linting)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -729,7 +729,7 @@ impl SettingsView {
         let success = theme.success;
         let mut file_rows = vec![switch_row(
             "Save attachments in an assets folder",
-            Some("Copy pasted or dropped files beside the note."),
+            Some("Copy pasted or dropped files into an assets folder beside the note."),
             Switch::new("attachments-in-assets")
                 .checked(self.attachments_in_assets)
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
