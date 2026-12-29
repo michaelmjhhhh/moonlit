@@ -1632,10 +1632,13 @@ impl Render for BoardView {
                         v.pick(tool, cx)
                     }))
             };
+        let single_row = self.size()[0] <= 0.
+            || self.size()[0] as f32 >= f32::from(window.rem_size()) * 35.5;
         let group = || div().flex().flex_none().items_center().gap_0p5();
         let tools = bar()
             .max_w_full()
             .flex_wrap()
+            .when(!single_row, |bar| bar.gap_x_2().gap_y_1())
             .child(
                 group()
                     .child(
@@ -1658,14 +1661,11 @@ impl Render for BoardView {
                     .child(divider())
                     .children(TOOLS[..3].iter().copied().map(&tool_button)),
             )
+            .when(single_row, |bar| bar.child(divider()))
+            .child(group().children(TOOLS[3..10].iter().copied().map(&tool_button)))
+            .when(single_row, |bar| bar.child(divider()))
             .child(
                 group()
-                    .child(divider())
-                    .children(TOOLS[3..10].iter().copied().map(&tool_button)),
-            )
-            .child(
-                group()
-                    .child(divider())
                     .children(TOOLS[10..12].iter().copied().map(&tool_button))
                     .child(
                         button("Insert image", AssetIcon::Image)
@@ -1674,9 +1674,9 @@ impl Render for BoardView {
                     )
                     .child(tool_button(TOOLS[12])),
             )
+            .when(single_row, |bar| bar.child(divider()))
             .child(
                 group()
-                    .child(divider())
                     .child(
                         button("Style", AssetIcon::Palette)
                             .selected(show_styles)

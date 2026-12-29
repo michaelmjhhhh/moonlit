@@ -301,7 +301,7 @@ impl Workspace {
             }
             return;
         }
-        self.close_home_quietly(cx);
+        self.close_home_quietly(window, cx);
         self.active_tab = ix;
         self.show_active_tab(window, cx);
     }

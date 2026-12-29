@@ -672,10 +672,11 @@ impl Workspace {
         self.set_home_open(!self.home_open, window, cx);
     }
 
-    pub(super) fn close_home_quietly(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_home_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.home_open {
             self.home_open = false;
             self.home.update(cx, |home, cx| home.set_active(false, cx));
+            self.catch_up_search(window, cx);
         }
     }
 
@@ -971,7 +972,7 @@ impl Workspace {
         let view = board.map(|d| self.make_board(d, window, cx));
         self.tab_mut().board = view;
         self.folder_restore_pending = false;
-        self.close_home_quietly(cx);
+        self.close_home_quietly(window, cx);
         self.tab()
             .editor
             .update(cx, |editor, cx| editor.set_value(text, window, cx));
@@ -1244,7 +1245,7 @@ impl Workspace {
 
     fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder.is_some() {
-            self.close_home_quietly(cx);
+            self.close_home_quietly(window, cx);
             self.prompt_create_file(window, cx);
         } else if self.home_open && self.has_blank_only_tab(cx) {
             self.set_home_open(false, window, cx);
@@ -1837,11 +1838,12 @@ impl Workspace {
                             .map(|path| SharedString::from(path.to_string_lossy().into_owned()));
                         this.discover_repository(path.clone(), cx);
                         this.folder = Some(path);
-                        if reveal {
-                            this.close_home_quietly(cx);
+                        this.sidebar_visible |= reveal;
+                        if reveal && this.home_open {
+                            this.home_open = false;
+                            this.home.update(cx, |home, cx| home.set_active(false, cx));
                         }
                         this.refresh_search(window, cx);
-                        this.sidebar_visible |= reveal;
                         this.tree.update(cx, |tree, cx| {
                             tree.set_items(
                                 entries
@@ -3397,7 +3399,7 @@ impl Workspace {
             self.close_diff(window, cx);
         }
         let leaving_home = self.home_open;
-        self.close_home_quietly(cx);
+        self.close_home_quietly(window, cx);
         if self.layout == layout && !leaving_home {
             return;
         }
@@ -3620,6 +3622,7 @@ impl Workspace {
                             .items_center()
                             .gap_1()
                             .w(toggle_area)
+                            .overflow_hidden()
                             .child(
                                 crate::chrome::icon_button(
                                     "toggle-home",

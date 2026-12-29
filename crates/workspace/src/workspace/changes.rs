@@ -566,12 +566,12 @@ impl Workspace {
         }
         let was_home = self.home_open;
         let shown = self.sidebar_active() && self.sidebar_view == view;
-        self.close_home_quietly(cx);
+        self.sidebar_visible = true;
+        self.sidebar_view = view;
+        self.close_home_quietly(window, cx);
         if view != SidebarView::Files {
             self.commit_rename(false, window, cx);
         }
-        self.sidebar_visible = true;
-        self.sidebar_view = view;
         if view == SidebarView::Changes && !shown {
             let active = self.tab().document.path().and_then(|path| {
                 let repo = self.changes.repo.as_ref()?;
