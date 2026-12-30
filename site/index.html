@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Moonlit Markdown Editor</title>
-<meta name="description" content="A fast, native Markdown editor for macOS. Write on the left, read on the right, or go full screen with nothing but the text.">
+<title>Moonlit — Native Markdown Workspace for macOS</title>
+<meta name="description" content="A fast, native Markdown workspace for macOS. Write Markdown, sketch Excalidraw drawings, render Mermaid diagrams, and preview local HTML files.">
 <link rel="canonical" href="https://michaelmjhhhh.github.io/moonlit/index.html">
 <meta name="theme-color" content="#100E2B">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -16,13 +16,13 @@
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Moonlit">
-<meta property="og:title" content="Moonlit, a fast, native Markdown editor for macOS">
-<meta property="og:description" content="Write on the left, read on the right, or go full screen with nothing but the text. Free and open source.">
+<meta property="og:title" content="Moonlit, a fast, native Markdown workspace for macOS">
+<meta property="og:description" content="Write Markdown, sketch Excalidraw drawings, render Mermaid diagrams, and preview local HTML files. Free and open source.">
 <meta property="og:url" content="https://michaelmjhhhh.github.io/moonlit/index.html">
 <meta property="og:image" content="https://michaelmjhhhh.github.io/moonlit/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Moonlit, a native Markdown editor for macOS.">
+<meta property="og:image:alt" content="Moonlit, a native Markdown workspace for macOS.">
 <meta name="twitter:card" content="summary_large_image">
 
 <script type="application/ld+json">
@@ -30,7 +30,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Moonlit",
-  "description": "A fast, native Markdown editor for macOS.",
+  "description": "A fast, native Markdown workspace for macOS.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS 11 or later",
   "license": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -673,7 +673,7 @@ button.tab:focus-visible { outline-offset: -3px; }
 
   <section class="intro wrap">
     <h1 class="display">Write in Markdown.<br>Read as you type.</h1>
-    <p class="sub">Moonlit is a free, native Mac editor with a live preview that follows your cursor.</p>
+    <p class="sub">Moonlit is a free, native Mac workspace for Markdown, Excalidraw drawings, Mermaid diagrams, and local HTML previews.</p>
     <div class="actions">
       <button class="tbtn tbtn-accent" type="button" id="try-demo" aria-controls="hero-window"><span>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="m10 3 3 3M2 14l3.5-.5 9-9-3-3-9 9z"/></svg>
@@ -764,7 +764,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
           </div>
         </div>
         <div class="tour-captions">
-          <p class="on" data-for="slash">Type <code>/</code> on an empty line to insert a list, task list, code block, link, image or table. <code>/table 4x5</code> sets the size.</p>
+          <p class="on" data-for="slash">Type <code>/</code> on an empty line to insert a list, task list, code block, link, image, Excalidraw drawing or table. <code>/table 4x5</code> sets the size.</p>
           <p data-for="lists">Enter starts the next bullet, number or task. <kbd>Tab</kbd> and <kbd>⇧</kbd> <kbd>Tab</kbd> indent and outdent.</p>
           <p data-for="notes">Callouts, <code>==highlights==</code>, front matter, and <code>[[wikilinks]]</code> that open the linked note.</p>
           <p data-for="code">Fenced code with syntax highlighting in the preview and in every export.</p>
@@ -823,7 +823,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       </figure>
       <div class="facts">
         <div><b>Metal</b><p>Drawn on the GPU with GPUI, the framework behind the Zed editor.</p></div>
-        <div><b>Native</b><p>Written in Rust with no web view. Separate builds for Apple Silicon and Intel.</p></div>
+        <div><b>Native</b><p>Written in Rust with GPUI and Metal. Separate builds for Apple Silicon and Intel.</p></div>
         <div><b>Large files</b><p>Parsing runs off the main thread, so long documents stay responsive.</p></div>
       </div>
     </div>
@@ -1427,7 +1427,7 @@ At ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across t
       { cmd: 'cd moonlit && cargo run --release' },
       { out: '<span class="g">    Updating</span> crates.io index', delay: 400, html: true },
       { out: '<span class="g">   Compiling</span> gpui-kit v0.7.3', delay: 700, html: true },
-      { out: '<span class="g">   Compiling</span> moonlit v0.28.0 (/Users/you/moonlit/crates/moonlit)', delay: 900, html: true },
+      { out: '<span class="g">   Compiling</span> moonlit v0.40.0 (/Users/you/moonlit/crates/moonlit)', delay: 900, html: true },
       { out: '<span class="g">     Running</span> `target/release/moonlit`', delay: 900, html: true }
     ],
     verify: [
