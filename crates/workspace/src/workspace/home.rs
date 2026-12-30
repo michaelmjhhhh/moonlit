@@ -313,6 +313,7 @@ struct FolderCard {
     fx: FolderFx,
     hovered: bool,
     selected: bool,
+    menu_open: bool,
     card_size: Rc<Cell<(f32, f32)>>,
 }
 
@@ -346,6 +347,7 @@ impl FolderCard {
             fx: FolderFx::new(),
             hovered: false,
             selected: false,
+            menu_open: false,
             card_size,
         }
     }
@@ -395,7 +397,11 @@ impl Render for FolderCard {
         let dt = self.fx.last.replace(now).map_or(1. / 120., |prev| {
             now.duration_since(prev).as_secs_f32().min(0.032)
         });
-        let target = if self.hovered || is_selected { 1. } else { 0. };
+        let target = if self.hovered || is_selected || self.menu_open {
+            1.
+        } else {
+            0.
+        };
         self.fx.open.to = target;
         for paper in &mut self.fx.papers {
             paper.to = target;
@@ -525,6 +531,7 @@ impl Render for FolderCard {
         let ctx_path = self.path.clone();
         let click_path = self.path.clone();
 
+        let card_for_menu = cx.entity().downgrade();
         let action_buttons = div()
             .absolute()
             .right_0()
@@ -544,9 +551,20 @@ impl Render for FolderCard {
                     .icon(Icon::new(IconName::Ellipsis).xsmall())
                     .text_color(muted)
                     .accessibility_label("Folder actions")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                         folder_card_menu(menu, &menu_path, pinned)
+                    })
+                    .on_open_change(move |open, _, cx| {
+                        let open = *open;
+                        let card = card_for_menu.clone();
+                        cx.defer(move |cx| {
+                            let _ = card.update(cx, |this, cx| {
+                                if this.menu_open != open {
+                                    this.menu_open = open;
+                                    cx.notify();
+                                }
+                            });
+                        });
                     }),
             );
 

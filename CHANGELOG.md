@@ -39,6 +39,10 @@ Groups, in this order:
 - Update the website branding and Open Graph image to reflect Moonlit as a Markdown workspace.
 - Redesign the landing page with a dark, interactive moonlight spotlight over the moonrise artwork, hover-expanding capability icons, and a dark-glass interactive demo modal.
 
+### Fixed
+
+- Open the folder actions menu (including Remove from Recent) when clicking the ellipsis button on Home folder cards.
+
 ## [0.40.0] - 2026-12-30
 
 ### Highlights
