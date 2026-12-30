@@ -36,6 +36,7 @@ Groups, in this order:
 ### Changed
 
 - Rewrite the README to organize features, shortcuts, and workspace crates around Moonlit's current capabilities.
+- Update the website branding and Open Graph image to reflect Moonlit as a Markdown workspace.
 
 ## [0.40.0] - 2026-12-30
 
