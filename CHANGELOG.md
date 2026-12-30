@@ -33,6 +33,14 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-30
+
+### Highlights
+
+- Export Markdown notes with Mermaid diagrams and Excalidraw drawings to HTML, PDF or Word.
+- Export the current Excalidraw drawing, including unsaved edits, to HTML, PDF or Word.
+- Browse slash commands in a redesigned menu with grouped actions and template previews.
+
 ### Added
 
 - Export Mermaid diagrams with local images and embedded Excalidraw drawings in Markdown notes to HTML, PDF and Word. If a diagram cannot be rendered, Moonlit warns you and keeps its source or a placeholder.
