@@ -40,6 +40,7 @@ Groups, in this order:
 
 ### Changed
 
+- Simplify discard, delete, file conflict and New Folder dialogs with compact right-aligned actions and soften shadows on floating panels.
 - Rewrite the README to organize features, shortcuts, and workspace crates around Moonlit's current capabilities.
 - Update the website branding and Open Graph image to reflect Moonlit as a Markdown workspace.
 - Redesign the landing page with a dark, interactive moonlight spotlight over the moonrise artwork, hover-expanding capability icons, and a dark-glass interactive demo modal.

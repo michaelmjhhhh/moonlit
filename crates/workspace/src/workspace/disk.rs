@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, IconName, WindowExt as _};
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, point, px};
 use notify::Watcher as _;
 
@@ -429,24 +429,17 @@ impl Workspace {
             let (replace_view, replace_path) = (this.clone(), path.clone());
             let (take_view, take_path) = (this.clone(), path.clone());
             crate::chrome::style_alert_dialog(alert, window, cx)
-                .icon(crate::chrome::dialog_icon_badge(
-                    IconName::TriangleAlert,
-                    cx.theme().warning,
-                    cx,
-                ))
+                .width(window.rem_size() * 26.)
                 .title(title.clone())
                 .description(
-                    "Another app changed this file after Moonlit opened or saved it. \
-                     Replace it with your version, or use the file’s version; Undo \
-                     brings your edits back.",
+                    "Replace the file with your edits, or load the version on disk. \
+                     After loading, use Undo to restore your edits.",
                 )
                 .footer(
                     DialogFooter::new()
+                        .flex_wrap()
                         .gap_2()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
-                        )
+                        .child(crate::chrome::dialog_cancel())
                         .child(
                             Button::new("use-file")
                                 .label("Use File’s Version")
@@ -468,10 +461,9 @@ impl Workspace {
                                         .ok();
                                 }),
                         )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("replace").label("Replace").danger()),
-                        ),
+                        .child(crate::chrome::dialog_action(
+                            Button::new("replace").label("Replace").danger(),
+                        )),
                 )
                 .on_ok(move |_, window, cx| {
                     replace_view
