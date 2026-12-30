@@ -17,9 +17,8 @@ use gpui_kit::{
     HighlightStyle, Hsla, ImageSource, InteractiveElement as _, InteractiveText, IntoElement,
     LineLayout, ObjectFit, ParentElement as _, Pixels, RenderImage, ScrollHandle, SharedString,
     Size, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledImage as _,
-    StyledText, TextAlign, TextLayout, UnderlineStyle, WeakEntity, WrapBoundary,
-    WrappedLineLayout, canvas, div, fill, img, point, prelude::FluentBuilder as _, px, quad,
-    relative, rems, size,
+    StyledText, TextAlign, TextLayout, UnderlineStyle, WeakEntity, WrapBoundary, WrappedLineLayout,
+    canvas, div, fill, img, point, prelude::FluentBuilder as _, px, quad, relative, rems, size,
 };
 use markdown::{
     Block, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Footnote, Heading, Image,
@@ -144,6 +143,7 @@ pub(crate) struct Palette {
     primary_foreground: Hsla,
     highlight: Hsla,
     highlight_opacity: f32,
+    code_text: Hsla,
     code_chip: Hsla,
     code_chip_border: Hsla,
     info: Hsla,
@@ -158,16 +158,11 @@ pub(crate) struct Palette {
     radius_lg: Pixels,
     ui_font_family: SharedString,
     mono_font_family: SharedString,
-    inline_code_font_family: SharedString,
     note_reference_font_family: SharedString,
 }
 
 impl Palette {
-    pub(crate) fn from_theme(
-        cx: &App,
-        inline_code_font_family: SharedString,
-        note_reference_font_family: SharedString,
-    ) -> Self {
+    pub(crate) fn from_theme(cx: &App, note_reference_font_family: SharedString) -> Self {
         let theme = cx.theme();
         let dark = theme.is_dark();
         let highlight_opacity = if dark { 0.3 } else { 0.18 };
@@ -182,8 +177,9 @@ impl Palette {
             primary_foreground: theme.primary_foreground,
             highlight: theme.primary.opacity(highlight_opacity),
             highlight_opacity,
-            code_chip: theme.foreground.opacity(if dark { 0.09 } else { 0.045 }),
-            code_chip_border: theme.foreground.opacity(if dark { 0.14 } else { 0.1 }),
+            code_text: theme.foreground.opacity(if dark { 0.92 } else { 0.88 }),
+            code_chip: theme.foreground.opacity(if dark { 0.075 } else { 0.045 }),
+            code_chip_border: theme.foreground.opacity(if dark { 0.10 } else { 0.075 }),
             info: theme.info,
             success: theme.success,
             warning: theme.warning,
@@ -196,7 +192,6 @@ impl Palette {
             radius_lg: theme.radius_lg,
             ui_font_family: theme.font_family.clone(),
             mono_font_family: theme.mono_font_family.clone(),
-            inline_code_font_family,
             note_reference_font_family,
         }
     }
@@ -358,13 +353,9 @@ impl<'a> BlockRenderer<'a> {
             .iter()
             .map(|run| (run.range(), highlight_style(run.style(), palette)));
         let family_overrides = text.runs().iter().filter_map(|run| {
-            if run.style().contains(InlineStyle::CODE) {
-                Some((run.range(), palette.inline_code_font_family.clone()))
-            } else if run.style().contains(InlineStyle::FOOTNOTE) {
-                Some((run.range(), palette.note_reference_font_family.clone()))
-            } else {
-                None
-            }
+            run.style()
+                .contains(InlineStyle::FOOTNOTE)
+                .then(|| (run.range(), palette.note_reference_font_family.clone()))
         });
         let styled = StyledText::new(SharedString::from(text.text().clone()))
             .with_highlights(highlights)
@@ -376,7 +367,6 @@ impl<'a> BlockRenderer<'a> {
             palette.code_chip_border,
         );
         let layout = styled.layout().clone();
-        let radius = px(4.);
 
         let element = if text.links().is_empty() {
             styled.into_any_element()
@@ -402,7 +392,7 @@ impl<'a> BlockRenderer<'a> {
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, _| {
-                        paint_run_backgrounds(&layout, &source, &backgrounds, radius, window);
+                        paint_run_backgrounds(&layout, &source, &backgrounds, window);
                     },
                 )
                 .absolute()
@@ -464,7 +454,9 @@ impl<'a> BlockRenderer<'a> {
         {
             let link = link_path(image.url()).unwrap_or_else(|| path.clone());
             let id = self.next_id("drawing");
-            let width = image.alt().rsplit_once('|')
+            let width = image
+                .alt()
+                .rsplit_once('|')
                 .and_then(|(_, width)| width.trim().parse::<u16>().ok())
                 .filter(|width| *width > 0);
             return div()
@@ -650,10 +642,8 @@ impl<'a> BlockRenderer<'a> {
         let zoomed = (zoom - 1.0).abs() > 0.005;
 
         let group = SharedString::from(format!("mermaid-card-{}-{}", key.block_id, key.index));
-        let copy_id =
-            SharedString::from(format!("mermaid-copy-{}-{}", key.block_id, key.index));
-        let reset_id =
-            SharedString::from(format!("mermaid-reset-{}-{}", key.block_id, key.index));
+        let copy_id = SharedString::from(format!("mermaid-copy-{}-{}", key.block_id, key.index));
+        let reset_id = SharedString::from(format!("mermaid-reset-{}-{}", key.block_id, key.index));
         let scroll_id = ElementId::from(SharedString::from(format!(
             "mermaid-body-{}-{}",
             key.block_id, key.index
@@ -792,15 +782,11 @@ impl<'a> BlockRenderer<'a> {
         }
         container
             .child(
-                div()
-                    .flex_none()
-                    .mx_auto()
-                    .p_4()
-                    .child(
-                        img(ImageSource::Render(image))
-                            .w(display_width)
-                            .h(display_height),
-                    ),
+                div().flex_none().mx_auto().p_4().child(
+                    img(ImageSource::Render(image))
+                        .w(display_width)
+                        .h(display_height),
+                ),
             )
             .into_any_element()
     }
@@ -1188,6 +1174,9 @@ impl<'a> BlockRenderer<'a> {
 
 fn highlight_style(style: InlineStyle, palette: &Palette) -> HighlightStyle {
     let mut highlight = HighlightStyle::default();
+    if style.contains(InlineStyle::CODE) {
+        highlight.color = Some(palette.code_text);
+    }
     if style.contains(InlineStyle::STRONG) {
         highlight.font_weight = Some(FontWeight::BOLD);
     }
@@ -1230,12 +1219,6 @@ fn capitalized(word: &str) -> String {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct InlineFamilies {
-    pub(crate) code: SharedString,
-    pub(crate) note: SharedString,
-}
-
 // EXTERNAL(macos): System serif fonts such as Charter lack superscripts ⁴–⁹; Georgia includes all ten.
 const NOTE_REFERENCE_ALTERNATES: [&str; 1] = ["Georgia"];
 
@@ -1264,42 +1247,6 @@ pub(crate) fn note_reference_family(text_family: &SharedString, cx: &App) -> Sha
         .map(|family| SharedString::from(*family))
         .find(|family| has_digits(family, true))
         .unwrap_or_else(|| text_family.clone())
-}
-
-// EXTERNAL(gpui): StyledText shapes a line at one font size; match body x-height via an installed monospace alternate.
-const INLINE_CODE_ALTERNATES: [&str; 1] = ["PT Mono"];
-
-pub(crate) fn inline_code_family(
-    text_family: &SharedString,
-    mono_family: &SharedString,
-    cx: &App,
-) -> SharedString {
-    let text_system = cx.text_system();
-    let size = px(100.);
-    let x_height = |family: &SharedString, installed: bool| {
-        let font_id = text_system.resolve_font(&gpui_kit::font(family.clone()));
-        // EXTERNAL(gpui): `resolve_font` returns a fallback font instead of failing for uninstalled families.
-        if installed && text_system.get_font_for_id(font_id)?.family != *family {
-            return None;
-        }
-        Some(text_system.x_height(font_id, size) / size)
-    };
-    let Some(text) = x_height(text_family, false).filter(|height| *height > 0.) else {
-        return mono_family.clone();
-    };
-    let distance = |height: f32| (height / text).ln().abs();
-    let mut best_family = mono_family.clone();
-    let mut best_distance = x_height(mono_family, false).map_or(f32::MAX, distance);
-    for family in INLINE_CODE_ALTERNATES {
-        let family = SharedString::from(family);
-        if let Some(height) = x_height(&family, true)
-            && distance(height) < best_distance
-        {
-            best_family = family;
-            best_distance = distance(height);
-        }
-    }
-    best_family
 }
 
 fn run_backgrounds(
@@ -1334,20 +1281,23 @@ struct LineStart {
     visual_row: usize,
 }
 
+struct VisualSpan {
+    row: usize,
+    x_range: Range<Pixels>,
+    touch_left: bool,
+    touch_right: bool,
+}
+
 // EXTERNAL(gpui): `TextLayout::position_for_index` omits alignment offsets; compute aligned spans from `WrappedLineLayout`.
 fn paint_run_backgrounds(
     layout: &TextLayout,
     text: &str,
     backgrounds: &[(Range<usize>, Hsla, Option<Hsla>)],
-    radius: Pixels,
     window: &mut gpui_kit::Window,
 ) {
     let bounds = layout.bounds();
     let line_height = layout.line_height();
     let align = window.text_style().text_align;
-    let height = line_height * 0.78;
-    let inset = (line_height - height) / 2.;
-    let pad = px(3.5);
 
     let lines = layout.line_layouts();
     let mut starts = Vec::with_capacity(lines.len());
@@ -1375,11 +1325,31 @@ fn paint_run_backgrounds(
             else {
                 break;
             };
-            let mut chip = |row: usize, x_range: Range<Pixels>| {
-                let y = bounds.top() + line_height * (start.visual_row + row) as f32 + inset;
+            let font_size = line.unwrapped_layout.font_size;
+            let height = (font_size * 1.22).min(line_height * 0.86);
+            let inset = (line_height - height) / 2.;
+            let radius = (font_size * 0.32).max(px(4.));
+            let roomy_pad = font_size * 0.24;
+            let tight_pad = font_size * 0.09;
+
+            let mut chip = |span: VisualSpan| {
+                let pad_left = if span.touch_left {
+                    tight_pad
+                } else {
+                    roomy_pad
+                };
+                let pad_right = if span.touch_right {
+                    tight_pad
+                } else {
+                    roomy_pad
+                };
+                let y = bounds.top() + line_height * (start.visual_row + span.row) as f32 + inset;
                 let rect = Bounds::new(
-                    point(bounds.left() + x_range.start - pad, y),
-                    size(x_range.end - x_range.start + pad * 2., height),
+                    point(bounds.left() + span.x_range.start - pad_left, y),
+                    size(
+                        span.x_range.end - span.x_range.start + pad_left + pad_right,
+                        height,
+                    ),
                 );
                 if let Some(border_color) = *border {
                     window.paint_quad(quad(
@@ -1405,7 +1375,7 @@ fn line_spans(
     range: Range<usize>,
     width: Pixels,
     align: TextAlign,
-    span: &mut impl FnMut(usize, Range<Pixels>),
+    span: &mut impl FnMut(VisualSpan),
 ) {
     let shaped = &line.unwrapped_layout;
     let glyph = |boundary: &WrapBoundary| &shaped.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
@@ -1444,11 +1414,21 @@ fn line_spans(
                 TextAlign::Center => (width - (end_x - start_x)) / 2.,
                 TextAlign::Right => width - (end_x - start_x),
             };
-            span(
+            let touch_left = text
+                .get(start_ix..from)
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(|ch| !ch.is_whitespace());
+            let touch_right = text
+                .get(to..end_ix)
+                .and_then(|after| after.chars().next())
+                .is_some_and(|ch| !ch.is_whitespace());
+            span(VisualSpan {
                 row,
-                left + x_for_index(shaped, from) - start_x
+                x_range: left + x_for_index(shaped, from) - start_x
                     ..left + x_for_index(shaped, to) - start_x,
-            );
+                touch_left,
+                touch_right,
+            });
         }
         row += 1;
     }
