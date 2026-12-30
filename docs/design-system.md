@@ -197,6 +197,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | New Folder dialog | `chrome::style_dialog`: `popover` surface, `dialog_border`, `DialogEntrance::FadeSlide`, `w(26rem)`, `p_5`, seated at `22%` viewport height with `FolderPlus` primary badge | `chrome.rs`, `workspace.rs` | Create folder prompt |
 | Image Viewer dialog | `chrome::style_dialog`: `popover` surface, `dialog_border`, `DialogEntrance::FadeSlide`, `w(60rem)`, `6%` viewport top offset, `tabular_nums` position counter | `chrome.rs`, `attachments.rs` | Full-size attachment viewer |
 | Find bar | `w(29rem)`, `p_2`, `gap_1p5`, responsive wrapping for narrow panes, right-aligned `tabular_nums` count (`danger` on no results), `1px` `border` divider before Close, `secondary` Replace buttons | `find_bar.rs` | Top-right floating search/replace bar |
+| Slash menu | Fixed system UI font (`chrome::label_size()` / `chrome::status_size()`), `17.5rem` command list with `30px` rows, `14px` semantic Lucide icons, right-aligned monospace `/command` tokens (primary highlight once 2+ chars match), hairline group divider, recessed `chrome::picker_footer` hints, and `13.5..18.5rem` preview card with `group_box` template container; `floating_surface_shadow` without double borders | `slash_menu.rs`, `slash_commands.rs` | Caret-anchored `/` insertion palette |
 
 ### Motion
 

@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use gpui_kit::EntityId;
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::input::{Rope, RopeExt as _};
 
 const DEFAULT_LIST_ITEMS: usize = 3;
@@ -12,8 +13,8 @@ const PREVIEW_LINES: usize = 8;
 const CODE_FENCE_LEN: usize = 3;
 const MAX_QUERY_LEN: usize = 32;
 
-#[derive(Clone, Copy)]
-enum Command {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
     Bullet,
     Numbered,
     Todo,
@@ -49,6 +50,45 @@ impl Command {
             Command::Drawing => "drawing",
             Command::DrawingLink => "drawing-link",
             Command::Table => "table",
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Command::Bullet => "Bulleted list",
+            Command::Numbered => "Numbered list",
+            Command::Todo => "Task list",
+            Command::Code => "Code block",
+            Command::Link => "Link",
+            Command::Image => "Image",
+            Command::Drawing => "Excalidraw preview",
+            Command::DrawingLink => "Excalidraw link",
+            Command::Table => "Table",
+        }
+    }
+
+    pub(crate) fn group(self) -> u8 {
+        match self {
+            Command::Bullet | Command::Numbered | Command::Todo | Command::Code => 0,
+            Command::Link
+            | Command::Image
+            | Command::Drawing
+            | Command::DrawingLink
+            | Command::Table => 1,
+        }
+    }
+
+    pub(crate) fn icon(self) -> AssetIcon {
+        match self {
+            Command::Bullet => AssetIcon::List,
+            Command::Numbered => AssetIcon::ListOrdered,
+            Command::Todo => AssetIcon::ListTodo,
+            Command::Code => AssetIcon::Code,
+            Command::Link => AssetIcon::Link2,
+            Command::Image => AssetIcon::Image,
+            Command::Drawing => AssetIcon::Shapes,
+            Command::DrawingLink => AssetIcon::ArrowUpRight,
+            Command::Table => AssetIcon::Table,
         }
     }
 
@@ -466,6 +506,7 @@ pub(crate) fn step_fence(fence: &mut Option<(char, usize)>, chars: impl Iterator
 
 #[derive(Debug, Clone)]
 pub(crate) struct MenuItem {
+    pub(crate) command_kind: Command,
     pub(crate) label: String,
     pub(crate) matched: usize,
     pub(crate) detail: String,
@@ -718,6 +759,7 @@ fn items_at(text: &Rope, cursor: usize) -> Option<SlashItems> {
                     .last()
                     .map_or(0, |((ix, ch), _)| ix + ch.len_utf8());
                 MenuItem {
+                    command_kind: command,
                     matched,
                     detail: template.detail.clone(),
                     preview: preview(&template),
