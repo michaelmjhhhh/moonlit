@@ -2623,7 +2623,10 @@ unsafe fn drop_window_state(object: &Object) {
         } else if class == PANEL_CLASS {
             Some(PANEL_STATE_IVAR_OFFSET)
         } else {
-            None
+            object
+                .class()
+                .instance_variable(WINDOW_STATE_IVAR)
+                .map(|ivar| ivar.offset())
         };
         if let Some(offset) = offset {
             let ptr = (object as *const Object as *mut u8).offset(offset) as *mut *mut c_void;

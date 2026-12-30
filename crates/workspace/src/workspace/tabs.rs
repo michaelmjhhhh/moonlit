@@ -387,8 +387,10 @@ impl Workspace {
         self.update_outline(true, cx);
         self.sync_outline_position(cx);
         self.count_selection(cx);
+        let layout = self.layout();
         self.scroll_metrics.update(cx, |metrics, cx| {
-            metrics.set_panes(editor, editor_pane, preview, cx)
+            metrics.set_layout(layout, cx);
+            metrics.set_panes(editor, editor_pane, preview, cx);
         });
         if let Some(entry) = self
             .tab_entries()

@@ -624,7 +624,7 @@ impl Workspace {
             });
             self.search.highlight = Some((highlight, subscription));
         }
-        if !self.layout.shows_editor() {
+        if !self.layout().shows_editor() {
             self.tab()
                 .preview
                 .update(cx, |preview, cx| preview.reveal_offset(range.start, cx));

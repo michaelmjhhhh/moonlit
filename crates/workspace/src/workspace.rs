@@ -1653,6 +1653,7 @@ impl Workspace {
                                 .is_some();
                         let folder = this.folder.clone();
                         let mut new_html: Option<(PathBuf, String)> = None;
+                        let mut switched_html_mode = false;
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                             let is_html_path = is_html(&path);
                             tab.document.record_save(path.clone(), revision, stamp);
@@ -1675,16 +1676,24 @@ impl Workspace {
                                 }
                             } else {
                                 if tab.html.take().is_some() {
+                                    switched_html_mode = true;
                                     tab.html_focus = None;
                                     tab.editor.update(cx, |editor, cx| {
                                         editor.set_highlighter("markdown", cx)
                                     });
+                                    let source = tab.editor.read(cx).text().clone();
+                                    tab.preview.update(cx, |preview, cx| {
+                                        preview.load_source(source, base_dir, cx)
+                                    });
+                                } else {
+                                    tab.preview.update(cx, |preview, cx| {
+                                        preview.set_base_dir(base_dir, cx)
+                                    });
                                 }
-                                tab.preview
-                                    .update(cx, |preview, cx| preview.set_base_dir(base_dir, cx));
                             }
                         }
                         if let Some((html_path, source_str)) = new_html {
+                            switched_html_mode = true;
                             let (html_view, html_focus) =
                                 this.make_html(tab_id, Some(&html_path), &source_str, window, cx);
                             if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
@@ -1693,6 +1702,19 @@ impl Workspace {
                                 tab.html_layout = LayoutMode::Preview;
                                 tab.editor
                                     .update(cx, |editor, cx| editor.set_highlighter("html", cx));
+                                tab.preview.update(cx, |preview, cx| {
+                                    preview.load_source(input::Rope::new(), None, cx)
+                                });
+                            }
+                        }
+                        if switched_html_mode {
+                            this.sync_previews(cx);
+                            this.update_outline(true, cx);
+                            this.scroll_metrics.update(cx, |metrics, cx| {
+                                metrics.set_layout(this.layout(), cx)
+                            });
+                            if this.tab().id == tab_id {
+                                this.focus_content(window, cx);
                             }
                         }
                         if let Some(ix) = replaced_tab
@@ -2583,10 +2605,14 @@ impl Workspace {
                 *recent = new;
             }
         }
+        let folder = self.folder.clone();
         for tab in &mut self.tabs {
             if let Some(path) = tab.document.path().and_then(moved) {
                 let base_dir = path.parent().map(Arc::from);
-                tab.document.moved_to(path);
+                tab.document.moved_to(path.clone());
+                if let Some(html) = &tab.html {
+                    html.update(cx, |view, cx| view.moved_to(path, folder.as_deref(), cx));
+                }
                 tab.preview
                     .update(cx, |preview, cx| preview.set_base_dir(base_dir, cx));
             }
@@ -4024,7 +4050,9 @@ impl Workspace {
         let attachment = |tab: &DocumentTab| {
             self.dragging_paths.get()
                 || dragged.is_some_and(|kind| {
-                    kind != FileKind::Markdown && !(kind == FileKind::Board && tab.board.is_some())
+                    kind != FileKind::Markdown
+                        && kind != FileKind::Html
+                        && !(kind == FileKind::Board && tab.board.is_some())
                 })
         };
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
@@ -4036,7 +4064,9 @@ impl Workspace {
                 .size_full()
                 .child(self.render_document(self.tab(), Side::Left, window, cx))
                 .when(
-                    dragging && (!attachment || self.tab().board.is_none()),
+                    dragging
+                        && (!attachment
+                            || (self.tab().board.is_none() && self.tab().html.is_none())),
                     |this| {
                         this.child(
                             div()
@@ -4122,7 +4152,9 @@ impl Workspace {
                         .min_h_0()
                         .child(self.render_document(tab, side, window, cx)),
                 )
-                .when(dragging && (!attachment || tab.board.is_none()), |this| {
+                .when(
+                    dragging && (!attachment || (tab.board.is_none() && tab.html.is_none())),
+                    |this| {
                     this.child(
                         div()
                             .absolute()

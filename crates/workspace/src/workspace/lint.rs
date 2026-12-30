@@ -214,7 +214,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tab().board.is_some() || self.is_busy() {
+        if self.tab().board.is_some() || self.tab().html.is_some() || self.is_busy() {
             return;
         }
         if !crate::settings_file::lint_settings(cx).enabled {

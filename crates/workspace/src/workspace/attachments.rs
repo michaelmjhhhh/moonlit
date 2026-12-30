@@ -116,7 +116,7 @@ impl Workspace {
         let Some(editor) = self
             .tabs
             .iter()
-            .find(|tab| tab.id == tab_id && tab.board.is_none())
+            .find(|tab| tab.id == tab_id && tab.board.is_none() && tab.html.is_none())
             .map(|tab| tab.editor.clone())
         else {
             return;

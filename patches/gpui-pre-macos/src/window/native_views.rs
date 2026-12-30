@@ -199,7 +199,7 @@ impl Drop for Attachment {
         let Some(window_state) = self.window_state.upgrade() else {
             return;
         };
-        let (attached, native_window, gpui_view) = {
+        let (attached, native_window, gpui_view, closed) = {
             let mut lock = window_state.lock();
             let Some(index) = lock
                 .native_views
@@ -213,13 +213,21 @@ impl Drop for Attachment {
                 lock.native_views.focused = None;
             }
             let attached = lock.native_views.views.remove(index);
-            (attached, lock.native_window.cast::<AnyObject>(), lock.native_view.as_ptr().cast::<AnyObject>())
+            let closed = lock.closed.load(std::sync::atomic::Ordering::Acquire);
+            (
+                attached,
+                lock.native_window.cast::<AnyObject>(),
+                lock.native_view.as_ptr().cast::<AnyObject>(),
+                closed,
+            )
         };
-        // SAFETY: The window and both views are live, and attachments are dropped on
-        // the main thread because `gpui::NativeView` is not `Send`.
+        // SAFETY: The window and both views are live (unless `closed` is set), and
+        // attachments are dropped on the main thread because `gpui::NativeView` is not `Send`.
         unsafe {
             // AppKit would otherwise hand first responder to the window itself.
-            give_up_first_responder(native_window, gpui_view, &attached.view);
+            if !closed {
+                give_up_first_responder(native_window, gpui_view, &attached.view);
+            }
             attached.container.removeFromSuperview();
             attached.view.removeFromSuperview();
         }
@@ -245,7 +253,12 @@ pub(super) unsafe fn attach(
     // back into the window as its view hierarchy changes.
     let container = unsafe {
         let container: Retained<NSView> = msg_send![class!(NSView), new];
-        let _: () = msg_send![&*container, setClipsToBounds: true];
+        // `setClipsToBounds:` was added in macOS 14; older versions clip subviews by default.
+        let clips_selector = objc2::sel!(setClipsToBounds:);
+        let responds: Bool = msg_send![&*container, respondsToSelector: clips_selector];
+        if responds.as_bool() {
+            let _: () = msg_send![&*container, setClipsToBounds: true];
+        }
         container.setHidden(true);
         container.addSubview(&view);
         let content_view: *mut AnyObject = msg_send![gpui_view, superview];

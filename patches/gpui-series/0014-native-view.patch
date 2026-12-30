@@ -243,7 +243,7 @@ index 87f2f3c..a040a65 100644
      "NSImage",
      "NSOpenPanel",
 diff --git a/gpui-pre-macos/src/window.rs b/gpui-pre-macos/src/window.rs
-index e60499c..0615b85 100644
+index e60499c..5b43bda 100644
 --- a/gpui-pre-macos/src/window.rs
 +++ b/gpui-pre-macos/src/window.rs
 @@ -82,6 +82,8 @@ use std::{
@@ -424,7 +424,7 @@ index e60499c..0615b85 100644
  unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
      unsafe {
          let raw = window_state_raw(object);
-@@ -2552,7 +2615,23 @@ unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
+@@ -2552,7 +2615,26 @@ unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
  unsafe fn drop_window_state(object: &Object) {
      unsafe {
          let raw = window_state_raw(object);
@@ -437,7 +437,10 @@ index e60499c..0615b85 100644
 +        } else if class == PANEL_CLASS {
 +            Some(PANEL_STATE_IVAR_OFFSET)
 +        } else {
-+            None
++            object
++                .class()
++                .instance_variable(WINDOW_STATE_IVAR)
++                .map(|ivar| ivar.offset())
 +        };
 +        if let Some(offset) = offset {
 +            let ptr = (object as *const Object as *mut u8).offset(offset) as *mut *mut c_void;
@@ -449,7 +452,7 @@ index e60499c..0615b85 100644
      }
  }
  
-@@ -2604,7 +2683,13 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
+@@ -2604,7 +2686,13 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
          let _: () = msg_send![super(this, class!(NSView)), resetCursorRects];
  
          let window_state = get_window_state(this);
@@ -464,7 +467,7 @@ index e60499c..0615b85 100644
  
          let cursor: id = match cursor_style {
              CursorStyle::Arrow => msg_send![class!(NSCursor), arrowCursor],
-@@ -2648,6 +2733,9 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
+@@ -2648,6 +2736,9 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
  }
  
  extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
@@ -474,7 +477,7 @@ index e60499c..0615b85 100644
      handle_key_event(this, native_event, true)
  }
  
-@@ -3247,9 +3335,10 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id)
+@@ -3247,9 +3338,10 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id)
  
      let a11y_events = {
          let mut lock = window_state.lock();
@@ -486,7 +489,7 @@ index e60499c..0615b85 100644
      };
      if let Some(events) = a11y_events {
          events.raise();
-@@ -3418,6 +3507,8 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
+@@ -3418,6 +3510,8 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
          if lock.frame_demand && !lock.closed.load(Ordering::Acquire) && lock.is_visible() {
              lock.start_display_link_or_fallback();
          }
@@ -495,7 +498,7 @@ index e60499c..0615b85 100644
      }
  }
  
-@@ -3476,6 +3567,8 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3476,6 +3570,8 @@ extern "C" fn step(view: *mut c_void) {
          {
              lock.start_display_link_or_fallback();
          }
@@ -506,10 +509,10 @@ index e60499c..0615b85 100644
  
 diff --git a/gpui-pre-macos/src/window/native_views.rs b/gpui-pre-macos/src/window/native_views.rs
 new file mode 100644
-index 0000000..3ca4618
+index 0000000..9c71c30
 --- /dev/null
 +++ b/gpui-pre-macos/src/window/native_views.rs
-@@ -0,0 +1,1506 @@
+@@ -0,0 +1,1519 @@
 +//! Composites platform views beneath a window's GPUI content.
 +//!
 +//! GPUI's focus decides which view receives keyboard input: the window's first
@@ -711,7 +714,7 @@ index 0000000..3ca4618
 +        let Some(window_state) = self.window_state.upgrade() else {
 +            return;
 +        };
-+        let (attached, native_window, gpui_view) = {
++        let (attached, native_window, gpui_view, closed) = {
 +            let mut lock = window_state.lock();
 +            let Some(index) = lock
 +                .native_views
@@ -725,13 +728,21 @@ index 0000000..3ca4618
 +                lock.native_views.focused = None;
 +            }
 +            let attached = lock.native_views.views.remove(index);
-+            (attached, lock.native_window.cast::<AnyObject>(), lock.native_view.as_ptr().cast::<AnyObject>())
++            let closed = lock.closed.load(std::sync::atomic::Ordering::Acquire);
++            (
++                attached,
++                lock.native_window.cast::<AnyObject>(),
++                lock.native_view.as_ptr().cast::<AnyObject>(),
++                closed,
++            )
 +        };
-+        // SAFETY: The window and both views are live, and attachments are dropped on
-+        // the main thread because `gpui::NativeView` is not `Send`.
++        // SAFETY: The window and both views are live (unless `closed` is set), and
++        // attachments are dropped on the main thread because `gpui::NativeView` is not `Send`.
 +        unsafe {
 +            // AppKit would otherwise hand first responder to the window itself.
-+            give_up_first_responder(native_window, gpui_view, &attached.view);
++            if !closed {
++                give_up_first_responder(native_window, gpui_view, &attached.view);
++            }
 +            attached.container.removeFromSuperview();
 +            attached.view.removeFromSuperview();
 +        }
@@ -757,7 +768,12 @@ index 0000000..3ca4618
 +    // back into the window as its view hierarchy changes.
 +    let container = unsafe {
 +        let container: Retained<NSView> = msg_send![class!(NSView), new];
-+        let _: () = msg_send![&*container, setClipsToBounds: true];
++        // `setClipsToBounds:` was added in macOS 14; older versions clip subviews by default.
++        let clips_selector = objc2::sel!(setClipsToBounds:);
++        let responds: Bool = msg_send![&*container, respondsToSelector: clips_selector];
++        if responds.as_bool() {
++            let _: () = msg_send![&*container, setClipsToBounds: true];
++        }
 +        container.setHidden(true);
 +        container.addSubview(&view);
 +        let content_view: *mut AnyObject = msg_send![gpui_view, superview];
@@ -2324,7 +2340,7 @@ index 5692b1e..0a6f2f8 100644
          self.0.lock().appearance_change_callback = Some(callback);
      }
 diff --git a/gpui-pre/src/scene.rs b/gpui-pre/src/scene.rs
-index be37813..29fb5dc 100644
+index be37813..c5cdd22 100644
 --- a/gpui-pre/src/scene.rs
 +++ b/gpui-pre/src/scene.rs
 @@ -5,8 +5,8 @@ use schemars::JsonSchema;
@@ -2372,7 +2388,7 @@ index be37813..29fb5dc 100644
          self.paint_operations
              .push(PaintOperation::StartLayer(bounds));
      }
-@@ -94,11 +96,18 @@ impl Scene {
+@@ -94,11 +96,20 @@ impl Scene {
              return;
          }
  
@@ -2383,8 +2399,10 @@ index be37813..29fb5dc 100644
 -            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
 +        let order = if matches!(primitive, Primitive::NativeView(_)) {
 +            let order = self.primitive_bounds.insert(clipped_bounds);
-+            if let Some((layer_order, layer_bounds)) = self.layer_stack.last_mut() {
-+                *layer_order = self.primitive_bounds.insert(*layer_bounds);
++            for (layer_order, layer_bounds) in &mut self.layer_stack {
++                if layer_bounds.intersects(&clipped_bounds) {
++                    *layer_order = self.primitive_bounds.insert(*layer_bounds);
++                }
 +            }
 +            order
 +        } else {
@@ -2396,7 +2414,7 @@ index be37813..29fb5dc 100644
          match &mut primitive {
              Primitive::Shadow(shadow) => {
                  shadow.order = order;
-@@ -133,6 +142,10 @@ impl Scene {
+@@ -133,6 +144,10 @@ impl Scene {
                  surface.order = order;
                  self.surfaces.push(surface.clone());
              }
@@ -2407,7 +2425,7 @@ index be37813..29fb5dc 100644
          }
          self.paint_operations
              .push(PaintOperation::Primitive(primitive));
-@@ -160,6 +173,15 @@ impl Scene {
+@@ -160,6 +175,15 @@ impl Scene {
          self.polychrome_sprites
              .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
          self.surfaces.sort_by_key(|surface| surface.order);
@@ -2423,7 +2441,7 @@ index be37813..29fb5dc 100644
      }
  
      #[cfg_attr(
-@@ -187,6 +209,8 @@ impl Scene {
+@@ -187,6 +211,8 @@ impl Scene {
              polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
              surfaces_start: 0,
              surfaces_iter: self.surfaces.iter().peekable(),
@@ -2432,7 +2450,7 @@ index be37813..29fb5dc 100644
          }
      }
  }
-@@ -209,6 +233,7 @@ pub(crate) enum PrimitiveKind {
+@@ -209,6 +235,7 @@ pub(crate) enum PrimitiveKind {
      SubpixelSprite,
      PolychromeSprite,
      Surface,
@@ -2440,7 +2458,7 @@ index be37813..29fb5dc 100644
  }
  
  pub(crate) enum PaintOperation {
-@@ -228,6 +253,7 @@ pub enum Primitive {
+@@ -228,6 +255,7 @@ pub enum Primitive {
      SubpixelSprite(SubpixelSprite),
      PolychromeSprite(PolychromeSprite),
      Surface(PaintSurface),
@@ -2448,7 +2466,7 @@ index be37813..29fb5dc 100644
  }
  
  #[expect(missing_docs)]
-@@ -242,6 +268,7 @@ impl Primitive {
+@@ -242,6 +270,7 @@ impl Primitive {
              Primitive::SubpixelSprite(sprite) => &sprite.bounds,
              Primitive::PolychromeSprite(sprite) => &sprite.bounds,
              Primitive::Surface(surface) => &surface.bounds,
@@ -2456,7 +2474,7 @@ index be37813..29fb5dc 100644
          }
      }
  
-@@ -255,6 +282,7 @@ impl Primitive {
+@@ -255,6 +284,7 @@ impl Primitive {
              Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
              Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
              Primitive::Surface(surface) => &surface.content_mask,
@@ -2464,7 +2482,7 @@ index be37813..29fb5dc 100644
          }
      }
  }
-@@ -283,6 +311,8 @@ struct BatchIterator<'a> {
+@@ -283,6 +313,8 @@ struct BatchIterator<'a> {
      polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
      surfaces_start: usize,
      surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
@@ -2473,7 +2491,7 @@ index be37813..29fb5dc 100644
  }
  
  impl<'a> Iterator for BatchIterator<'a> {
-@@ -316,6 +346,12 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -316,6 +348,12 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.surfaces_iter.peek().map(|s| s.order),
                  PrimitiveKind::Surface,
              ),
@@ -2486,7 +2504,7 @@ index be37813..29fb5dc 100644
          ];
          orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
  
-@@ -461,6 +497,22 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -461,6 +499,22 @@ impl<'a> Iterator for BatchIterator<'a> {
                  self.surfaces_start = surfaces_end;
                  Some(PrimitiveBatch::Surfaces(surfaces_start..surfaces_end))
              }
@@ -2509,7 +2527,7 @@ index be37813..29fb5dc 100644
          }
      }
  }
-@@ -493,6 +545,7 @@ pub enum PrimitiveBatch {
+@@ -493,6 +547,7 @@ pub enum PrimitiveBatch {
          range: Range<usize>,
      },
      Surfaces(Range<usize>),
@@ -2517,7 +2535,7 @@ index be37813..29fb5dc 100644
  }
  
  impl PrimitiveBatch {
-@@ -525,6 +578,7 @@ impl PrimitiveBatch {
+@@ -525,6 +580,7 @@ impl PrimitiveBatch {
                  )
              }
              Self::Surfaces(range) => format!("surfaces ({})", range.len()),
@@ -2525,7 +2543,7 @@ index be37813..29fb5dc 100644
          }
      }
  }
-@@ -779,6 +833,34 @@ impl From<PaintSurface> for Primitive {
+@@ -779,6 +835,34 @@ impl From<PaintSurface> for Primitive {
      }
  }
  

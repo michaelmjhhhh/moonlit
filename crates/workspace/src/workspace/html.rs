@@ -74,7 +74,8 @@ fn navigation_decision(
     is_link_activated: bool,
     allowed_root: Option<&Path>,
 ) -> NavDecision {
-    if url_str.eq_ignore_ascii_case("about:blank") || url_str.eq_ignore_ascii_case("about:srcdoc") {
+    let base = url_str.split('#').next().unwrap_or(url_str);
+    if base.eq_ignore_ascii_case("about:blank") || base.eq_ignore_ascii_case("about:srcdoc") {
         return NavDecision::Allow;
     }
     let Ok(parsed) = url::Url::parse(url_str) else {
@@ -216,8 +217,14 @@ mod mac {
                 action: *mut AnyObject,
                 _features: *mut AnyObject,
             ) -> *mut AnyObject {
+                const WK_NAVIGATION_TYPE_LINK_ACTIVATED: isize = 0;
+
                 // SAFETY: `action` is a live WKNavigationAction on the main thread.
                 unsafe {
+                    let nav_type: isize = msg_send![action, navigationType];
+                    if nav_type != WK_NAVIGATION_TYPE_LINK_ACTIVATED {
+                        return std::ptr::null_mut();
+                    }
                     let request: *mut AnyObject = msg_send![action, request];
                     let url_obj: *mut NSURL = msg_send![request, URL];
                     if let Some(url) = url_obj.as_ref()
@@ -263,9 +270,11 @@ mod mac {
 
             // SAFETY: Invoked on the main thread using verified system WebKit classes.
             let (web_view, delegate) = unsafe {
-                let config: Retained<AnyObject> = msg_send![classes.config, new];
-                let data_store: Retained<AnyObject> =
+                let config: Option<Retained<AnyObject>> = msg_send![classes.config, new];
+                let config = config?;
+                let data_store: Option<Retained<AnyObject>> =
                     msg_send![classes.data_store, nonPersistentDataStore];
+                let data_store = data_store?;
                 let _: () = msg_send![&config, setWebsiteDataStore: &*data_store];
 
                 let responds_airplay: Bool = msg_send![
@@ -276,24 +285,29 @@ mod mac {
                     let _: () = msg_send![&config, setAllowsAirPlayForMediaPlayback: Bool::NO];
                 }
 
-                let preferences: Retained<AnyObject> = msg_send![&config, preferences];
+                let preferences: Option<Retained<AnyObject>> = msg_send![&config, preferences];
+                let preferences = preferences?;
                 let _: () =
                     msg_send![&preferences, setJavaScriptCanOpenWindowsAutomatically: Bool::NO];
 
-                let webpage_prefs: Retained<AnyObject> =
+                let webpage_prefs: Option<Retained<AnyObject>> =
                     msg_send![&config, defaultWebpagePreferences];
-                let responds_js: Bool = msg_send![
-                    &webpage_prefs,
-                    respondsToSelector: sel!(setAllowsContentJavaScript:)
-                ];
-                if responds_js.as_bool() {
-                    let _: () = msg_send![&webpage_prefs, setAllowsContentJavaScript: Bool::YES];
+                if let Some(webpage_prefs) = webpage_prefs {
+                    let responds_js: Bool = msg_send![
+                        &webpage_prefs,
+                        respondsToSelector: sel!(setAllowsContentJavaScript:)
+                    ];
+                    if responds_js.as_bool() {
+                        let _: () =
+                            msg_send![&webpage_prefs, setAllowsContentJavaScript: Bool::YES];
+                    }
                 }
 
                 let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.));
                 let alloc: Allocated<NSView> = msg_send![classes.web_view, alloc];
-                let web_view: Retained<NSView> =
+                let web_view: Option<Retained<NSView>> =
                     msg_send![alloc, initWithFrame: frame, configuration: &*config];
+                let web_view = web_view?;
 
                 let delegate = HtmlDelegate::new(mtm, allowed_root);
                 let _: () = msg_send![&web_view, setNavigationDelegate: Some(&*delegate)];
@@ -315,10 +329,13 @@ mod mac {
         }
 
         pub(super) fn load_file(&self, file_path: &Path, allowed_root: &Path) {
-            self.delegate
-                .set_allowed_root(Some(allowed_root.to_path_buf()));
-            let file_str = NSString::from_str(&file_path.to_string_lossy());
-            let root_str = NSString::from_str(&allowed_root.to_string_lossy());
+            let canonical_file =
+                std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+            let canonical_root =
+                std::fs::canonicalize(allowed_root).unwrap_or_else(|_| allowed_root.to_path_buf());
+            self.delegate.set_allowed_root(Some(canonical_root.clone()));
+            let file_str = NSString::from_str(&canonical_file.to_string_lossy());
+            let root_str = NSString::from_str(&canonical_root.to_string_lossy());
             let file_url = NSURL::fileURLWithPath(&file_str);
             let root_url = NSURL::fileURLWithPath_isDirectory(&root_str, true);
             // SAFETY: `web_view` is a live `WKWebView` on the main thread.
@@ -329,6 +346,10 @@ mod mac {
                     allowingReadAccessToURL: &*root_url
                 ];
             }
+        }
+
+        pub(super) fn set_allowed_root(&self, allowed_root: Option<PathBuf>) {
+            self.delegate.set_allowed_root(allowed_root);
         }
 
         pub(super) fn load_html_string(&self, html: &str, base_path: Option<&Path>) {
@@ -385,10 +406,11 @@ mod mac {
         use super::super::{
             CloseTab, CloseWindow, FocusLeftPane, FocusRightPane, GoBack, GoForward, NewBoard,
             NewFile, NewFolder, NewTab, NextTab, Open, OpenFolder, OpenSettings, PreviousTab,
-            QuickOpen, ReopenClosedTab, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles,
+            QuickOpen, Quit, ReopenClosedTab, Save, SaveAs, ShowChanges, ShowEditor, ShowFiles,
             ShowOutline, ShowPreview, ShowSearch, ShowSplit, SplitLeft, SplitRight, SwitchFolder,
             ToggleHome, ToggleSidebar, ToggleTheme,
         };
+        view.reserve_action::<Quit>();
         view.reserve_action::<QuickOpen>();
         view.reserve_action::<SwitchFolder>();
         view.reserve_action::<ToggleSidebar>();
@@ -482,6 +504,22 @@ impl HtmlView {
                 focus: cx.focus_handle(),
             }
         }
+    }
+
+    pub(super) fn moved_to(
+        &mut self,
+        path: PathBuf,
+        workspace_folder: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        let root = allowed_read_root(&path, workspace_folder);
+        self.path = Some(path);
+        self.allowed_root = Some(root.clone());
+        #[cfg(target_os = "macos")]
+        if let Some(platform) = &self.platform {
+            platform.set_allowed_root(Some(root));
+        }
+        cx.notify();
     }
 
     pub(super) fn load_from_disk(
@@ -621,6 +659,10 @@ mod tests {
         );
         assert_eq!(
             navigation_decision("about:blank", true, false, Some(&root)),
+            NavDecision::Allow
+        );
+        assert_eq!(
+            navigation_decision("about:blank#section", true, true, Some(&root)),
             NavDecision::Allow
         );
         assert_eq!(

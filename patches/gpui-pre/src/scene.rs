@@ -98,8 +98,10 @@ impl Scene {
 
         let order = if matches!(primitive, Primitive::NativeView(_)) {
             let order = self.primitive_bounds.insert(clipped_bounds);
-            if let Some((layer_order, layer_bounds)) = self.layer_stack.last_mut() {
-                *layer_order = self.primitive_bounds.insert(*layer_bounds);
+            for (layer_order, layer_bounds) in &mut self.layer_stack {
+                if layer_bounds.intersects(&clipped_bounds) {
+                    *layer_order = self.primitive_bounds.insert(*layer_bounds);
+                }
             }
             order
         } else {
