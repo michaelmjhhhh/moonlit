@@ -4,9 +4,9 @@
 
 # Moonlit
 
-**A fast, native Markdown editor for macOS.**
+**A fast, native Markdown workspace for macOS.**
 
-Write on the left, read on the right, or go full screen with nothing but the text.
+Write Markdown, sketch Excalidraw drawings, render Mermaid diagrams, and preview local HTML files in one GPU-accelerated app.
 
 [![Release](https://img.shields.io/github/v/release/michaelmjhhhh/moonlit?style=for-the-badge&color=7638A4&label=release)](https://github.com/michaelmjhhhh/moonlit/releases/latest)
 [![macOS 11+](https://img.shields.io/badge/macOS_11+-Apple_Silicon_%7C_Intel-1C1C1E?style=for-the-badge&logo=apple&logoColor=white)](#install)
@@ -24,70 +24,53 @@ Write on the left, read on the right, or go full screen with nothing but the tex
 
 ---
 
-Moonlit is built on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor. It draws with Metal, parses off the main thread, and stays responsive in files tens of thousands of lines long.
+Moonlit is written in Rust on [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the Metal-backed UI framework behind Zed. Parsing and syntax highlighting run off the main thread, keeping editing responsive in documents tens of thousands of lines long.
 
-Two guides open side by side in the tab bar on first launch. Reopen either from **Help**. [Markdown Basics](assets/guides/Markdown%20Basics.md) teaches formatting. [Using Moonlit](assets/guides/Using%20Moonlit.md) covers slash commands, views, and files.
+On first launch, Moonlit opens two built-in guides side by side (reopen anytime from **Help**): [Markdown Basics](assets/guides/Markdown%20Basics.md) for formatting and [Using Moonlit](assets/guides/Using%20Moonlit.md) for slash commands, layouts, and navigation.
 
 ## Features
 
-**Drawings**
+### Writing
 
-- Open an `.excalidraw` file or choose **New Drawing…** on Home, in the folder sidebar or from the **File** menu. Press **⌘S** to save in place. Drag in an image or paste a screenshot. Use **…** to export PNG or SVG.
-- Press **Q** to keep drawing with the same tool. Hold **Shift** for a square, circle or constrained line. Click to place line or arrow points, then double-click or press **Enter** to finish. Drag an arrow endpoint onto a shape to connect it.
-- Press **N** to add a sticky note or double-click a shape to edit its label. **Enter** starts a new line. **⌘Enter** or **Esc** finishes editing.
-- With **Select (V)**, drag from empty space to draw a selection box. **Option**-drag from empty space to lasso, or from a shape to duplicate it. Hold **Shift** to extend the selection. Drag handles to resize or rotate.
-- Right-click to group, arrange, align or flip objects. Use the palette to change styles. Press **Option+S** for object snapping or **⌘'** for the grid. Hold **⌘** during a drag to temporarily toggle snapping.
-- Hold **Space** and drag to pan. Press **Shift+1** to fit the drawing, **Shift+2** to zoom to a selection or **⌘0** for 100%. See **Settings → Shortcuts → Drawing** for more keys.
-- Put `![Sketch](assets/sketch.excalidraw)` on its own line in a note. Use `![Sketch|480](assets/sketch.excalidraw)` for a 480 px preview. Click the preview to edit the original in a new tab. Use `[Sketch](assets/sketch.excalidraw)` for a plain link.
-- Drawings with unsupported element types or versions open read-only. Some elements may be missing from the preview.
+- **Fast Markdown editor** with syntax highlighting, optional line numbers or Vim-style relative line numbers, and built-in **Vim mode** (<kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>V</kbd>).
+- **Slash commands.** Type `/` on an empty line to insert lists, checklists, code blocks, links, images, tables, or Excalidraw drawings — with inline arguments such as `/table 4x5`, `/drawing 480`, `/bullet 5`, and `/code rust`.
+- **Smart lists and images.** Pressing Return continues bullets, numbers, and tasks; Tab and Shift+Tab adjust indentation. Pasting a screenshot or dropping an image saves it into a local `assets/` folder and links it at the cursor.
+- **Find and replace** in a compact floating bar at the top right of the editor.
+- **Markdown linting.** Flags spacing, heading, list, emphasis, table, and Chinese–English spacing issues inline. Press <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd> to fix all issues in one undoable step, or enable fix-on-save. Configure per folder with `.neonlint.toml` — see [Linting](docs/linting.md).
 
-**Writing**
+### Preview, Diagrams & HTML
 
-- **Markdown highlighting** in the editor, with line numbers you can hide or count from the cursor, as Vim's `relativenumber`.
-- **Lists that continue themselves.** Enter starts the next bullet, number or task; Tab and Shift+Tab indent and outdent the item.
-- **Slash commands.** Type `/` on an empty line to insert a list, task list, code block, link, image, Excalidraw drawing or table. Add a size, width or language: `/table 4x5`, `/drawing 480`, `/bullet 5`, `/code rust`.
-- **Paste or drop images.** A pasted screenshot, or a file pasted or dropped from Finder, is saved in an `assets` folder beside the note and linked at the cursor.
-- **Find and replace** in a compact bar at the editor's corner.
-- **Linting.** Rules for spacing, headings, lists, emphasis, tables and Chinese–English spacing mark issues in the editor; <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd> fixes them in one undoable step, and saving can fix spacing. A `.neonlint.toml` sets the rules for a folder and everything in it. See [Linting](docs/linting.md).
+- **Three layouts:** Editor (<kbd>⌘</kbd> <kbd>1</kbd>), Split (<kbd>⌘</kbd> <kbd>2</kbd>), and Preview (<kbd>⌘</kbd> <kbd>3</kbd>). Split mode tracks the cursor in the preview; Editor mode centers text at a comfortable reading width.
+- **Rich Markdown and Obsidian syntax:** headings, tables with alignment, footnotes, task lists, callouts (`> [!tip]`), `==highlights==`, YAML front matter as properties, and `[[wikilinks]]` that jump directly to linked notes.
+- **Outline and `[TOC]`.** The Outline sidebar tracks the current section and jumps on click; `[TOC]` generates a table of contents in previews and exports, with `#anchor` and `[[Note#Heading]]` links.
+- **Mermaid diagrams.** Fenced `mermaid` code blocks render natively as theme-aware diagrams in both live preview and exports.
+- **Local HTML rendering.** Open `.html` or `.htm` files directly as rendered webpages via macOS WebKit (loading relative CSS, JS, and images inside the open folder), with <kbd>⌘</kbd> <kbd>1</kbd> / <kbd>⌘</kbd> <kbd>2</kbd> / <kbd>⌘</kbd> <kbd>3</kbd> for source, live split preview, and full preview.
 
-**Reading**
+### Drawings (Excalidraw)
 
-- **Live preview** in the system font of headings, links, nested and numbered lists, task lists, block quotes, code, tables with alignment, images and footnotes.
-- **Outline and table of contents.** The sidebar lists the document's headings and lights the section you are in; click one to go there. Write `[TOC]` for a table of contents in the preview and the exports, and link to any heading with `#anchor` or `[[Note#Heading]]`.
-- **Obsidian-style notes:** callouts (`> [!tip]`), `==highlights==`, front matter as properties, and `[[wikilinks]]` that open the linked note in Moonlit.
-- **Three layouts:** Editor, Split and Preview. In Split, the preview follows the cursor; in Editor, the text sits in a centered column of readable width.
-- **HTML preview:** Open local `.html` or `.htm` files directly as rendered webpages (with relative stylesheets, scripts and images inside the open folder), and press **⌘1**, **⌘2** or **⌘3** to switch between source, live split preview and full preview.
+- **Native `.excalidraw` canvas.** Open existing files or create new ones from Home, the sidebar, or **File → New Drawing…**, and save in place with <kbd>⌘</kbd> <kbd>S</kbd>.
+- **Full sketching workflow.** Draw shapes, arrows that bind to shapes, sticky notes, frames, freehand strokes, and pasted/dropped images. Supports box and lasso selection, grouping, alignment, flipping, object snapping (<kbd>⌥</kbd> <kbd>S</kbd>), grid (<kbd>⌘</kbd> <kbd>'</kbd>), and PNG/SVG export. See **Settings → Shortcuts → Drawing** for canvas keys.
+- **Embed in notes.** Add `![Sketch](assets/sketch.excalidraw)` (or `![Sketch|480](assets/sketch.excalidraw)` to set width) on its own line, or insert with `/drawing` and `/drawing-link`. Click any embedded preview to open and edit the source drawing in a new tab. Unsupported element types or versions open read-only.
 
-**Files**
+### Workspace, Git & Export
 
-- **Quick Open** (⌘ K) searches filenames and paths in the current folder. Type `>` for commands or `#` for headings. Press ⌘ Enter to open a file beside the current one.
-- **Tabs**, each with its own edits, undo history and scroll position.
-- **Folder sidebar** for nested Markdown files, with new file and new folder.
-- **Search the folder** from the sidebar, with match case, whole word and regular expressions. Unsaved edits are searched as they read, in English and Chinese.
-- **Git** for a folder in a Git repository: see what changed since the last commit, word by word, then stage, commit and push from the sidebar, and browse the history as a branch graph.
-- **Picks up where you left off:** Moonlit reopens the last folder and file at launch.
-- **Export** to HTML, PDF or Word in the preview's font, with local images embedded.
-
-**Look**
-
-- Light and dark themes that follow the system, or a fixed choice in Settings.
-- Separate fonts and sizes for the editor and the preview, remembered between launches.
+- **Quick Open and Switch Folder.** Press <kbd>⌘</kbd> <kbd>K</kbd> to jump to files (`>` for commands, `#` for headings, <kbd>⌘</kbd> <kbd>↩</kbd> to open beside). Press <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> to switch or pin recent folders, or open **Home** to browse folders with an optional privacy toggle for note previews.
+- **Tabs, split panes, and folder sidebar.** Independent undo history and scroll position per tab, side-by-side panes (<kbd>⌘</kbd> <kbd>D</kbd>), layered macOS folder icons, Material file icons, and automatic session restore on launch.
+- **Instant folder search.** Search across English and Chinese notes with case sensitivity, whole-word, and regex support — including unsaved edits.
+- **Built-in Git.** Inspect word-level diffs since the last commit, stage, commit, and push from the sidebar, and view commit history as a branch graph.
+- **Export and appearance.** Export notes to standalone HTML, PDF, or Word (`.docx`) with embedded local images. Follows macOS Light and Dark appearance (or a fixed theme) with independent fonts and sizes for editor and preview.
 
 ## Install
 
-Moonlit was previously called Neon. On first launch, if no Moonlit settings directory exists, Moonlit moves settings, sessions, recent folders and `lint.toml` from Neon's settings directory to its own; it supports existing `.neonlint.toml` files.
+1. Download the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest): choose `-arm64.dmg` for Apple Silicon (M series) or `-x86_64.dmg` for Intel.
+2. Open the disk image and drag **Moonlit** to **Applications**.
 
-1. Open the [latest release](https://github.com/michaelmjhhhh/moonlit/releases/latest). Choose `-arm64.dmg` for Apple Silicon (M series) or `-x86_64.dmg` for Intel. Check **Apple menu › About This Mac** if unsure.
-2. Open it and drag **Moonlit** to Applications.
+Requires macOS 11 or later. Builds are signed with an Apple Developer ID, notarized by Apple, and updated in place via signed Sparkle updates.
 
-The published app runs natively on Apple Silicon and Intel with macOS 11 or later. It is signed with an Apple Developer ID and notarized by Apple.
-
-Existing Neon users can keep their installation and use **Neon › Check for Updates…**. The app verifies signed updates before installation.
+> **Upgrading from Neon:** Moonlit was previously named Neon. On first launch (when no Moonlit settings folder exists), Moonlit migrates settings, sessions, recent folders, and `lint.toml` automatically and continues reading `.neonlint.toml`. Existing Neon installations can also update via **Neon → Check for Updates…**.
 
 <details>
-<summary>Verify a download</summary>
-
-Run this command to verify the release provenance.
+<summary>Verify download provenance</summary>
 
 ```sh
 gh attestation verify Moonlit-*-macos-$(uname -m).dmg --repo michaelmjhhhh/moonlit
@@ -97,71 +80,69 @@ gh attestation verify Moonlit-*-macos-$(uname -m).dmg --repo michaelmjhhhh/moonl
 
 ## Keyboard shortcuts
 
-| Files | | View | |
+| Files & Navigation | | View & Editing | |
 | --- | --- | --- | --- |
-| New file | <kbd>⌘</kbd> <kbd>N</kbd> | Editor / Split / Preview | <kbd>⌘</kbd> <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> |
-| New tab | <kbd>⌘</kbd> <kbd>T</kbd> | Toggle sidebar | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>B</kbd> |
+| Quick Open (`>` commands, `#` headings) | <kbd>⌘</kbd> <kbd>K</kbd> | Editor / Split / Preview | <kbd>⌘</kbd> <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> |
+| Switch Folder | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> | Toggle sidebar | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>B</kbd> |
+| New file / New tab | <kbd>⌘</kbd> <kbd>N</kbd> / <kbd>⌘</kbd> <kbd>T</kbd> | New pane right / left | <kbd>⌘</kbd> <kbd>D</kbd> / <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>D</kbd> |
 | New folder | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>N</kbd> | Toggle line numbers | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>L</kbd> |
-| Open file | <kbd>⌘</kbd> <kbd>O</kbd> | Settings | <kbd>⌘</kbd> <kbd>,</kbd> |
-| Open folder | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>O</kbd> | Bigger / smaller / default text | <kbd>⌘</kbd> <kbd>=</kbd> / <kbd>⌘</kbd> <kbd>-</kbd> / <kbd>⌘</kbd> <kbd>0</kbd> |
-| Save | <kbd>⌘</kbd> <kbd>S</kbd> | **Editing** | |
-| Save As | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>S</kbd> | Bold / Italic | <kbd>⌘</kbd> <kbd>B</kbd> / <kbd>⌘</kbd> <kbd>I</kbd> |
-| Back / forward in note history | <kbd>⌘</kbd> <kbd>[</kbd> / <kbd>⌘</kbd> <kbd>]</kbd> | | |
-| Next / previous tab | <kbd>⌃</kbd> <kbd>Tab</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>Tab</kbd> | Find | <kbd>⌘</kbd> <kbd>F</kbd> |
-| Close tab | <kbd>⌘</kbd> <kbd>W</kbd> | Find and replace | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
-| Close window | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>W</kbd> | Indent / outdent list item | <kbd>Tab</kbd> / <kbd>⇧</kbd> <kbd>Tab</kbd> |
-| Files / Changes in sidebar | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>E</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>G</kbd> | Fix lint issues | <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd> |
-| Search in folder | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>F</kbd> | | |
-| Outline in sidebar | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> | | |
-| Commit, in the message | <kbd>⌘</kbd> <kbd>↩</kbd> | | |
+| Open file / Open folder | <kbd>⌘</kbd> <kbd>O</kbd> / <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>O</kbd> | Toggle Vim mode | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>V</kbd> |
+| Save / Save As | <kbd>⌘</kbd> <kbd>S</kbd> / <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>S</kbd> | Zoom in / out / reset | <kbd>⌘</kbd> <kbd>=</kbd> / <kbd>⌘</kbd> <kbd>-</kbd> / <kbd>⌘</kbd> <kbd>0</kbd> |
+| Close tab / Close window | <kbd>⌘</kbd> <kbd>W</kbd> / <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>W</kbd> | Settings | <kbd>⌘</kbd> <kbd>,</kbd> |
+| Back / forward in note history | <kbd>⌘</kbd> <kbd>[</kbd> / <kbd>⌘</kbd> <kbd>]</kbd> | Bold / Italic | <kbd>⌘</kbd> <kbd>B</kbd> / <kbd>⌘</kbd> <kbd>I</kbd> |
+| Next / previous tab | <kbd>⌃</kbd> <kbd>Tab</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>Tab</kbd> | Find / Find and replace | <kbd>⌘</kbd> <kbd>F</kbd> / <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>F</kbd> |
+| Files / Changes sidebar | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>E</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>G</kbd> | Indent / outdent list item | <kbd>Tab</kbd> / <kbd>⇧</kbd> <kbd>Tab</kbd> |
+| Search in folder / Outline | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>F</kbd> / <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>1</kbd> | Fix lint issues | <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>F</kbd> |
 
-<kbd>⌘</kbd> <kbd>}</kbd> and <kbd>⌘</kbd> <kbd>{</kbd> also switch tabs. In the search field, <kbd>↩</kbd> or <kbd>↓</kbd> opens the next match and <kbd>⇧</kbd> <kbd>↩</kbd> or <kbd>↑</kbd> the previous one. In the preview, <kbd>Space</kbd> and <kbd>⇧</kbd> <kbd>Space</kbd> page down and up, and <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> jump to the top and bottom.
+Open **Settings → Shortcuts** (<kbd>⌘</kbd> <kbd>,</kbd>) for the complete list, including Drawing, Vim, Preview scrolling, and Switch Folder keys.
 
 ## Performance
 
-Each keystroke is drawn and submitted as soon as it is handled, instead of waiting for the next display refresh. Syntax highlighting reparses in the background, and only the editor redraws while you type.
+Keystrokes are drawn and submitted immediately rather than waiting for the next display refresh. Syntax highlighting reparses on background threads, and only the editor redraws while typing.
 
-Measured in an 8,600-line document on a 60 Hz display:
+Measured on an 8,600-line document on a 60 Hz display:
 
-| | Mean | p99 |
+| Metric | Mean | p99 |
 | --- | ---: | ---: |
 | Keystroke → frame submitted | 1.6 ms | 5.2 ms |
-| Keystroke → first refresh it can appear on | 10.5 ms | 17.9 ms |
+| Keystroke → first display refresh | 10.5 ms | 17.9 ms |
 
-To reproduce, keep the Moonlit window in front and run:
+Reproduce with the Moonlit window in front:
 
 ```sh
-script/latency-bench my-run 3    # JSON reports go to output/latency/
+script/latency-bench my-run 3    # writes JSON reports to output/latency/
 ```
 
-Memory use is covered by a separate [memory benchmark](docs/memory-benchmark.md).
+See [Memory benchmark](docs/memory-benchmark.md) for memory measurements.
 
 ## Build from source
 
-Requires macOS, Xcode with the Metal toolchain, and [rustup](https://rustup.rs). The Rust version is pinned in `rust-toolchain.toml`.
+Requires macOS, Xcode with the Metal toolchain, and [rustup](https://rustup.rs) (toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml)).
 
 ```sh
-cargo run --release              # build and launch
-cargo test --workspace           # run the tests
-script/bundle-mac --native       # package dist/Moonlit.app, .dmg and .zip for this Mac
-script/bundle-mac                # separate Apple Silicon and Intel DMGs and ZIPs
+cargo run --release              # build and launch (without Sparkle updater)
+cargo test --workspace           # run workspace tests
+script/bundle-mac --native       # build dist/Moonlit.app, .dmg, and .zip for this Mac
+script/bundle-mac                # build separate Apple Silicon and Intel DMGs and ZIPs
 ```
 
-`cargo run` omits the updater. `script/bundle-mac` embeds Sparkle, and `script/appcast` signs both ZIPs from the two-architecture build and writes one update feed. Keep the original bundle ID and signing keys for compatibility with Neon installations.
+If the Metal compiler is missing, install it with `xcodebuild -downloadComponent MetalToolchain`.
 
-The patched GPUI sources are checked in. See [Maintaining GPUI patches](patches/gpui-series/README.md) to change or upgrade them.
+`script/bundle-mac` embeds Sparkle, and `script/appcast` signs both ZIP archives and generates the update feed. Patched GPUI crates live under `patches/`; see [Maintaining GPUI patches](patches/gpui-series/README.md).
 
-If the Metal compiler is missing, run `xcodebuild -downloadComponent MetalToolchain`.
+### Workspace crates
 
 | Crate | Purpose |
 | --- | --- |
-| `crates/moonlit` | App entry point, menus and windows |
-| `crates/workspace` | Document window: editor, tabs, sidebar, status bar, file handling |
-| `crates/board` | Drawing model, Excalidraw file handling and rendering |
-| `crates/markdown_preview` | Virtualized, incrementally updated preview |
-| `crates/markdown` | Markdown parsing into blocks, with source ranges |
-| `crates/export` | HTML, PDF and Word export |
+| `crates/moonlit` | App entry point, macOS menus, and windows |
+| `crates/workspace` | Editor, tabs, split panes, HTML WebView, sidebar, Git, and file handling |
+| `crates/board` | Native Excalidraw model, file format, and canvas renderer |
+| `crates/markdown` | Markdown parser producing blocks with source ranges |
+| `crates/markdown_preview` | Virtualized, incrementally updated Markdown preview |
+| `crates/mermaid` | Theme-aware Mermaid diagram rendering |
+| `crates/lint` | Markdown and CJK spacing linter with auto-fix |
+| `crates/export` | Standalone HTML, PDF, and Word (`.docx`) export |
 
 ## License
 
-[Apache-2.0](Cargo.toml). The drawing engine adapts [s1dashu’s Quiet MD](https://github.com/s1dashu/quiet-md) Rust port of [Excalidraw](https://github.com/excalidraw/excalidraw). See the [MIT notices and credits](patches/quiet-board/NOTICE.md), [font licenses](patches/quiet-board/OFL.txt), and [file icon credits](crates/workspace/assets/file_icons/NOTICE.md).
+Licensed under [Apache-2.0](Cargo.toml). The drawing engine adapts [s1dashu’s Quiet MD](https://github.com/s1dashu/quiet-md) Rust port of [Excalidraw](https://github.com/excalidraw/excalidraw). See [MIT notices and credits](patches/quiet-board/NOTICE.md), [font licenses](patches/quiet-board/OFL.txt), and [file icon credits](crates/workspace/assets/file_icons/NOTICE.md).
