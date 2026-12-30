@@ -1,7 +1,7 @@
 mod releases;
 mod shortcuts;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::Link;
@@ -183,7 +183,6 @@ pub(crate) struct SettingsView {
     updater_last_checked: Option<SharedString>,
     updater_poll: Option<Task<()>>,
     releases: Vec<releases::Notes>,
-    releases_fetched_at: Option<Instant>,
     release_request: Option<Task<()>>,
     release_error: bool,
     shortcut_query: Entity<InputState>,
@@ -252,7 +251,6 @@ impl SettingsView {
             updater_last_checked: None,
             updater_poll: None,
             releases: Vec::new(),
-            releases_fetched_at: None,
             release_request: None,
             release_error: false,
             shortcut_query,
@@ -275,24 +273,63 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn fetch_releases(&mut self, cx: &mut Context<Self>) {
-        const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-        if self.release_request.is_some()
-            || self
-                .releases_fetched_at
-                .is_some_and(|time| time.elapsed() < CACHE_TTL)
-        {
+    fn load_releases(&mut self, cx: &mut Context<Self>) {
+        if let Some(cached) = releases::cached_in_memory(cx) {
+            self.releases = cached;
+            self.release_error = false;
+            cx.notify();
+            return;
+        }
+        if self.release_request.is_some() {
             return;
         }
         self.release_error = false;
-        let request = cx.background_spawn(async { releases::fetch() });
+        let version = env!("CARGO_PKG_VERSION");
+        let cache_task = cx.background_spawn(async move { releases::load_cache(version) });
         self.release_request = Some(cx.spawn(async move |this, cx| {
+            let state = cache_task.await;
+            let mut needs_fetch = true;
+            let alive = this
+                .update(cx, |this, cx| {
+                    if let Some(cached) = releases::cached_in_memory(cx) {
+                        this.releases = cached;
+                        this.release_request = None;
+                        needs_fetch = false;
+                        cx.notify();
+                        return;
+                    }
+                    match state {
+                        releases::CacheState::Fresh(notes) => {
+                            releases::remember_in_memory(&notes, cx);
+                            this.releases = notes;
+                            this.release_request = None;
+                            needs_fetch = false;
+                            cx.notify();
+                        }
+                        releases::CacheState::Stale(notes) => {
+                            this.releases = notes;
+                            cx.notify();
+                        }
+                        releases::CacheState::Miss => {}
+                    }
+                })
+                .is_ok();
+            if !alive || !needs_fetch {
+                return;
+            }
+            let request = cx.background_spawn(async move { releases::fetch_and_cache(version) });
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
                 this.release_request = None;
                 if let Some(releases) = result {
-                    this.releases = releases;
-                    this.releases_fetched_at = Some(Instant::now());
+                    if !releases.is_empty() {
+                        releases::remember_in_memory(&releases, cx);
+                        this.releases = releases;
+                    } else if let Some(cached) = releases::cached_in_memory(cx) {
+                        this.releases = cached;
+                    }
+                } else if let Some(cached) = releases::cached_in_memory(cx) {
+                    this.releases = cached;
                 } else {
                     this.release_error = true;
                 }
@@ -389,7 +426,7 @@ impl SettingsView {
             self.markdown_handler = default_app::current();
         }
         if open && self.section == Section::Updates {
-            self.fetch_releases(cx);
+            self.load_releases(cx);
         }
         self.sync_updater_poll(window, cx);
         self.typography.update(cx, |typography, cx| {
@@ -1233,7 +1270,7 @@ impl SettingsView {
                                 .outline()
                                 .focus_ring(layout.keyboard_focus)
                                 .label("Retry")
-                                .on_click(cx.listener(|this, _, _, cx| this.fetch_releases(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
                         )
                     })
                     .into_any_element(),
