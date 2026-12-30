@@ -1,6 +1,9 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use image::ImageDecoder as _;
+
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct LocalImage {
@@ -36,6 +39,39 @@ pub(crate) fn load(url: &str, base_dir: Option<&Path>) -> Option<LocalImage> {
         width_px,
         height_px,
     })
+}
+
+pub(crate) fn mermaid_image(url: &str, base_dir: Option<&Path>) -> Option<String> {
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let bytes = if url.starts_with("data:image/") {
+        let (_, data) = url.split_once(";base64,")?;
+        base64.decode(data.trim()).ok()?
+    } else {
+        let dir = base_dir?.join(".").canonicalize().ok()?;
+        let path = resolve_path(url, Some(&dir))?.canonicalize().ok()?;
+        if !path.starts_with(&dir) {
+            return None;
+        }
+        read_local(&path)?
+    };
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > 32_000_000 {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64.encode(png.into_inner())
+    ))
 }
 
 pub(crate) fn read_local(path: &Path) -> Option<Vec<u8>> {

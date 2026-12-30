@@ -299,12 +299,12 @@ impl Drawing {
         self.elements.iter().all(|e| e.is_deleted)
     }
     pub fn extent(&self) -> Rect {
-        self.padded_bounds(|e| if e.is_frame_like() { 36. } else { 12. })
+        self.padded_bounds(|e| Some(export_padding(e)))
     }
     pub fn layer_extent(&self) -> Rect {
-        self.padded_bounds(paint_padding)
+        self.padded_bounds(|e| Some(paint_padding(e)))
     }
-    fn padded_bounds(&self, padding: impl Fn(&Element) -> f64) -> Rect {
+    fn padded_bounds(&self, padding: impl Fn(&Element) -> Option<f64>) -> Rect {
         let mut b = [
             f64::INFINITY,
             f64::INFINITY,
@@ -317,7 +317,7 @@ impl Drawing {
             .zip(self.bounds.iter())
             .filter(|(e, _)| !e.is_deleted)
         {
-            let pad = padding(e);
+            let Some(pad) = padding(e) else { continue };
             for i in 0..2 {
                 b[i] = b[i].min(r[i] - pad);
                 b[i + 2] = b[i + 2].max(r[i + 2] + pad)
@@ -667,6 +667,10 @@ impl Drawing {
         );
         Some(pix)
     }
+}
+
+fn export_padding(element: &Element) -> f64 {
+    if element.is_frame_like() { 36. } else { 12. }
 }
 
 fn paint_padding(element: &Element) -> f64 {

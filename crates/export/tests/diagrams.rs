@@ -368,11 +368,101 @@ fn solid_png(alpha: u8) -> Vec<u8> {
     png.into_inner()
 }
 
+fn split_png(right: [u8; 4]) -> String {
+    let mut data = Cursor::new(Vec::new());
+    image::RgbaImage::from_fn(8, 4, |x, _| {
+        image::Rgba(if x < 4 { [255, 0, 0, 255] } else { right })
+    })
+    .write_to(&mut data, image::ImageFormat::Png)
+    .unwrap();
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(data.into_inner())
+    )
+}
+
+fn embedded_pngs(svg: &str) -> Vec<image::RgbaImage> {
+    svg.split("data:image/png;base64,")
+        .skip(1)
+        .map(|url| {
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(url.split_once('"').unwrap().0.trim())
+                .unwrap();
+            image::load_from_memory(&data).unwrap().into_rgba8()
+        })
+        .collect()
+}
+
+const RIGHT_HALF: &str =
+    r#","crop":{"x":8,"y":0,"width":8,"height":8,"naturalWidth":16,"naturalHeight":8}"#;
+
+#[test]
+fn image_crops_exclude_hidden_pixels_and_do_not_change_the_original_drawing() {
+    let data = split_png([0, 0, 255, 255]);
+    let board = scene_with_image("", RIGHT_HALF, &data);
+    let original = board.serialize().unwrap();
+    let tree = board.export_tree().unwrap();
+    let images = embedded_pngs(&tree.to_string(&Default::default()));
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].dimensions(), (4, 4));
+    assert!(images[0].pixels().all(|p| p.0 == [0, 0, 255, 255]));
+    assert_eq!(board.serialize().unwrap(), original);
+    assert!(original.contains(&data));
+}
+
+#[test]
+fn transparent_paint_and_clipped_children_do_not_expand_the_drawing() {
+    for extra in [
+        r#"{"id":"hidden","type":"rectangle","strokeColor":"transparent","backgroundColor":"transparent","x":65000,"y":0,"width":500,"height":500}"#,
+        r#"{"id":"outside","type":"rectangle","frameId":"frame","x":65000,"y":0,"width":300,"height":30}"#,
+        r#"{"id":"overlap","type":"rectangle","frameId":"frame","x":80,"y":10,"width":65000,"height":30}"#,
+    ] {
+        let elements = format!(
+            r#"[{{"id":"frame","type":"frame","x":0,"y":0,"width":160,"height":120}},{extra}]"#
+        );
+        let drawing = Drawing::parse(&board::EMPTY.replace("[]", &elements)).unwrap();
+        let size = drawing.export_tree().unwrap().size();
+        assert!(
+            size.width() < 300. && size.height() < 250.,
+            "{extra}: {size:?}"
+        );
+    }
+}
+
+#[test]
+fn identical_image_placements_share_bytes_and_similar_file_ids_stay_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let red = split_png([255, 0, 0, 255]);
+    let blue = split_png([0, 0, 255, 255]);
+    let note = source("![](assets.excalidraw)", dir.path());
+    let board = format!(
+        r#"{{"type":"excalidraw","version":2,"elements":[
+            {{"id":"a","type":"image","fileId":"img.a","x":0,"y":0,"width":80,"height":40}},
+            {{"id":"b","type":"image","fileId":"img_a","x":100,"y":0,"width":80,"height":40}},
+            {{"id":"c","type":"image","fileId":"img.a","x":200,"y":0,"width":160,"height":80}}
+        ],"files":{{
+            "img.a":{{"id":"img.a","mimeType":"image/png","dataURL":"{red}"}},
+            "img_a":{{"id":"img_a","mimeType":"image/png","dataURL":"{blue}"}}
+        }}}}"#
+    );
+    fs::write(dir.path().join("assets.excalidraw"), board).unwrap();
+    let svg = svgs(&export::render_html(&note, &Default::default())).remove(0);
+    let images = embedded_pngs(&svg);
+    assert_eq!(images.len(), 2);
+    assert_ne!(images[0], images[1]);
+    let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(384, 104).unwrap();
+    resvg::render(&tree, Default::default(), &mut pixels.as_mut());
+    assert_eq!(pixels.pixel(32, 25).unwrap().red(), 255);
+    assert_eq!(pixels.pixel(176, 25).unwrap().blue(), 255);
+    assert_eq!(pixels.pixel(350, 25).unwrap().red(), 255);
+}
+
 #[test]
 fn empty_image_only_scenes_do_not_replace_previous_exports() {
     let dir = tempfile::tempdir().unwrap();
     let base64 = base64::engine::general_purpose::STANDARD;
-    for data in [
+    let empty_images = [
         format!("data:image/png;base64,{}", base64.encode(solid_png(0))),
         format!(
             "data:image/svg+xml;base64,{}",
@@ -382,8 +472,12 @@ fn empty_image_only_scenes_do_not_replace_previous_exports() {
             "data:image/svg+xml;base64,{}",
             base64.encode(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><g opacity="0"><rect width="18" height="18"/></g></svg>"#)
         ),
-    ] {
-        let drawing = scene_with_image("", "", &data);
+    ];
+    for drawing in empty_images
+        .iter()
+        .map(|data| scene_with_image("", "", data))
+        .chain([scene_with_image("", RIGHT_HALF, &split_png([0; 4]))])
+    {
         for format in [ExportFormat::Html, ExportFormat::Docx, ExportFormat::Pdf] {
             let dest = Destination::selected(
                 dir.path().join(format!("previous.{}", format.extension())),
@@ -462,4 +556,86 @@ fn only_standalone_diagrams_stay_with_their_heading_on_print() {
     assert_eq!(svgs(&html).len(), 3);
     assert!(html.contains("> in a sentence.</p>"));
     assert!(html.contains(">Last</h3>") && html.contains("<p>Done.</p>"));
+}
+
+#[test]
+fn long_mermaid_labels_fit_the_viewport_in_vector_and_word_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    for chart in [
+        "xychart-beta\n    title \"Financial quarter results and revenue adjustments made by our team this summer\"\n    x-axis [Jan, Feb, Mar]\n    y-axis \"Revenue\" 0 --> 100\n    bar [35,45,75]",
+        "gantt\n    title Sprint 1\n    dateFormat YYYY-MM-DD\n    section Review\n    Collect responses from everyone on the team before we decide whether to ship :a1, 2026-01-01, 5d\n    Code :after a1, 8d",
+    ] {
+        let md = format!("~~~mermaid\n{chart}\n~~~");
+        let note = source(&md, dir.path());
+        let svg = svgs(&export::render_html(&note, &Default::default())).remove(0);
+        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
+        let size = tree.size().to_int_size();
+        assert!((810..2500).contains(&size.width()), "{chart}: {size:?}");
+        let mut raster = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+        resvg::render(&tree, Default::default(), &mut raster.as_mut());
+        let left_label = raster
+            .pixels()
+            .chunks_exact(size.width() as usize)
+            .any(|row| row[1..32].iter().any(|p| p.alpha() > 0 && p.red() < 200));
+        assert!(left_label, "{chart}: the start of the label is missing");
+        let bytes = export::render_docx(&note, &Default::default()).unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let media = zip
+            .file_names()
+            .find(|n| n.ends_with(".png"))
+            .unwrap()
+            .to_owned();
+        let pixels = image::load_from_memory(&part(&mut zip, &media))
+            .unwrap()
+            .into_rgba8();
+        assert!(
+            (pixels.width() as f32 / pixels.height() as f32
+                - tree.size().width() / tree.size().height())
+            .abs()
+                < 0.02,
+            "{chart}: {:?} vs {:?}",
+            pixels.dimensions(),
+            tree.size()
+        );
+        for y in 0..pixels.height() {
+            for x in [0, pixels.width() - 1] {
+                let p = pixels.get_pixel(x, y);
+                assert!(p[3] == 0 || p[0] > 220, "clipped {chart} at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mermaid_images_render_from_the_note_folder_or_keep_the_source_with_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("our logo.png"), solid_png(255)).unwrap();
+    for (src, valid) in [
+        ("our%20logo.png", true),
+        ("missing.png", false),
+        ("https://example.invalid/logo.png", false),
+    ] {
+        let md = format!(
+            "~~~mermaid\nflowchart LR\n A --> B@{{ img: \"{src}\", label: \"Logo\", w: 60, h: 60 }}\n~~~"
+        );
+        let note = source(&md, dir.path());
+        let dest = Destination::selected(dir.path().join("flow.html"), "html");
+        let warnings = export_document(
+            ExportFormat::Html,
+            (&note).into(),
+            &Default::default(),
+            &dest,
+        )
+        .unwrap();
+        let html = fs::read_to_string(dest.path()).unwrap();
+        assert_eq!(warnings.message().is_none(), valid, "{src}");
+        if valid {
+            let svg = svgs(&html).remove(0);
+            assert_eq!(embedded_pngs(&svg).len(), 1);
+            assert!(!svg.contains("logo.png"));
+        } else {
+            assert!(html.contains("flowchart LR") && html.contains(src));
+            assert!(svgs(&html).is_empty());
+        }
+    }
 }

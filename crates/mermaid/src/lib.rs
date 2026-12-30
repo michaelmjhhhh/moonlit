@@ -1,3 +1,4 @@
+mod images;
 mod render;
 
 use anyhow::Result;
@@ -5,7 +6,8 @@ use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
 use serde::Serialize;
 
 pub use render::{
-    CancelHandle, RenderedSvg, render_to_svg, render_to_svg_cancellable, usvg_options,
+    CancelHandle, RenderedSvg, render_to_svg, render_to_svg_cancellable, render_to_svg_with_images,
+    usvg_options,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
