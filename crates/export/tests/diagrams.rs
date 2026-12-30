@@ -639,3 +639,107 @@ fn mermaid_images_render_from_the_note_folder_or_keep_the_source_with_a_warning(
         }
     }
 }
+
+#[test]
+fn clipped_images_cannot_expose_excluded_pixels_or_share_a_frame_by_accident() {
+    let data = split_png([0, 0, 255, 255]);
+    let json = format!(
+        r#"{{"type":"excalidraw","version":2,"elements":[
+            {{"id":"f.a","type":"frame","x":0,"y":0,"width":60,"height":60}},
+            {{"id":"f_a","type":"frame","x":180,"y":0,"width":60,"height":60}},
+            {{"id":"left","type":"image","fileId":"a","frameId":"f.a","x":0,"y":0,"width":120,"height":60}},
+            {{"id":"right","type":"image","fileId":"a","frameId":"f_a","x":120,"y":0,"width":120,"height":60}}
+        ],"files":{{"a":{{"id":"a","mimeType":"image/png","dataURL":"{data}"}}}}}}"#
+    );
+    let tree = Drawing::parse(&json).unwrap().export_tree().unwrap();
+    let svg = tree.to_string(&Default::default());
+    let images = embedded_pngs(&svg);
+    assert_eq!(images.len(), 2);
+    for (im, color) in images.iter().zip([[255, 0, 0, 255], [0, 0, 255, 255]]) {
+        assert!(im.pixels().any(|p| p.0 == color));
+        assert!(im.pixels().all(|p| p.0 == color || p.0 == [0; 4]));
+    }
+    let mut pixels = resvg::tiny_skia::Pixmap::new(312, 132).unwrap();
+    resvg::render(&tree, Default::default(), &mut pixels.as_mut());
+    assert_eq!(pixels.pixel(66, 66).unwrap().blue(), 0);
+    assert_eq!(pixels.pixel(246, 66).unwrap().red(), 0);
+}
+
+#[test]
+fn repeated_frame_contents_share_one_payload_unless_the_visible_pixels_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = split_png([0, 0, 255, 255]);
+    let json = format!(
+        r#"{{"type":"excalidraw","version":2,"elements":[
+            {{"id":"a","type":"frame","x":0,"y":0,"width":60,"height":60}},
+            {{"id":"b","type":"frame","x":150,"y":0,"width":60,"height":60}},
+            {{"id":"c","type":"frame","x":300,"y":0,"width":60,"height":60}},
+            {{"id":"first","type":"image","fileId":"img","frameId":"a","x":0,"y":0,"width":120,"height":60}},
+            {{"id":"copy","type":"image","fileId":"img","frameId":"b","x":150,"y":0,"width":120,"height":60}},
+            {{"id":"flip","type":"image","fileId":"img","frameId":"c","x":300,"y":0,"width":120,"height":60,"scale":[-1,1]}}
+        ],"files":{{"img":{{"id":"img","mimeType":"image/png","dataURL":"{data}"}}}}}}"#
+    );
+    fs::write(dir.path().join("copies.excalidraw"), json).unwrap();
+    let note = source("![](copies.excalidraw)", dir.path());
+    let svg = svgs(&export::render_html(&note, &Default::default())).remove(0);
+    let images = embedded_pngs(&svg);
+    assert_eq!(images.len(), 2);
+    assert_eq!(svg.matches("<use ").count(), 1);
+    assert!(images[0].pixels().all(|p| p[2] == 0));
+    assert!(images[1].pixels().all(|p| p[0] == 0));
+}
+
+#[test]
+fn invalid_crops_and_fully_clipped_artwork_are_rejected() {
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_fn(100, 100, |x, y| {
+        image::Rgba([240, 50, 20, if x < 2 && y < 2 { 255 } else { 0 }])
+    })
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    let data = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    );
+    for props in [
+        r#","roundness":{"type":3}"#,
+        r#","crop":{"x":0,"y":0,"width":10,"height":10,"naturalWidth":100}"#,
+    ] {
+        assert!(
+            scene_with_image("", props, &data).export_tree().is_err(),
+            "{props}"
+        );
+    }
+}
+
+#[test]
+fn empty_text_and_transparent_arrows_do_not_change_the_drawing_bounds() {
+    let json = r##"{"type":"excalidraw","version":2,"elements":[
+        {"type":"rectangle","id":"box","x":0,"y":0,"width":100,"height":100},
+        {"type":"text","id":"space","x":62000,"y":0,"width":80,"height":20,"text":"    "},
+        {"type":"arrow","id":"edge","x":44000,"y":0,"width":100,"height":30,"strokeColor":"transparent","backgroundColor":"#ff0000","points":[[0,0],[100,30]]}
+    ]}"##;
+    let tree = Drawing::parse(json).unwrap().export_tree().unwrap();
+    assert_eq!(tree.size().width(), 124.);
+}
+
+#[test]
+fn unsupported_mermaid_html_image_labels_keep_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = source(
+        "~~~mermaid\nflowchart LR\nA[\"<img src='icon.png' width='32'/>\"] --> B\n~~~",
+        dir.path(),
+    );
+    let dest = Destination::selected(dir.path().join("diagram"), "html");
+    let warnings = export_document(
+        ExportFormat::Html,
+        (&note).into(),
+        &Default::default(),
+        &dest,
+    )
+    .unwrap();
+    assert!(warnings.message().unwrap().contains("Mermaid"));
+    let page = fs::read_to_string(dest.path()).unwrap();
+    assert!(page.contains("icon.png") && page.contains("flowchart LR"));
+    assert!(svgs(&page).is_empty());
+}

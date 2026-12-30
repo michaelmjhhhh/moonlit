@@ -36,7 +36,7 @@ Groups, in this order:
 ### Added
 
 - Export Mermaid diagrams with local images and embedded Excalidraw drawings in Markdown notes to HTML, PDF and Word. If a diagram cannot be rendered, Moonlit warns you and keeps its source or a placeholder.
-- Export the current Excalidraw drawing, including unsaved edits, to HTML, PDF or Word from **File → Export** or **… → Export**. Cropped images include only the selected area.
+- Export the current Excalidraw drawing, including unsaved edits, to HTML, PDF or Word from **File → Export** or **… → Export**. These exports omit pixels outside image crops, rounded corners and frames.
 
 ### Changed
 
@@ -49,6 +49,10 @@ Groups, in this order:
 ### Fixed
 
 - Open the folder actions menu (including Remove from Recent) when clicking the ellipsis button on Home folder cards.
+
+### Performance
+
+- Keep HTML and PDF exports smaller by reusing repeated pictures with the same crop and clipping in each drawing.
 
 ## [0.40.0] - 2026-12-30
 

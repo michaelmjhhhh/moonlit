@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, ensure};
+use base64::Engine as _;
 use markdown::MarkdownEvent;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Tag, TagEnd};
 use resvg::{tiny_skia, usvg};
@@ -67,12 +68,16 @@ impl Diagram {
         format: ExportFormat,
         target_width: Option<u16>,
     ) -> Result<Self> {
-        let tree = drawing.export_tree().map_err(anyhow::Error::msg)?;
+        let (tree, assets) = match format {
+            ExportFormat::Docx => drawing.export_tree().map(|tree| (tree, Vec::new())),
+            ExportFormat::Html | ExportFormat::Pdf => drawing.export_vector(),
+        }
+        .map_err(anyhow::Error::msg)?;
         let view = tree
             .size()
             .to_rect(0., 0.)
             .context("Invalid drawing size")?;
-        let mut diagram = Self::encode(tree, format, target_width, view)?;
+        let mut diagram = Self::encode(tree, format, target_width, view, &assets)?;
         diagram.alt = title.to_owned();
         diagram.partial = drawing.readonly();
         Ok(diagram)
@@ -99,7 +104,7 @@ impl Diagram {
         };
         let tree = usvg::Tree::from_xmltree(&xml, mermaid::usvg_options())?;
         let view = mermaid_viewport(&tree).context("Invalid diagram size")?;
-        let mut diagram = Self::encode(tree, format, None, view)?;
+        let mut diagram = Self::encode(tree, format, None, view, &[])?;
         let title = label("title");
         diagram.alt = label("desc")
             .or_else(|| title.clone())
@@ -118,6 +123,7 @@ impl Diagram {
         format: ExportFormat,
         target_width: Option<u16>,
         view: usvg::Rect,
+        assets: &[board::VectorImage],
     ) -> Result<Self> {
         let viewport = tree
             .size()
@@ -134,7 +140,7 @@ impl Diagram {
             "Invalid diagram size."
         );
         let bytes = match format {
-            ExportFormat::Html | ExportFormat::Pdf => encode_svg(&tree, view)?,
+            ExportFormat::Html | ExportFormat::Pdf => encode_svg(&tree, view, assets)?,
             ExportFormat::Docx => {
                 let requested = target_width.map(f32::from).unwrap_or(width);
                 let scale = (PNG_SCALE * requested / width).min(MAX_PNG_SIDE / width.max(height));
@@ -202,32 +208,11 @@ fn mermaid_viewport(tree: &usvg::Tree) -> Option<usvg::Rect> {
     )
 }
 
-// EXTERNAL(svg): The usvg writer expands every image reference. Bound the temporary encoding before allocating it.
-fn check_image_budget(group: &usvg::Group, remaining: &mut usize) -> Result<()> {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(child) => check_image_budget(child, remaining)?,
-            usvg::Node::Image(image) => {
-                let bytes = match image.kind() {
-                    usvg::ImageKind::PNG(data)
-                    | usvg::ImageKind::JPEG(data)
-                    | usvg::ImageKind::GIF(data)
-                    | usvg::ImageKind::WEBP(data) => data.len(),
-                    usvg::ImageKind::SVG(tree) => tree.to_string(&Default::default()).len(),
-                };
-                *remaining = remaining
-                    .checked_sub(bytes)
-                    .context("This diagram contains too much image data to export.")?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn encode_svg(tree: &usvg::Tree, view: usvg::Rect) -> Result<Vec<u8>> {
-    let mut budget = 64 * 1024 * 1024;
-    check_image_budget(tree.root(), &mut budget)?;
+fn encode_svg(
+    tree: &usvg::Tree,
+    view: usvg::Rect,
+    assets: &[board::VectorImage],
+) -> Result<Vec<u8>> {
     let mut svg = tree.to_string(&usvg::WriteOptions {
         indent: usvg::Indent::None,
         id_prefix: Some("d-".into()),
@@ -237,30 +222,41 @@ fn encode_svg(tree: &usvg::Tree, view: usvg::Rect) -> Result<Vec<u8>> {
     let header = svg.find('>').context("Missing SVG root")?;
     let (x, y, w, h) = (view.left(), view.top(), view.width(), view.height());
     svg.replace_range(..header, &format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}""#));
-    if svg.matches("<image ").nth(1).is_none() {
+    if assets.is_empty() {
         return Ok(svg.into_bytes());
     }
 
+    // EXTERNAL(svg): Keep the transform and clipping of each unit image, but write each payload only once.
     let xml = roxmltree::Document::parse(&svg)?;
-    let mut seen = HashMap::new();
+    let mut seen = HashSet::new();
     let mut out = String::new();
     let mut start = 0;
-    for node in xml
-        .descendants()
-        .filter(|n| n.has_tag_name("image") && !n.has_attribute("id"))
-    {
+    for node in xml.descendants().filter(|n| n.has_tag_name("image")) {
+        let id = node
+            .ancestors()
+            .filter_map(|n| n.attribute("id"))
+            .find_map(|id| id.strip_prefix("d-asset-"))
+            .and_then(|id| id.split_once('-'))
+            .and_then(|(id, _)| id.parse::<usize>().ok())
+            .context("Missing drawing image id")?;
         let range = node.range();
-        let tag = &svg[range.clone()];
         out.push_str(&svg[start..range.start]);
-        let id = seen.len();
-        if let Some(original) = seen.get(tag) {
-            write!(out, r##"<use xlink:href="#image-{original}"/>"##)?;
+        if seen.insert(id) {
+            let asset = assets.get(id).context("Missing drawing image")?;
+            write!(
+                out,
+                r#"<image id="image-{id}" width="1" height="1" preserveAspectRatio="none" xlink:href="data:{};base64,"#,
+                asset.mime
+            )?;
+            base64::engine::general_purpose::STANDARD
+                .encode_string(asset.bytes.as_slice(), &mut out);
+            out.push_str(r#""/>"#);
         } else {
-            seen.insert(tag, id);
-            write!(out, r#"<image id="image-{id}"{}"#, &tag["<image".len()..])?;
+            write!(out, r##"<use xlink:href="#image-{id}"/>"##)?;
         }
         start = range.end;
     }
+    ensure!(seen.len() == assets.len(), "Missing drawing image");
     out.push_str(&svg[start..]);
     Ok(out.into_bytes())
 }

@@ -17,12 +17,15 @@ impl<F: Fn(&str) -> Option<String> + Send + Sync> SvgPostprocessor for InlineIma
         svg: Cow<'a, str>,
         _ctx: &SvgPostprocessContext<'_>,
     ) -> RenderResult<Cow<'a, str>> {
-        if !svg.contains("<image") {
+        if !svg.contains("<image") && !svg.contains("<img") {
             return Ok(svg);
         }
         let error =
             || RenderError::svg_postprocess(self.name(), "Could not include the diagram image");
         let doc = roxmltree::Document::parse(&svg).map_err(|_| error())?;
+        if doc.descendants().any(|n| n.has_tag_name("img")) {
+            return Err(error());
+        }
         let mut images = HashMap::new();
         let mut out = String::new();
         let mut start = 0;

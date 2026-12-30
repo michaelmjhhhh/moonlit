@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -8,8 +8,9 @@ use image::{
 use quiet_board::board::{
     bounds::{get_containing_frame, get_element_bounds, is_frame_clippable},
     color::color_or_black,
+    consts::FrameStyle,
     types::{Element, FileData, ImageCrop},
-    utils::is_invisibly_small_element,
+    utils::{get_corner_radius, is_invisibly_small_element},
 };
 use resvg::usvg;
 
@@ -17,13 +18,64 @@ use super::{Drawing, MAX_IMAGE_PIXELS, Rect, SvgExportOpts, array_to_map, export
 
 const MISSING_IMAGE: &str = "An image in the drawing is missing or unreadable.";
 
+pub struct VectorImage {
+    pub mime: &'static str,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl From<usvg::ImageKind> for VectorImage {
+    fn from(kind: usvg::ImageKind) -> Self {
+        let (mime, bytes) = match kind {
+            usvg::ImageKind::PNG(bytes) => ("image/png", bytes),
+            usvg::ImageKind::JPEG(bytes) => ("image/jpeg", bytes),
+            usvg::ImageKind::GIF(bytes) => ("image/gif", bytes),
+            usvg::ImageKind::WEBP(bytes) => ("image/webp", bytes),
+            usvg::ImageKind::SVG(tree) => (
+                "image/svg+xml",
+                Arc::new(tree.to_string(&Default::default()).into_bytes()),
+            ),
+        };
+        Self { mime, bytes }
+    }
+}
+
 impl Drawing {
     pub fn export_tree(&self) -> Result<usvg::Tree, String> {
+        self.build_export_tree(None)
+    }
+
+    // EXTERNAL(svg): usvg expands symbol instances. Lay out unit images and let the SVG writer attach the shared payloads once.
+    pub fn export_vector(&self) -> Result<(usvg::Tree, Vec<VectorImage>), String> {
+        let mut images = Vec::new();
+        let tree = self.build_export_tree(Some(&mut images))?;
+        Ok((tree, images))
+    }
+
+    fn build_export_tree(
+        &self,
+        mut output: Option<&mut Vec<VectorImage>>,
+    ) -> Result<usvg::Tree, String> {
         let mut options = fonts::svg_options();
         let mut scene = self.clone();
         let mut assets = Vec::new();
         let mut files = BTreeMap::new();
         let mut placements = BTreeMap::<&str, Vec<usize>>::new();
+        // EXTERNAL(svg): A partially specified crop restores as no crop. Never embed the full image in that case.
+        let malformed_crops: HashSet<_> = self.source.raw["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["type"] == "image" && r["isDeleted"] != true && !r["crop"].is_null())
+            .filter(|r| {
+                ["x", "y", "width", "height", "naturalWidth", "naturalHeight"]
+                    .iter()
+                    .any(|k| !r["crop"][*k].is_number())
+            })
+            .filter_map(|r| {
+                let element = (!self.readonly()).then(|| r["id"].as_str()).flatten();
+                Some((r["fileId"].as_str()?, element))
+            })
+            .collect();
         let map = array_to_map(&self.elements);
         let clipped = |element: &Element| {
             get_containing_frame(element, &map)
@@ -54,11 +106,32 @@ impl Drawing {
                     }
                 }
                 let id = image.file_id.as_deref().ok_or(MISSING_IMAGE)?;
+                if image.crop.is_none()
+                    && (malformed_crops.contains(&(id, Some(element.id.as_str())))
+                        || malformed_crops.contains(&(id, None)))
+                {
+                    return Err("An image in the drawing has an incomplete crop.".into());
+                }
                 placements.entry(id).or_default().push(index);
             }
         }
 
         // EXTERNAL(svg): One file may have several crops. Decode once, then give each visible crop a distinct SVG-safe id.
+        let mut budget = 64usize * 1024 * 1024;
+        let mut register = |kind| -> Result<String, &'static str> {
+            let key = files.len().to_string();
+            if let Some(output) = &mut output {
+                let image = VectorImage::from(kind);
+                budget = budget
+                    .checked_sub(image.bytes.len())
+                    .ok_or("This drawing contains too much image data to export.")?;
+                output.push(image);
+            } else {
+                assets.push(kind);
+            }
+            files.insert(key.clone(), export_file(key.clone()));
+            Ok(key)
+        };
         let mut images = 0;
         for (id, indices) in placements {
             let file = self
@@ -69,18 +142,36 @@ impl Drawing {
             let asset = Asset::decode(file.data_url.as_deref().ok_or(MISSING_IMAGE)?, &options)?;
             let mut variants = HashMap::new();
             for index in indices {
+                let source = &self.elements[index];
+                let frame = clipped(source);
+                let radius = get_corner_radius(source.width.min(source.height), source);
                 let element = &mut elements[index];
                 let image = element.image_mut().ok_or(MISSING_IMAGE)?;
                 let crop = image.crop.take().map(|c| asset.crop_rect(c)).transpose()?;
-                let key = match variants.entry(crop) {
+                // EXTERNAL(svg): Identical local clip geometry cuts out the same pixels, even when a frame is moved.
+                let mask = (radius > 0. || frame.is_some()).then(|| {
+                    let [sx, sy] = image.scale;
+                    let local = [source.width, source.height, sx, sy, radius].map(f64::to_bits);
+                    let clip = frame.map(|f| {
+                        [
+                            source.x - f.x,
+                            source.y - f.y,
+                            f.width,
+                            f.height,
+                            f.angle,
+                            source.angle,
+                        ]
+                        .map(f64::to_bits)
+                    });
+                    (local, clip)
+                });
+                let key = match variants.entry((crop, mask)) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        let variant = asset.visible_image(crop)?.map(|kind| {
-                            let key = assets.len().to_string();
-                            assets.push(kind);
-                            files.insert(key.clone(), export_file(key.clone()));
-                            key
-                        });
+                        let variant = asset
+                            .visible_image(crop, source, frame, radius)?
+                            .map(&mut register)
+                            .transpose()?;
                         entry.insert(variant)
                     }
                 };
@@ -94,11 +185,19 @@ impl Drawing {
             return Err("This drawing has no visible elements.".into());
         }
 
-        // EXTERNAL(svg): Resolve only prevalidated scene assets, including repeated and cropped copies.
+        let unit = if output.is_some() && !scene.files.is_empty() {
+            let tree = usvg::Tree::from_str(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,
+                &options,
+            )
+            .map_err(|e| e.to_string())?;
+            Some(usvg::ImageKind::SVG(tree))
+        } else {
+            None
+        };
         options.image_href_resolver.resolve_string = Box::new(move |href, _| {
-            assets
-                .get(href.strip_prefix("asset:")?.parse::<usize>().ok()?)
-                .cloned()
+            let index = href.strip_prefix("asset:")?.parse::<usize>().ok()?;
+            unit.as_ref().or_else(|| assets.get(index)).cloned()
         });
         let render = |area: Rect| {
             if !area.into_iter().all(f64::is_finite) || area[2] <= area[0] || area[3] <= area[1] {
@@ -131,12 +230,16 @@ impl Drawing {
 }
 
 fn paints(element: &Element) -> bool {
+    if let Some(text) = element.text() {
+        return !text.text.trim().is_empty()
+            && !color_or_black(&element.stroke_color).is_transparent();
+    }
     element.is_image()
         || element.is_frame_like()
         || element.is_iframe_like()
         || element.is_sticky_note()
         || !color_or_black(&element.stroke_color).is_transparent()
-        || (!element.is_text() && !color_or_black(&element.background_color).is_transparent())
+        || (!element.is_arrow() && !color_or_black(&element.background_color).is_transparent())
 }
 
 fn export_file(id: String) -> FileData {
@@ -226,13 +329,25 @@ impl Asset {
     fn visible_image(
         &self,
         crop: Option<[u32; 4]>,
+        element: &Element,
+        frame: Option<&Element>,
+        radius: f64,
     ) -> Result<Option<usvg::ImageKind>, &'static str> {
-        let image = crop.map(|[x, y, w, h]| self.pixels.crop_imm(x, y, w, h));
-        let pixels = image.as_ref().unwrap_or(&self.pixels);
+        let cropped = crop.map(|[x, y, w, h]| self.pixels.crop_imm(x, y, w, h));
+        let mut pixels = cropped.as_ref().unwrap_or(&self.pixels);
+        let masked;
+        let clipped = frame.is_some() || radius > 0.;
+        if clipped {
+            let mut rgba = pixels.to_rgba8();
+            mask_image(&mut rgba, element, frame, radius)?;
+            masked = DynamicImage::ImageRgba8(rgba);
+            pixels = &masked;
+        }
         if pixels.has_alpha() && pixels.pixels().all(|(_, _, pixel)| pixel[3] == 0) {
             return Ok(None);
         }
         if crop.is_none()
+            && !clipped
             && let Some(original) = &self.original
         {
             return Ok(Some(original.clone()));
@@ -243,6 +358,64 @@ impl Asset {
             .map_err(|_| MISSING_IMAGE)?;
         Ok(Some(usvg::ImageKind::PNG(Arc::new(png.into_inner()))))
     }
+}
+
+// EXTERNAL(svg): Mirror the image around its center, then project its pixels into the rotated frame's coordinates.
+fn mask_image(
+    pixels: &mut image::RgbaImage,
+    element: &Element,
+    frame: Option<&Element>,
+    radius: f64,
+) -> Result<(), &'static str> {
+    let [flip_x, flip_y] = element.image().ok_or(MISSING_IMAGE)?.scale;
+    let (w, h) = (element.width, element.height);
+    let (sx, sy) = (
+        w.round() / f64::from(pixels.width()),
+        h.round() / f64::from(pixels.height()),
+    );
+    let frame_clip = frame.map(|frame| {
+        let dx = element.x - frame.x + (w - frame.width) / 2.;
+        let dy = element.y - frame.y + (h - frame.height) / 2.;
+        let (s, c) = frame.angle.sin_cos();
+        let (cx, cy) = (c * dx + s * dy, c * dy - s * dx);
+        let (s, c) = (element.angle - frame.angle).sin_cos();
+        move |x: f64, y: f64| {
+            inside(
+                frame,
+                cx + c * x - s * y,
+                cy + s * x + c * y,
+                FrameStyle::RADIUS,
+            )
+        }
+    });
+    for (col, row, pixel) in pixels.enumerate_pixels_mut() {
+        let x = ((f64::from(col) + 0.5) * sx - w / 2.) * flip_x;
+        let y = ((f64::from(row) + 0.5) * sy - h / 2.) * flip_y;
+        if pixel[3] == 0
+            || !inside(element, x, y, radius)
+            || frame_clip
+                .as_ref()
+                .is_some_and(|inside_frame| !inside_frame(x, y))
+        {
+            *pixel = image::Rgba([0; 4]);
+        }
+    }
+    Ok(())
+}
+
+fn inside(element: &Element, x: f64, y: f64, radius: f64) -> bool {
+    let (dx, dy) = (
+        element.width * 0.5 - x.abs(),
+        element.height * 0.5 - y.abs(),
+    );
+    if dx < 0. || dy < 0. {
+        return false;
+    }
+    let (rx, ry) = (
+        radius.min(element.width * 0.5),
+        radius.min(element.height * 0.5),
+    );
+    dx >= rx || dy >= ry || (1. - dx / rx).powi(2) + (1. - dy / ry).powi(2) <= 1.
 }
 
 // EXTERNAL(svg): Font substitution can push glyphs past the saved bounds. Include stroke outlines but keep frame clips and image crops.

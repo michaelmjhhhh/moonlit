@@ -23,6 +23,7 @@ mod export;
 mod fonts;
 mod geometry;
 pub use edit::*;
+pub use export::VectorImage;
 use fonts::Metrics;
 pub use geometry::*;
 
