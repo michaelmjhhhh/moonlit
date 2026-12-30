@@ -132,7 +132,7 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
 - New File, New Drawing, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
 - `chrome::sunken_sidebar_bg`: `sidebar` at `0.78` (light) / `0.80` (dark) opacity on non-fullscreen macOS; opaque `sidebar` elsewhere.
 - Markdown preview (`blocks.rs`, `Palette::from_theme`):
-  - `code_text`: `foreground` at `88%` (light) / `92%` (dark); `code_chip`: `foreground` at `4.5%` (light) / `7.5%` (dark); `code_chip_border`: `foreground` at `7.5%` (light) / `10%` (dark).
+  - `code_chip`: `foreground` at `4.5%` (light) / `7.5%` (dark); `code_chip_border`: `foreground` at `7.5%` (light) / `10%` (dark). Inline code inherits the surrounding text color.
   - `code_background`: `foreground` at `3%` / `5.5%`.
   - `table_head`: `foreground` at `3.5%` / `5%`.
   - `quote_border`: `foreground` at `22%` / `30%`; `quote_text`: `foreground` at `74%` / `78%`.
@@ -148,7 +148,7 @@ Base radii are set in `moonlit.json` and exposed as `theme.radius` and `theme.ra
 
 | Token / Value | Size | Usage |
 |---|---|---|
-| `px(4.)` | `4px` | Inline code chips, Vim mode badge |
+| `px(4.)` | `4px` | Vim mode badge |
 | `px(5.)` | `5px` | Preview task checkboxes |
 | `theme.radius - 0.125rem` | `5px` (at 16px rem) | Buttons inside the segmented layout control |
 | `theme.radius` | `7px` | Buttons, inputs, tab hover fills, Slash menu rows, drag/drop chips, Mermaid hover pills |
@@ -242,7 +242,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 | H6 | `0.9375rem` (`muted_foreground`) | `1.40` | `500` (Medium) | `0.75rem` / `0.3rem` |
 
 **Block conventions:**
-- **Inline code:** Canvas-painted rounded chips (`0.32 * font_size`, min `4px` radius; `1.22 * font_size` height clamped to `0.86 * line_height`) behind `StyledText` inheriting the active preview font family, with neutral `code_text` ink, subtle `code_chip` fill, a `0.5px` `code_chip_border` hairline rim, and context-aware horizontal padding (`0.24 * font_size` beside whitespace or line edges, `0.09 * font_size` beside adjacent glyphs to avoid CJK/punctuation collisions).
+- **Inline code:** Canvas-painted rounded chips (`0.32 * font_size`, min `4px` radius, clamped to half the chip width/height; `1.22 * font_size` height clamped to `0.86 * line_height`) behind `StyledText` inheriting the active preview font family and surrounding text color, with subtle `code_chip` fill, a `0.5px` `code_chip_border` hairline rim (preserved on top of `==highlights==`), and context-aware horizontal padding (`0.24 * font_size` beside whitespace or line edges, `0.09 * font_size` beside adjacent glyphs, clamped to avoid overlapping neighboring chips).
 - **Code blocks:** `radius_lg`, `1px` `border`, `code_background`, `0.8125rem * scale` mono text. Language header is omitted when no language/status is present; copy button sits at `0.45` opacity and rises to `1.0` on card hover.
 - **Blockquotes:** `3px` full-pill vertical bar (`quote_border`), `gap_3p5`, `quote_text`.
 - **Callouts:** `radius_lg`, tinted surface (`7.5%` tone fill, `18%` tone border), semibold tone header with `small` icon (`Lightbulb` Tip, `CircleCheck` Success, `CircleQuestionMark` Question, `TriangleAlert` Warning, `CircleX` Danger, `Quote` Quote, `Info` Note).

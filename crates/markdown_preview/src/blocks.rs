@@ -143,7 +143,6 @@ pub(crate) struct Palette {
     primary_foreground: Hsla,
     highlight: Hsla,
     highlight_opacity: f32,
-    code_text: Hsla,
     code_chip: Hsla,
     code_chip_border: Hsla,
     info: Hsla,
@@ -177,7 +176,6 @@ impl Palette {
             primary_foreground: theme.primary_foreground,
             highlight: theme.primary.opacity(highlight_opacity),
             highlight_opacity,
-            code_text: theme.foreground.opacity(if dark { 0.92 } else { 0.88 }),
             code_chip: theme.foreground.opacity(if dark { 0.075 } else { 0.045 }),
             code_chip_border: theme.foreground.opacity(if dark { 0.10 } else { 0.075 }),
             info: theme.info,
@@ -1174,9 +1172,6 @@ impl<'a> BlockRenderer<'a> {
 
 fn highlight_style(style: InlineStyle, palette: &Palette) -> HighlightStyle {
     let mut highlight = HighlightStyle::default();
-    if style.contains(InlineStyle::CODE) {
-        highlight.color = Some(palette.code_text);
-    }
     if style.contains(InlineStyle::STRONG) {
         highlight.font_weight = Some(FontWeight::BOLD);
     }
@@ -1256,21 +1251,24 @@ fn run_backgrounds(
     code_chip_border: Hsla,
 ) -> Vec<(Range<usize>, Hsla, Option<Hsla>)> {
     let mut backgrounds: Vec<(Range<usize>, Hsla, Option<Hsla>)> = Vec::new();
-    for run in text.runs() {
-        let (tint, border) = if run.style().contains(InlineStyle::HIGHLIGHT) {
-            (highlight, None)
-        } else if run.style().contains(InlineStyle::CODE) {
-            (code_chip, Some(code_chip_border))
-        } else {
-            continue;
-        };
-        match backgrounds.last_mut() {
-            Some((range, last, last_border))
-                if *last == tint && *last_border == border && range.end == run.range().start =>
-            {
-                range.end = run.range().end;
+    for (flag, tint, border) in [
+        (InlineStyle::HIGHLIGHT, highlight, None),
+        (InlineStyle::CODE, code_chip, Some(code_chip_border)),
+    ] {
+        for run in text.runs() {
+            if !run.style().contains(flag) {
+                continue;
             }
-            _ => backgrounds.push((run.range(), tint, border)),
+            match backgrounds.last_mut() {
+                Some((range, last, last_border))
+                    if *last == tint
+                        && *last_border == border
+                        && range.end == run.range().start =>
+                {
+                    range.end = run.range().end;
+                }
+                _ => backgrounds.push((run.range(), tint, border)),
+            }
         }
     }
     backgrounds
@@ -1286,6 +1284,19 @@ struct VisualSpan {
     x_range: Range<Pixels>,
     touch_left: bool,
     touch_right: bool,
+}
+
+struct PaintChip {
+    layer: u8,
+    visual_row: usize,
+    x_range: Range<Pixels>,
+    pad_left: Pixels,
+    pad_right: Pixels,
+    height: Pixels,
+    inset: Pixels,
+    radius: Pixels,
+    color: Hsla,
+    border: Option<Hsla>,
 }
 
 // EXTERNAL(gpui): `TextLayout::position_for_index` omits alignment offsets; compute aligned spans from `WrappedLineLayout`.
@@ -1311,7 +1322,9 @@ fn paint_run_backgrounds(
         row += line.wrap_boundaries.len() + 1;
     }
 
+    let mut chips = Vec::with_capacity(backgrounds.len());
     for (range, color, border) in backgrounds {
+        let layer = u8::from(border.is_some());
         let first = starts
             .partition_point(|start| start.byte_offset <= range.start)
             .saturating_sub(1);
@@ -1332,39 +1345,74 @@ fn paint_run_backgrounds(
             let roomy_pad = font_size * 0.24;
             let tight_pad = font_size * 0.09;
 
-            let mut chip = |span: VisualSpan| {
-                let pad_left = if span.touch_left {
-                    tight_pad
-                } else {
-                    roomy_pad
-                };
-                let pad_right = if span.touch_right {
-                    tight_pad
-                } else {
-                    roomy_pad
-                };
-                let y = bounds.top() + line_height * (start.visual_row + span.row) as f32 + inset;
-                let rect = Bounds::new(
-                    point(bounds.left() + span.x_range.start - pad_left, y),
-                    size(
-                        span.x_range.end - span.x_range.start + pad_left + pad_right,
-                        height,
-                    ),
-                );
-                if let Some(border_color) = *border {
-                    window.paint_quad(quad(
-                        rect,
-                        radius,
-                        *color,
-                        px(0.5),
-                        border_color,
-                        BorderStyle::Solid,
-                    ));
-                } else {
-                    window.paint_quad(fill(rect, *color).corner_radii(radius));
-                }
+            let mut collect = |span: VisualSpan| {
+                chips.push(PaintChip {
+                    layer,
+                    visual_row: start.visual_row + span.row,
+                    x_range: span.x_range,
+                    pad_left: if span.touch_left {
+                        tight_pad
+                    } else {
+                        roomy_pad
+                    },
+                    pad_right: if span.touch_right {
+                        tight_pad
+                    } else {
+                        roomy_pad
+                    },
+                    height,
+                    inset,
+                    radius,
+                    color: *color,
+                    border: *border,
+                });
             };
-            line_spans(line, line_text, local, bounds.size.width, align, &mut chip);
+            line_spans(
+                line,
+                line_text,
+                local,
+                bounds.size.width,
+                align,
+                &mut collect,
+            );
+        }
+    }
+
+    for ix in 0..chips.len() {
+        if ix > 0
+            && chips[ix - 1].layer == chips[ix].layer
+            && chips[ix - 1].visual_row == chips[ix].visual_row
+        {
+            let gap = (chips[ix].x_range.start - chips[ix - 1].x_range.end).max(Pixels::ZERO);
+            let limit = (gap / 2. - px(0.5)).max(Pixels::ZERO);
+            chips[ix - 1].pad_right = chips[ix - 1].pad_right.min(limit);
+            chips[ix].pad_left = chips[ix].pad_left.min(limit);
+        }
+    }
+
+    for chip in chips {
+        let y = bounds.top() + line_height * chip.visual_row as f32 + chip.inset;
+        let width = (chip.x_range.end - chip.x_range.start + chip.pad_left + chip.pad_right)
+            .max(Pixels::ZERO);
+        let rect = Bounds::new(
+            point(bounds.left() + chip.x_range.start - chip.pad_left, y),
+            size(width, chip.height),
+        );
+        let radius = chip
+            .radius
+            .min(rect.size.width / 2.)
+            .min(rect.size.height / 2.);
+        if let Some(border_color) = chip.border {
+            window.paint_quad(quad(
+                rect,
+                radius,
+                chip.color,
+                px(0.5),
+                border_color,
+                BorderStyle::Solid,
+            ));
+        } else {
+            window.paint_quad(fill(rect, chip.color).corner_radii(radius));
         }
     }
 }
@@ -1405,8 +1453,12 @@ fn line_spans(
         let from = range.start.max(start_ix);
         let mut to = range.end.min(end_ix);
         // EXTERNAL(gpui): Wrapped rows retain the trailing wrap whitespace in their glyph index range.
-        if row + 1 < rows && to == end_ix && from < to {
-            to = from + text[from..to].trim_end().len();
+        if row + 1 < rows
+            && to == end_ix
+            && from < to
+            && let Some(slice) = text.get(from..to)
+        {
+            to = from + slice.trim_end().len();
         }
         if from < to {
             let left = match align {
