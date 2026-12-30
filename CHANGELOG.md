@@ -33,6 +33,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Rewrite the README to organize features, shortcuts, and workspace crates around Moonlit's current capabilities.
+
 ## [0.40.0] - 2026-12-30
 
 ### Highlights
