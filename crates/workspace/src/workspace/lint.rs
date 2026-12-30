@@ -167,7 +167,7 @@ impl Workspace {
         let tab = &mut self.tabs[ix];
         let version = tab.text_version;
         tab.linted_version = Some(version);
-        if tab.board.is_some() || !settings.enabled {
+        if tab.board.is_some() || tab.html.is_some() || !settings.enabled {
             tab.lint_task = None;
             let editor = tab.editor.clone();
             mark(&editor, Vec::new(), cx);

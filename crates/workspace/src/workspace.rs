@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::folder::{
-    FileKind, copy_entry, delete_entry, file_kind, find_note, is_markdown, is_taken, name_error,
-    rename_entry, renamed_path, scan_folder, trash_entry,
+    FileKind, copy_entry, delete_entry, file_kind, find_note, is_html, is_markdown, is_taken,
+    name_error, rename_entry, renamed_path, scan_folder, trash_entry,
 };
 use crate::session_file::{InitialPath, LastFile, ResolvedPath, Session};
 use crate::typography::Typography;
@@ -66,6 +66,7 @@ pub(crate) mod drawing;
 pub(crate) mod folder_switcher;
 mod history;
 pub(crate) mod home;
+mod html;
 mod lint;
 mod navigation;
 mod outline;
@@ -266,6 +267,8 @@ impl Renaming {
         let typed = self.input.read(cx).value().trim().to_string();
         let has_extension = if board::is_board(&self.path) {
             board::is_board(Path::new(&typed))
+        } else if is_html(&self.path) {
+            is_html(Path::new(&typed))
         } else {
             is_markdown(Path::new(&typed))
         };
@@ -444,7 +447,7 @@ impl Workspace {
                     .selected_entry()
                     .filter(|entry| !entry.is_folder() && !entry.is_disabled())
                     .map(|entry| PathBuf::from(entry.item().id.as_ref()))
-                    .filter(|path| is_markdown(path) || board::is_board(path));
+                    .filter(|path| is_markdown(path) || board::is_board(path) || is_html(path));
                 if let Some(path) = path {
                     this.open_tree_file(path, window, cx);
                 }
@@ -614,8 +617,16 @@ impl Workspace {
         &self.tab().document
     }
 
+    fn tab_layout(&self, tab: &DocumentTab) -> LayoutMode {
+        if tab.html.is_some() {
+            tab.html_layout
+        } else {
+            self.layout
+        }
+    }
+
     pub fn layout(&self) -> LayoutMode {
-        self.layout
+        self.tab_layout(self.tab())
     }
 
     pub fn is_loading(&self) -> bool {
@@ -645,10 +656,12 @@ impl Workspace {
             self.home.update(cx, |home, cx| home.focus(window, cx));
         } else if let Some(board) = &self.tab().board {
             board.read(cx).focus.clone().focus(window, cx);
-        } else if self.layout.shows_editor() {
+        } else if self.layout().shows_editor() {
             self.tab()
                 .editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
+        } else if let Some(html) = &self.tab().html {
+            html.read(cx).focus.clone().focus(window, cx);
         } else {
             let handle = self.tab().preview.read(cx).focus_handle(cx);
             handle.focus(window, cx);
@@ -944,7 +957,7 @@ impl Workspace {
     fn count_selection(&self, cx: &mut Context<Self>) {
         let editor = self.tab().editor.read(cx);
         let source = editor.text().clone();
-        let range = if self.layout.shows_editor() {
+        let range = if self.layout().shows_editor() {
             editor.selected_range()
         } else {
             0..0
@@ -962,6 +975,25 @@ impl Workspace {
     ) {
         self.show_content(document, text, None, window, cx)
     }
+    fn make_html(
+        &self,
+        tab_id: u64,
+        path: Option<&Path>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<html::HtmlView>, Subscription) {
+        let path = path.map(Path::to_path_buf);
+        let folder = self.folder.clone();
+        let source: Arc<str> = text.into();
+        let view = cx.new(|cx| html::HtmlView::new(path, folder.as_deref(), source, window, cx));
+        let focus = view.read(cx).focus.clone();
+        let subscription = cx.on_focus_in(&focus, window, move |this, window, cx| {
+            this.on_pane_focused(tab_id, window, cx)
+        });
+        (view, subscription)
+    }
+
     fn show_content(
         &mut self,
         document: DocumentFile,
@@ -971,20 +1003,41 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let text = if board.is_some() { "" } else { text };
+        let html_file = board.is_none() && document.path().is_some_and(is_html);
         let view = board.map(|d| self.make_board(d, window, cx));
+        let tab_id = self.tab().id;
+        let html_pair = html_file.then(|| self.make_html(tab_id, document.path(), text, window, cx));
         self.tab_mut().board = view;
+        if let Some((html_view, html_focus)) = html_pair {
+            self.tab_mut().html = Some(html_view);
+            self.tab_mut().html_focus = Some(html_focus);
+            self.tab_mut().html_layout = LayoutMode::Preview;
+        } else {
+            self.tab_mut().html = None;
+            self.tab_mut().html_focus = None;
+        }
         self.folder_restore_pending = false;
         self.close_home_quietly(window, cx);
-        self.tab()
-            .editor
-            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        let language = if html_file { "html" } else { "markdown" };
+        self.tab().editor.update(cx, |editor, cx| {
+            if editor.language_name().as_ref() != language {
+                editor.set_highlighter(language, cx);
+            }
+            editor.set_value(text, window, cx);
+        });
         let source = self.tab().editor.read(cx).text().clone();
         self.word_count
             .update(cx, |count, cx| count.set_source(source.clone(), cx));
         let base_dir = document.path().and_then(Path::parent).map(Arc::from);
-        self.tab()
-            .preview
-            .update(cx, |preview, cx| preview.load_source(source, base_dir, cx));
+        if html_file {
+            self.tab().preview.update(cx, |preview, cx| {
+                preview.load_source(input::Rope::new(), None, cx)
+            });
+        } else {
+            self.tab()
+                .preview
+                .update(cx, |preview, cx| preview.load_source(source, base_dir, cx));
+        }
         self.update_outline(true, cx);
         self.count_selection(cx);
         let tab = self.tab_mut();
@@ -1030,8 +1083,14 @@ impl Workspace {
         self.text_changed(ix, cx);
         let tab = &mut self.tabs[ix];
         let source = editor.read(cx).text().clone();
-        tab.preview
-            .update(cx, |preview, cx| preview.set_source(source.clone(), cx));
+        let is_html_tab = tab.html.is_some();
+        if let Some(html) = &tab.html {
+            let live: Arc<str> = source.to_string().into();
+            html.update(cx, |view, cx| view.update_live_source(live, cx));
+        } else {
+            tab.preview
+                .update(cx, |preview, cx| preview.set_source(source.clone(), cx));
+        }
         if ix != self.active_tab {
             if !was_dirty {
                 self.update_window_title(window);
@@ -1039,14 +1098,14 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if !external {
+        if !external && !is_html_tab {
             let cursor = editor.read(cx).cursor();
             self.update_slash_menu(editor, &source, cursor, true, cx);
         }
         let digits = gutter_digits(source.lines_len());
         if self.line_numbers
             && self.readable_line_length
-            && self.layout == LayoutMode::Editor
+            && self.layout() == LayoutMode::Editor
             && self.gutter_digits.replace(digits) != digits
         {
             cx.notify();
@@ -1080,7 +1139,9 @@ impl Workspace {
         }
         self.tab_mut().revealed_cursor = Some(cursor);
         let text = editor.read(cx).text().clone();
-        self.update_slash_menu(&editor, &text, cursor, false, cx);
+        if self.tab().html.is_none() {
+            self.update_slash_menu(&editor, &text, cursor, false, cx);
+        }
         if self.outline_shown()
             && let Some(caret) = self.caret_in_view(cx)
         {
@@ -1348,6 +1409,13 @@ impl Workspace {
             );
             return;
         }
+        if self.tab().html.is_some() {
+            window.push_notification(
+                Notification::info("Markdown export is unavailable for HTML files."),
+                cx,
+            );
+            return;
+        }
         if self.export_task.is_some() || self.is_loading() {
             return;
         }
@@ -1501,7 +1569,7 @@ impl Workspace {
             let path = path.clone();
             cx.background_spawn(async move { document_file::check_disk(&path, expected) })
         });
-        let fix = if self.tab().board.is_none() {
+        let fix = if self.tab().board.is_none() && self.tab().html.is_none() {
             self.fix_before_save(tab_id, &path, cx)
         } else {
             None
@@ -1583,13 +1651,49 @@ impl Workspace {
                                 .read(cx)
                                 .index_of(&SharedString::from(path.to_string_lossy().into_owned()))
                                 .is_some();
+                        let folder = this.folder.clone();
+                        let mut new_html: Option<(PathBuf, String)> = None;
                         if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                            tab.document.record_save(path, revision, stamp);
+                            let is_html_path = is_html(&path);
+                            tab.document.record_save(path.clone(), revision, stamp);
                             tab.noticed_change = None;
                             let base_dir =
                                 tab.document.path().and_then(Path::parent).map(Arc::from);
-                            tab.preview
-                                .update(cx, |preview, cx| preview.set_base_dir(base_dir, cx));
+                            if is_html_path {
+                                let source_str = tab.editor.read(cx).text().to_string();
+                                if let Some(html) = &tab.html {
+                                    html.update(cx, |view, cx| {
+                                        view.load_from_disk(
+                                            path.clone(),
+                                            folder.as_deref(),
+                                            source_str.into(),
+                                            cx,
+                                        )
+                                    });
+                                } else {
+                                    new_html = Some((path.clone(), source_str));
+                                }
+                            } else {
+                                if tab.html.take().is_some() {
+                                    tab.html_focus = None;
+                                    tab.editor.update(cx, |editor, cx| {
+                                        editor.set_highlighter("markdown", cx)
+                                    });
+                                }
+                                tab.preview
+                                    .update(cx, |preview, cx| preview.set_base_dir(base_dir, cx));
+                            }
+                        }
+                        if let Some((html_path, source_str)) = new_html {
+                            let (html_view, html_focus) =
+                                this.make_html(tab_id, Some(&html_path), &source_str, window, cx);
+                            if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                                tab.html = Some(html_view);
+                                tab.html_focus = Some(html_focus);
+                                tab.html_layout = LayoutMode::Preview;
+                                tab.editor
+                                    .update(cx, |editor, cx| editor.set_highlighter("html", cx));
+                            }
                         }
                         if let Some(ix) = replaced_tab
                             .and_then(|id| this.tabs.iter().position(|tab| tab.id == id))
@@ -2019,7 +2123,7 @@ impl Workspace {
             let Ok(Ok(Some(mut path))) = path.await else {
                 return;
             };
-            if !is_markdown(&path) && !board::is_board(&path) {
+            if !is_markdown(&path) && !board::is_board(&path) && !is_html(&path) {
                 let mut name = path.as_os_str().to_os_string();
                 name.push(".md");
                 path = name.into();
@@ -2368,11 +2472,12 @@ impl Workspace {
         }
         self.commit_rename(false, window, cx);
         let name = file_name(&path);
-        let (stem, extension) = if is_dir || !(is_markdown(&path) || board::is_board(&path)) {
-            (name, None)
-        } else {
-            split_extension(&name)
-        };
+        let (stem, extension) =
+            if is_dir || !(is_markdown(&path) || board::is_board(&path) || is_html(&path)) {
+                (name, None)
+            } else {
+                split_extension(&name)
+            };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(stem));
         let subscription = cx.subscribe_in(
             &input,
@@ -3439,16 +3544,21 @@ impl Workspace {
         }
         let leaving_home = self.home_open;
         self.close_home_quietly(window, cx);
-        if self.layout == layout && !leaving_home {
+        let current = self.layout();
+        if current == layout && !leaving_home {
             return;
         }
-        self.layout = layout;
+        if self.tab().html.is_some() {
+            self.tab_mut().html_layout = layout;
+        } else {
+            self.layout = layout;
+        }
         self.sync_previews(cx);
         self.scroll_metrics
             .update(cx, |metrics, cx| metrics.set_layout(layout, cx));
         self.sync_outline_position(cx);
         self.count_selection(cx);
-        if layout == LayoutMode::Preview {
+        if layout == LayoutMode::Preview && self.tab().html.is_none() {
             let cursor = self.tab().editor.read(cx).cursor();
             self.tab()
                 .preview
@@ -3729,7 +3839,7 @@ impl Workspace {
                                         .bg(segment_track_bg)
                                         .children(LayoutMode::ALL.map(|mode| {
                                             let current =
-                                                !self.showing_diff() && mode == self.layout;
+                                                !self.showing_diff() && mode == self.layout();
                                             crate::chrome::icon_button(
                                                 mode.id(),
                                                 mode.icon(),
@@ -4070,13 +4180,18 @@ impl Workspace {
         };
         let border = cx.theme().border;
         let preview = |divided: bool| {
+            let content = if let Some(html) = &tab.html {
+                html.clone().into_any_element()
+            } else {
+                MarkdownPreview::pane(&tab.preview, cx).into_any_element()
+            };
             div()
                 .size_full()
                 .min_w_0()
                 .when(divided, |this| this.border_l_1().border_color(border))
-                .child(MarkdownPreview::pane(&tab.preview, cx))
+                .child(content)
         };
-        match self.layout {
+        match self.tab_layout(tab) {
             LayoutMode::Editor if !self.readable_line_length => editor().into_any_element(),
             LayoutMode::Editor => {
                 let margin = |id: &'static str| {
@@ -4161,7 +4276,10 @@ impl Workspace {
         } else {
             let panes = (!self.showing_diff()).then(|| self.render_documents(window, cx));
             let (header, panes, footer) = match panes {
-                Some(panes) if self.tab().board.is_some() => {
+                Some(panes)
+                    if self.tab().board.is_some()
+                        || (self.tab().html.is_some() && !self.layout().shows_editor()) =>
+                {
                     (None, panes, div().into_any_element())
                 }
                 Some(panes) => (None, panes, self.render_sheet_footer(cx).into_any_element()),
@@ -4207,12 +4325,12 @@ impl Workspace {
                     .items_center()
                     .gap_4()
                     .when_some(
-                        vim.filter(|_| self.layout.shows_editor()),
+                        vim.filter(|_| self.layout().shows_editor()),
                         |this, (mode, pending)| {
                             this.child(crate::vim::mode_indicator(mode, pending, cx))
                         },
                     )
-                    .when(self.layout.shows_editor(), |this| {
+                    .when(self.layout().shows_editor(), |this| {
                         this.child(format!(
                             "Ln {}, Col {}",
                             position.line + 1,

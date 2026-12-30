@@ -82,6 +82,8 @@ use std::{
 };
 
 const WINDOW_STATE_IVAR: &str = "windowState";
+
+mod native_views;
 const SUSTAINED_FRAME_WINDOW: Duration = Duration::from_millis(34);
 const IDLE_DISPLAY_LINK_GRACE: Duration = Duration::from_millis(100);
 const DISPLAY_LINK_FALLBACK_DELAY: Duration = Duration::from_millis(16);
@@ -309,6 +311,7 @@ unsafe fn build_classes() {
                 sel!(characterIndexForPoint:),
                 character_index_for_point as extern "C" fn(&Object, Sel, NSPoint) -> u64,
             );
+            native_views::add_view_methods(&mut decl);
             decl.register()
         };
         VIEW_STATE_IVAR_OFFSET = (*VIEW_CLASS)
@@ -449,6 +452,7 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
         let mut decl = ClassDecl::new(name, superclass).unwrap();
         decl.add_ivar::<*mut c_void>(WINDOW_STATE_IVAR);
         decl.add_method(sel!(dealloc), dealloc_window as extern "C" fn(&Object, Sel));
+        native_views::add_window_methods(&mut decl);
 
         decl.add_method(
             sel!(canBecomeMainWindow),
@@ -726,6 +730,7 @@ struct MacWindowState {
     accesskit_adapter: Option<accesskit_macos::SubclassingAdapter>,
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<id>,
+    native_views: native_views::NativeViews,
 }
 
 impl MacWindowState {
@@ -1187,6 +1192,7 @@ impl MacWindow {
                 closed: Arc::new(AtomicBool::new(false)),
                 accesskit_adapter: None,
                 sheet_parent: None,
+                native_views: native_views::NativeViews::default(),
             }));
             state.lock().weak_self = Arc::downgrade(&state);
             let mut window = Self(state, marker);
@@ -1707,33 +1713,11 @@ impl PlatformWindow for MacWindow {
     }
 
     fn modifiers(&self) -> Modifiers {
-        unsafe {
-            let modifiers: NSEventModifierFlags = msg_send![class!(NSEvent), modifierFlags];
-
-            let control = modifiers.contains(NSEventModifierFlags::NSControlKeyMask);
-            let alt = modifiers.contains(NSEventModifierFlags::NSAlternateKeyMask);
-            let shift = modifiers.contains(NSEventModifierFlags::NSShiftKeyMask);
-            let command = modifiers.contains(NSEventModifierFlags::NSCommandKeyMask);
-            let function = modifiers.contains(NSEventModifierFlags::NSFunctionKeyMask);
-
-            Modifiers {
-                control,
-                alt,
-                shift,
-                platform: command,
-                function,
-            }
-        }
+        current_modifiers()
     }
 
     fn capslock(&self) -> Capslock {
-        unsafe {
-            let modifiers: NSEventModifierFlags = msg_send![class!(NSEvent), modifierFlags];
-
-            Capslock {
-                on: modifiers.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
-            }
-        }
+        current_capslock()
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
@@ -1917,6 +1901,7 @@ impl PlatformWindow for MacWindow {
                 NSColor::colorWithSRGBRed_green_blue_alpha_(nil, 0f64, 0f64, 0f64, 0.0001)
             };
             this.native_window.setBackgroundColor_(background_color);
+            this.native_views.background = None;
 
             if background_appearance != WindowBackgroundAppearance::Blurred {
                 if let Some(blur_view) = this.blurred_view {
@@ -2180,7 +2165,41 @@ impl PlatformWindow for MacWindow {
 
     fn draw(&self, scene: &gpui::Scene) {
         let mut this = self.0.lock();
+        let native_view_layout = native_views::plan_layout(&this, scene);
+        native_views::update_background(&mut this, scene);
+        native_views::scene_drawn(&mut this, scene);
         this.renderer.draw(scene);
+        drop(this);
+        native_views::apply_layout(&self.0, native_view_layout);
+    }
+
+    unsafe fn attach_native_view(
+        &self,
+        id: gpui::NativeViewId,
+        view: NonNull<c_void>,
+    ) -> Option<Box<dyn std::any::Any>> {
+        // SAFETY: The caller guarantees `view` is a live `NSView` with no superview, and
+        // platform windows are only used on the main thread.
+        unsafe { native_views::attach(&self.0, id, view) }
+    }
+
+    fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
+        native_views::set_focused(&self.0, id);
+    }
+
+    fn on_hit_test_native_view(
+        &self,
+        callback: Box<dyn FnMut(Point<Pixels>) -> Option<gpui::NativeViewId>>,
+    ) {
+        self.0.lock().native_views.hit_test_callback = Some(callback);
+    }
+
+    fn on_native_view_focused(&self, callback: Box<dyn FnMut(gpui::NativeViewId)>) {
+        self.0.lock().native_views.focused_callback = Some(callback);
+    }
+
+    fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
+        self.0.lock().native_views.key_down_before_callback = Some(callback);
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -2539,6 +2558,50 @@ unsafe fn window_state_raw(object: &Object) -> *mut c_void {
     }
 }
 
+fn current_modifiers() -> Modifiers {
+    unsafe {
+        let modifiers: NSEventModifierFlags = msg_send![class!(NSEvent), modifierFlags];
+
+        let control = modifiers.contains(NSEventModifierFlags::NSControlKeyMask);
+        let alt = modifiers.contains(NSEventModifierFlags::NSAlternateKeyMask);
+        let shift = modifiers.contains(NSEventModifierFlags::NSShiftKeyMask);
+        let command = modifiers.contains(NSEventModifierFlags::NSCommandKeyMask);
+        let function = modifiers.contains(NSEventModifierFlags::NSFunctionKeyMask);
+
+        Modifiers {
+            control,
+            alt,
+            shift,
+            platform: command,
+            function,
+        }
+    }
+}
+
+fn current_capslock() -> Capslock {
+    unsafe {
+        let modifiers: NSEventModifierFlags = msg_send![class!(NSEvent), modifierFlags];
+
+        Capslock {
+            on: modifiers.contains(NSEventModifierFlags::NSAlphaShiftKeyMask),
+        }
+    }
+}
+
+unsafe fn window_state_if_set(object: &Objc2Object) -> Option<Arc<Mutex<MacWindowState>>> {
+    unsafe {
+        let object = &*(object as *const Objc2Object as *const Object);
+        let raw = window_state_raw(object);
+        if raw.is_null() {
+            return None;
+        }
+        let rc1 = Arc::from_raw(raw as *mut Mutex<MacWindowState>);
+        let rc2 = rc1.clone();
+        mem::forget(rc1);
+        Some(rc2)
+    }
+}
+
 unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
     unsafe {
         let raw = window_state_raw(object);
@@ -2552,7 +2615,23 @@ unsafe fn get_window_state(object: &Object) -> Arc<Mutex<MacWindowState>> {
 unsafe fn drop_window_state(object: &Object) {
     unsafe {
         let raw = window_state_raw(object);
-        Arc::from_raw(raw as *mut Mutex<MacWindowState>);
+        let class = object.class() as *const Class;
+        let offset = if class == VIEW_CLASS {
+            Some(VIEW_STATE_IVAR_OFFSET)
+        } else if class == WINDOW_CLASS {
+            Some(WINDOW_STATE_IVAR_OFFSET)
+        } else if class == PANEL_CLASS {
+            Some(PANEL_STATE_IVAR_OFFSET)
+        } else {
+            None
+        };
+        if let Some(offset) = offset {
+            let ptr = (object as *const Object as *mut u8).offset(offset) as *mut *mut c_void;
+            *ptr = ptr::null_mut();
+        }
+        if !raw.is_null() {
+            drop(Arc::from_raw(raw as *mut Mutex<MacWindowState>));
+        }
     }
 }
 
@@ -2604,7 +2683,13 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
         let _: () = msg_send![super(this, class!(NSView)), resetCursorRects];
 
         let window_state = get_window_state(this);
-        let cursor_style = window_state.lock().cursor_style;
+        let cursor_style = {
+            let lock = window_state.lock();
+            if native_views::native_view_sets_cursor(&lock) {
+                return;
+            }
+            lock.cursor_style
+        };
 
         let cursor: id = match cursor_style {
             CursorStyle::Arrow => msg_send![class!(NSCursor), arrowCursor],
@@ -2648,6 +2733,9 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
 }
 
 extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
+    if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
+        return NO;
+    }
     handle_key_event(this, native_event, true)
 }
 
@@ -3247,9 +3335,10 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
 
     let a11y_events = {
         let mut lock = window_state.lock();
+        let is_focused = is_active && native_views::gpui_view_is_focused(&lock);
         lock.accesskit_adapter
             .as_mut()
-            .and_then(|adapter| adapter.update_view_focus_state(is_active))
+            .and_then(|adapter| adapter.update_view_focus_state(is_focused))
     };
     if let Some(events) = a11y_events {
         events.raise();
@@ -3418,6 +3507,8 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         if lock.frame_demand && !lock.closed.load(Ordering::Acquire) && lock.is_visible() {
             lock.start_display_link_or_fallback();
         }
+        drop(lock);
+        native_views::check_pointer_after_frame(&window_state);
     }
 }
 
@@ -3476,6 +3567,8 @@ extern "C" fn step(view: *mut c_void) {
         {
             lock.start_display_link_or_fallback();
         }
+        drop(lock);
+        native_views::check_pointer_after_frame(&window_state);
     }
 }
 

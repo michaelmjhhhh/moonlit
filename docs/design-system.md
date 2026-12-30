@@ -252,7 +252,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 ## 7. Icons and Standard Controls
 
 - **UI icons:** Use `gpui_kit::component::IconName` first, or register additional Lucide icons in `ExtraIcons` in `crates/workspace/src/lib.rs`.
-- **File icons:** Hybrid SVG icon set in `crates/workspace/assets/file_icons/`, mapped in `crates/workspace/src/file_icons.rs`. Folders use layered macOS-style SVGs with closed/open states for the default Finder-blue folder and semantic folders (`assets`/`attachments`, `images`/`media`, `docs`/`notes`/`guides`, `archive`, `templates`). Files use Material Icon Theme (MIT) SVGs distinguishing Markdown, `README`, `CHANGELOG`, `.excalidraw`, raster images, `.svg`, `.pdf`, audio, video, Word/Pages, spreadsheets/CSV, slides, and generic documents.
+- **File icons:** Hybrid SVG icon set in `crates/workspace/assets/file_icons/`, mapped in `crates/workspace/src/file_icons.rs`. Folders use layered macOS-style SVGs with closed/open states for the default Finder-blue folder and semantic folders (`assets`/`attachments`, `images`/`media`, `docs`/`notes`/`guides`, `archive`, `templates`). Files use Material Icon Theme (MIT) SVGs distinguishing Markdown, `README`, `CHANGELOG`, `.excalidraw`, `.html`/`.htm`, raster images, `.svg`, `.pdf`, audio, video, Word/Pages, spreadsheets/CSV, slides, and generic documents.
 - **Icon buttons:** Use `chrome::icon_button` (with action tooltip) or `chrome::icon_control` (`small ghost size_6`, `small` icon, `muted_foreground` when inactive, `selected(current)` when active).
 - **Base components:** Compose UI from `gpui-kit` components (`gpui_kit::component::{Button, Clipboard, Command, Dialog, Diff, Empty, Input, Kbd, ListItem, Notification, PopupMenuItem, Select, Spinner, StatusBar, Switch, Textarea, TitleBar, Tooltip, Tree, h_resizable, resizable_panel}` and `gpui_kit::base::{Link, Tabs}`) rather than hand-building duplicates. Follow `.agents/skills/gpui-kit-design-guides/references/design-guides.md` for interaction states, overlays, and desktop copy.
 
@@ -280,3 +280,7 @@ While dragging, the selected artwork and its outline follow the same pointer off
 Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh individual drawings when the referenced files change.
 
 Drawing colors come from the document. The Excalidraw dark filter applies only when rendering, including embedded previews, and leaves the saved colors unchanged.
+
+## Native HTML tabs
+
+Local `.html` and `.htm` files open in Preview mode using a macOS `WKWebView` composited beneath GPUI's Metal layer via `NativeView` (`patches/gpui-series/0014-native-view.patch`), so floating dialogs, Quick Open, menus, and sidebars render cleanly over live webpages. Users can switch between Source (`⌘1`, tree-sitter HTML highlighting), Split (`⌘2`, debounced live preview), and Preview (`⌘3`) per HTML tab without changing their Markdown layout. Local asset reads are scoped to the open workspace folder (or parent directory), storage is non-persistent, external links open in the default browser, and `NSAppearance` follows Moonlit Light and Dark.

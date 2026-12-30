@@ -24,11 +24,9 @@ const NOOP_EDIT: tree_sitter::InputEdit = tree_sitter::InputEdit {
     new_end_position: tree_sitter::Point { row: 0, column: 0 },
 };
 
-const LANGUAGE: &str = "markdown";
-
 pub(crate) fn factory() -> InputHighlighterFactory {
     Rc::new(|language| {
-        (language == LANGUAGE)
+        matches!(language, "markdown" | "html")
             .then(|| Box::new(DeferredHighlighter::new(language)) as Box<dyn InputHighlighter>)
     })
 }
@@ -347,7 +345,7 @@ mod tests {
 
         // EXTERNAL(gpui-kit): Inline Markdown injection parsing aborts after a 20 ms budget, so keep test input small enough to finish on slow CI.
         let mut text = "## Heading\n\nSome **bold** text and `code`.\n\n".repeat(30);
-        let mut highlighter = DeferredHighlighter::new(LANGUAGE);
+        let mut highlighter = DeferredHighlighter::new("markdown");
         let rope = Rope::from(text.as_str());
         editor.update_in(cx, |_, window, cx| {
             highlighter.update(None, &rope, false, window, cx);
@@ -409,7 +407,7 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(*window, cx);
 
         let text = "Intro.\n\n```rust\nfn main() {}\n```\n\n```\nfn plain\n```\n";
-        let highlighter = DeferredHighlighter::new(LANGUAGE);
+        let highlighter = DeferredHighlighter::new("markdown");
         let rope = Rope::from(text);
         editor.update_in(cx, |_, window, cx| {
             highlighter.start_reparse(&rope, false, window, cx);

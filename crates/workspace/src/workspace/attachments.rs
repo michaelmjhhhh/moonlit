@@ -29,7 +29,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match file_kind(&path) {
-            Some(FileKind::Markdown | FileKind::Board) => self.open_tree_file(path, window, cx),
+            Some(FileKind::Markdown | FileKind::Board | FileKind::Html) => {
+                self.open_tree_file(path, window, cx)
+            }
             Some(FileKind::Image) => self.view_image(path, window, cx),
             Some(FileKind::Attachment(_)) => cx.open_with_system(&path),
             None => {}
