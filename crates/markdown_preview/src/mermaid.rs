@@ -154,6 +154,29 @@ impl MermaidDiagrams {
         !self.cache.is_empty() || !self.order.is_empty()
     }
 
+    pub(crate) fn shift_rows(&mut self, from_row: usize, delta: isize) {
+        if delta == 0 || !self.has_any() {
+            return;
+        }
+        for row in &mut self.mermaid_rows {
+            if *row >= from_row {
+                *row = (*row as isize + delta) as usize;
+            }
+        }
+        for rows in self.source_rows.values_mut() {
+            for row in rows {
+                if *row >= from_row {
+                    *row = (*row as isize + delta) as usize;
+                }
+            }
+        }
+        for row in self.key_row.values_mut() {
+            if *row >= from_row {
+                *row = (*row as isize + delta) as usize;
+            }
+        }
+    }
+
     pub(crate) fn clear(&mut self, cx: &mut App) {
         let mut released = Vec::new();
         for mut cached in std::mem::take(&mut self.cache).into_values() {

@@ -1,7 +1,9 @@
+use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
 
 use foldhash::HashMap;
+use foldhash::quality::FixedState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutlineHeading {
@@ -29,9 +31,29 @@ impl OutlineHeading {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Outline {
-    headings: Vec<OutlineHeading>,
+    headings: Arc<[OutlineHeading]>,
+    structure_hash: u64,
+}
+
+impl PartialEq for Outline {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.headings, &other.headings) || self.headings == other.headings
+    }
+}
+
+impl Eq for Outline {}
+
+fn compute_structure_hash(headings: &[OutlineHeading]) -> u64 {
+    use std::hash::BuildHasher as _;
+    let mut hasher = FixedState::default().build_hasher();
+    headings.len().hash(&mut hasher);
+    for heading in headings {
+        heading.level.hash(&mut hasher);
+        heading.text.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 impl Outline {
@@ -47,7 +69,7 @@ impl Outline {
 
     pub(crate) fn from_headings(headings: Vec<crate::document::RawHeading>) -> Self {
         let mut slugger = Slugger::with_capacity(headings.len());
-        let headings = headings
+        let headings: Arc<[OutlineHeading]> = headings
             .into_iter()
             .filter_map(|raw| {
                 let text = one_line(raw.text);
@@ -63,14 +85,23 @@ impl Outline {
                 })
             })
             .collect();
-        Self { headings }
+        let structure_hash = compute_structure_hash(&headings);
+        Self {
+            headings,
+            structure_hash,
+        }
     }
 
     pub(crate) fn shifted(&self, from: usize, delta: isize) -> Self {
-        if delta == 0 {
+        if delta == 0
+            || self
+                .headings
+                .last()
+                .is_none_or(|heading| heading.source_range.start < from)
+        {
             return self.clone();
         }
-        let headings = self
+        let headings: Arc<[OutlineHeading]> = self
             .headings
             .iter()
             .map(|heading| {
@@ -88,7 +119,45 @@ impl Outline {
                 }
             })
             .collect();
-        Self { headings }
+        Self {
+            headings,
+            structure_hash: self.structure_hash,
+        }
+    }
+
+    pub(crate) fn shift_in_place(&mut self, from: usize, delta: isize) {
+        if delta == 0
+            || self
+                .headings
+                .last()
+                .is_none_or(|heading| heading.source_range.start < from)
+        {
+            return;
+        }
+        if let Some(headings) = Arc::get_mut(&mut self.headings) {
+            let start = headings.partition_point(|heading| heading.source_range.start < from);
+            for heading in &mut headings[start..] {
+                heading.source_range = (heading.source_range.start as isize + delta) as usize
+                    ..(heading.source_range.end as isize + delta) as usize;
+            }
+        } else {
+            *self = self.shifted(from, delta);
+        }
+    }
+
+    pub fn same_structure(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.headings, &other.headings) {
+            return true;
+        }
+        if self.structure_hash != other.structure_hash
+            || self.headings.len() != other.headings.len()
+        {
+            return false;
+        }
+        self.headings
+            .iter()
+            .zip(other.headings.iter())
+            .all(|(a, b)| a.level == b.level && a.text == b.text)
     }
 
     pub fn headings(&self) -> &[OutlineHeading] {

@@ -228,13 +228,11 @@ impl OutlineView {
 
     fn apply(&mut self, outline: Outline, cx: &mut Context<Self>) {
         let first_read = !std::mem::replace(&mut self.read, true);
-        let shown = |heading: &markdown::OutlineHeading| (heading.level(), heading.text().clone());
-        let changed = !self
-            .outline
-            .headings()
-            .iter()
-            .map(shown)
-            .eq(outline.headings().iter().map(shown));
+        if !first_read && *self.outline == outline {
+            self.light_section(cx);
+            return;
+        }
+        let changed = !self.outline.same_structure(&outline);
         if changed {
             self.depths =
                 markdown::indent_levels(outline.headings().iter().map(|h| h.level())).into();
