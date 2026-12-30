@@ -33,6 +33,14 @@ Groups, in this order:
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-30
+
+### Highlights
+
+- Open local `.html` and `.htm` files directly as rendered webpages, with ⌘1, ⌘2 and ⌘3 to switch between source, live split preview and preview.
+- Cache release notes on disk per Moonlit version so Settings → Updates only fetches from GitHub after an update.
+- Unify Excalidraw terminology to "Drawing" across Home, the File menu, the folder sidebar and Quick Open.
+
 ### Added
 
 - Open local `.html` and `.htm` files directly as rendered webpages via macOS WebKit, with ⌘1, ⌘2 and ⌘3 to switch between HTML source, live split preview and full preview.
