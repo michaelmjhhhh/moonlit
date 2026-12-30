@@ -114,6 +114,30 @@ pub fn render_to_svg_cancellable(
     theme: &MermaidTheme,
     cancel: &CancelHandle,
 ) -> Result<RenderedSvg> {
+    render_with_pipeline(
+        source,
+        theme,
+        cancel,
+        merman::svg::SvgPipeline::resvg_safe(),
+    )
+}
+
+pub fn render_to_svg_with_images(
+    source: &str,
+    theme: &MermaidTheme,
+    resolve: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> Result<RenderedSvg> {
+    let pipeline = merman::svg::SvgPipeline::resvg_safe()
+        .with_postprocessor(crate::images::InlineImages(resolve));
+    render_with_pipeline(source, theme, &CancelHandle::new(), pipeline)
+}
+
+fn render_with_pipeline(
+    source: &str,
+    theme: &MermaidTheme,
+    cancel: &CancelHandle,
+    pipeline: merman::svg::SvgPipeline,
+) -> Result<RenderedSvg> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let diagram_id = format!("merman-{id}");
@@ -148,7 +172,7 @@ pub fn render_to_svg_cancellable(
             diagram_id: Some(diagram_id),
             ..merman::svg::SvgRenderOptions::default()
         },
-        pipeline: Some(merman::svg::SvgPipeline::resvg_safe()),
+        pipeline: Some(pipeline),
         ..merman::SvgRequest::default()
     }
     .with_native_theme(compiled.selection);
@@ -457,7 +481,7 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     }
 }
 
-pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
+pub fn usvg_options() -> &'static usvg::Options<'static> {
     static OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
         let mut db = usvg::fontdb::Database::new();
         db.load_system_fonts();
@@ -489,6 +513,10 @@ pub(crate) fn usvg_options() -> &'static usvg::Options<'static> {
         );
         usvg::Options {
             fontdb,
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _| None),
+                ..Default::default()
+            },
             font_resolver: usvg::FontResolver {
                 select_font,
                 select_fallback,

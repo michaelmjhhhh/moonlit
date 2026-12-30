@@ -10,6 +10,7 @@ use gpui_kit::{App, KeyBinding};
 
 pub use code_highlight::register_languages;
 pub use image_cache::PreviewImageCache;
+pub use mermaid::build_mermaid_theme;
 pub use preview::{
     MarkdownPreview, MarkdownPreviewEvent, OpenLinkedFile, ScrollDown, ScrollPageDown,
     ScrollPageUp, ScrollToBottom, ScrollToTop, ScrollUp, SourceAnchor,

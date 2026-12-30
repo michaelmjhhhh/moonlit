@@ -1407,11 +1407,7 @@ impl Workspace {
     }
 
     fn prompt_export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab().board.is_some() {
-            window.push_notification(
-                Notification::info("Markdown export is unavailable for drawings."),
-                cx,
-            );
+        if self.export_task.is_some() || self.is_loading() {
             return;
         }
         if self.tab().html.is_some() {
@@ -1421,7 +1417,17 @@ impl Workspace {
             );
             return;
         }
-        if self.export_task.is_some() || self.is_loading() {
+        let drawing = self.tab().board.clone().map(|board| {
+            board.update(cx, |view, cx| {
+                view.finish_input(window, cx);
+                view.drawing.clone()
+            })
+        });
+        if drawing.as_ref().is_some_and(board::Drawing::is_empty) {
+            window.push_notification(
+                Notification::warning("Add something to the drawing before exporting."),
+                cx,
+            );
             return;
         }
         let directory = self.default_directory();
@@ -1441,7 +1447,7 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 if this.return_to_tab(tab_id, window, cx) {
-                    this.export_to(format, path, window, cx);
+                    this.export_to(format, path, drawing, window, cx);
                 }
             })
             .ok();
@@ -1453,12 +1459,15 @@ impl Workspace {
         &mut self,
         format: ExportFormat,
         path: PathBuf,
+        drawing: Option<board::Drawing>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.export_task.is_some() {
+        if self.export_task.is_some() || self.is_loading() {
             return;
         }
+        let destination = export::Destination::selected(path, format.extension());
+        let name = file_name(destination.path());
         let markdown_rope = self.tab().editor.read(cx).text().clone();
         let title = self
             .tab()
@@ -1478,25 +1487,35 @@ impl Workspace {
         if let Some(paper) = export::pdf::default_paper() {
             style.paper = paper;
         }
-        let run = cx.background_spawn({
-            let path = path.clone();
-            async move {
-                let markdown = markdown_rope.to_string();
-                let source = export::ExportSource {
-                    markdown: &markdown,
+        let run = cx.background_spawn(async move {
+            let markdown;
+            let document = match drawing.as_ref() {
+                Some(drawing) => export::Document::Drawing {
+                    drawing,
                     title: &title,
-                    base_dir: base_dir.as_deref(),
-                };
-                export::export(format, &source, &style, &path)
-            }
+                },
+                None => {
+                    markdown = markdown_rope.to_string();
+                    export::Document::Markdown(export::ExportSource {
+                        markdown: &markdown,
+                        title: &title,
+                        base_dir: base_dir.as_deref(),
+                    })
+                }
+            };
+            export::export_document(format, document, &style, &destination)
         });
         self.export_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = run.await;
             this.update_in(cx, |this, window, cx| {
                 this.export_task = None;
-                let name = file_name(&path);
                 let notification = match result {
-                    Ok(()) => Notification::success(format!("Exported “{name}”.")),
+                    Ok(warnings) => match warnings.message() {
+                        Some(message) => {
+                            Notification::warning(format!("Exported “{name}”. {message}"))
+                        }
+                        None => Notification::success(format!("Exported “{name}”.")),
+                    },
                     Err(error) => Notification::error(format!(
                         "Couldn’t export “{name}”. {}",
                         sentence(&format!("{error:#}"))

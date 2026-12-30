@@ -492,21 +492,14 @@ impl BoardView {
         );
         let drawing = self.drawing.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut path))) = path.await else {
+            let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let exact_path = path
-                .extension()
-                .is_some_and(|v| v.eq_ignore_ascii_case(ext));
-            if !exact_path {
-                let mut name = path.into_os_string();
-                name.push(format!(".{ext}"));
-                path = name.into();
-            }
+            let destination = export::Destination::selected(path, ext);
             let result = cx
                 .background_spawn(async move {
                     let bytes = drawing.export(svg)?;
-                    export::write_drawing(&path, &bytes, exact_path).map_err(|e| e.to_string())
+                    destination.write(&bytes).map_err(|e| e.to_string())
                 })
                 .await;
             this.update_in(cx, |_, window, cx| {

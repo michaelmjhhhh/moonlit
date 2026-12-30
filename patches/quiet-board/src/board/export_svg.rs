@@ -77,7 +77,17 @@ fn esc(s: &str) -> String {
 }
 
 /// Ids made safe for `url(#…)`.
-fn id_of(s: &str) -> String { s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect() }
+fn id_of(s: &str) -> String {
+    let mut id = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            id.push(char::from(byte));
+        } else {
+            let _ = write!(id, "_{byte:02x}");
+        }
+    }
+    id
+}
 
 pub fn path_data(cmds: &[PathCmd]) -> String {
     let mut d = String::new();
@@ -162,6 +172,9 @@ fn write_image(o: &mut String, img: &ImageItem, cx: &mut Ctx, ed: &ElementDispla
     }
     let (rw, rh) = (w.round(), h.round());
     let mut attrs = String::new();
+    if cx.href.is_some() {
+        let _ = write!(attrs, r#" id="asset-{}-{}""#, id_of(&fd.id), id_of(&ed.id));
+    }
     if cropped {
         let mask = format!("mask-image-crop-{}", id_of(&ed.id));
         let _ = write!(cx.defs, r##"<mask id="{mask}" fill="#fff"><rect x="{}" y="{}" width="{}" height="{}"></rect></mask>"##, js_number(ncx), js_number(ncy), js_number(rw), js_number(rh));

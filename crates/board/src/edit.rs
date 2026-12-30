@@ -118,26 +118,14 @@ impl Picture {
         let Some(format) = reader.format() else {
             let options = fonts::svg_options();
             let svg = usvg::Tree::from_data(bytes, &options).map_err(|_| "Unknown image format")?;
-            let size = svg.size().to_int_size();
-            let scale =
-                (MAX_IMAGE_WIDTH_OR_HEIGHT as f32 / size.width().max(size.height()) as f32).min(1.);
-            let mut pixels = tiny_skia::Pixmap::new(
-                (size.width() as f32 * scale).ceil() as u32,
-                (size.height() as f32 * scale).ceil() as u32,
-            )
-            .ok_or("Unsupported SVG dimensions")?;
-            resvg::render(
-                &svg,
-                tiny_skia::Transform::from_scale(scale, scale),
-                &mut pixels.as_mut(),
-            );
+            let pixels = render_svg_image(&svg)?;
             let png = pixels.encode_png().map_err(|e| e.to_string())?;
             let mut picture = Self::decode(&png)?;
             picture.file.id = id;
             return Ok(picture);
         };
         let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
-        if w == 0 || h == 0 || w as u64 * h as u64 > 32_000_000 {
+        if w == 0 || h == 0 || w as u64 * h as u64 > super::MAX_IMAGE_PIXELS {
             return Err("Unsupported image dimensions".into());
         }
         let mut output = std::io::Cursor::new(Vec::new());
@@ -709,7 +697,7 @@ impl Drawing {
         let area = self.extent();
         if svg {
             quiet_board::board::text_measure::set_font_source(fonts::bundled);
-            return Ok(self.svg(area, false, true).into_bytes());
+            return Ok(self.svg(area, SvgExportOpts::default()).into_bytes());
         }
         let w = area[2] - area[0];
         let h = area[3] - area[1];

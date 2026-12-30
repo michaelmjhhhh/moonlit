@@ -49,8 +49,9 @@ On first launch, Moonlit opens two built-in guides side by side (reopen anytime 
 ### Drawings (Excalidraw)
 
 - **Native `.excalidraw` canvas.** Open existing files or create new ones from Home, the sidebar, or **File → New Drawing…**, and save in place with <kbd>⌘</kbd> <kbd>S</kbd>.
-- **Full sketching workflow.** Draw shapes, arrows that bind to shapes, sticky notes, frames, freehand strokes, and pasted/dropped images. Supports box and lasso selection, grouping, alignment, flipping, object snapping (<kbd>⌥</kbd> <kbd>S</kbd>), grid (<kbd>⌘</kbd> <kbd>'</kbd>), and PNG/SVG export. See **Settings → Shortcuts → Drawing** for canvas keys.
-- **Embed in notes.** Add `![Sketch](assets/sketch.excalidraw)` (or `![Sketch|480](assets/sketch.excalidraw)` to set width) on its own line, or insert with `/drawing` and `/drawing-link`. Click any embedded preview to open and edit the source drawing in a new tab. Unsupported element types or versions open read-only.
+- **Full sketching workflow.** Draw shapes, arrows that bind to shapes, sticky notes, frames, freehand strokes, and pasted/dropped images. Supports box and lasso selection, grouping, alignment, flipping, object snapping (<kbd>⌥</kbd> <kbd>S</kbd>), and grid (<kbd>⌘</kbd> <kbd>'</kbd>). See **Settings → Shortcuts → Drawing** for canvas keys.
+- **Export a drawing.** Choose **… → Export** for PNG, SVG, HTML, PDF or Word. The export includes unsaved edits.
+- **Embed in notes.** Add `![Sketch](assets/sketch.excalidraw)` (or `![Sketch|480](assets/sketch.excalidraw)` to set the preview and export width) on its own line, or insert with `/drawing` and `/drawing-link`. Click any embedded preview to open and edit the source drawing in a new tab. Unsupported element types or versions open read-only.
 
 ### Workspace, Git & Export
 
@@ -58,7 +59,7 @@ On first launch, Moonlit opens two built-in guides side by side (reopen anytime 
 - **Tabs, split panes, and folder sidebar.** Independent undo history and scroll position per tab, side-by-side panes (<kbd>⌘</kbd> <kbd>D</kbd>), layered macOS folder icons, Material file icons, and automatic session restore on launch.
 - **Instant folder search.** Search across English and Chinese notes with case sensitivity, whole-word, and regex support — including unsaved edits.
 - **Built-in Git.** Inspect word-level diffs since the last commit, stage, commit, and push from the sidebar, and view commit history as a branch graph.
-- **Export and appearance.** Export notes to standalone HTML, PDF, or Word (`.docx`) with embedded local images. Follows macOS Light and Dark appearance (or a fixed theme) with independent fonts and sizes for editor and preview.
+- **Export and appearance.** Choose **File → Export** for standalone HTML, PDF or Word (`.docx`). Notes include local images, Mermaid diagrams and saved Excalidraw embeds. Diagrams work offline as vectors in HTML and PDF and high-resolution images in Word. Follows macOS Light and Dark appearance (or a fixed theme) with independent fonts and sizes for editor and preview.
 
 ## Install
 

@@ -1,4 +1,8 @@
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use image::ImageDecoder as _;
 
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -15,10 +19,7 @@ pub(crate) fn is_remote(url: &str) -> bool {
 
 pub(crate) fn load(url: &str, base_dir: Option<&Path>) -> Option<LocalImage> {
     let path = resolve_path(url, base_dir)?;
-    if std::fs::metadata(&path).ok()?.len() > MAX_IMAGE_BYTES {
-        return None;
-    }
-    let bytes = std::fs::read(&path).ok()?;
+    let bytes = read_local(&path)?;
     let format = image::guess_format(&bytes).ok()?;
     let mime = match format {
         image::ImageFormat::Png => "image/png",
@@ -38,6 +39,53 @@ pub(crate) fn load(url: &str, base_dir: Option<&Path>) -> Option<LocalImage> {
         width_px,
         height_px,
     })
+}
+
+pub(crate) fn mermaid_image(url: &str, base_dir: Option<&Path>) -> Option<String> {
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let bytes = if url.starts_with("data:image/") {
+        let (_, data) = url.split_once(";base64,")?;
+        base64.decode(data.trim()).ok()?
+    } else {
+        let dir = base_dir?.join(".").canonicalize().ok()?;
+        let path = resolve_path(url, Some(&dir))?.canonicalize().ok()?;
+        if !path.starts_with(&dir) {
+            return None;
+        }
+        read_local(&path)?
+    };
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > 32_000_000 {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64.encode(png.into_inner())
+    ))
+}
+
+pub(crate) fn read_local(path: &Path) -> Option<Vec<u8>> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_IMAGE_BYTES).then_some(bytes)
 }
 
 impl LocalImage {
@@ -67,19 +115,22 @@ pub(crate) fn fitted_dimensions(width_px: u32, height_px: u32, max_width: f32) -
     }
 }
 
-fn resolve_path(url: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn image_path(url: &str) -> PathBuf {
+    let path = url.split(['#', '?']).next().unwrap_or_default();
+    PathBuf::from(markdown::percent_decoded(path).as_ref())
+}
+
+pub(crate) fn resolve_path(url: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let url = url.strip_prefix("file://").unwrap_or(url);
-    if has_scheme(url) {
+    if has_scheme(url) || url.starts_with("//") {
         return None;
     }
-    let path = url
-        .split(['#', '?'])
-        .next()
-        .filter(|path| !path.is_empty())?;
-    let path = percent_decode(path).unwrap_or_else(|| path.to_string());
-    let path = Path::new(&path);
+    let path = image_path(url);
+    if path.as_os_str().is_empty() {
+        return None;
+    }
     if path.is_absolute() {
-        Some(path.to_path_buf())
+        Some(path)
     } else {
         base_dir.map(|dir| dir.join(path))
     }
@@ -92,29 +143,6 @@ fn has_scheme(url: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     })
-}
-
-fn percent_decode(path: &str) -> Option<String> {
-    if !path.contains('%') {
-        return None;
-    }
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut ix = 0;
-    while ix < bytes.len() {
-        let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16));
-        match (bytes[ix], hex(bytes.get(ix + 1)), hex(bytes.get(ix + 2))) {
-            (b'%', Some(hi), Some(lo)) => {
-                decoded.push((hi * 16 + lo) as u8);
-                ix += 3;
-            }
-            (byte, _, _) => {
-                decoded.push(byte);
-                ix += 1;
-            }
-        }
-    }
-    String::from_utf8(decoded).ok()
 }
 
 #[cfg(test)]

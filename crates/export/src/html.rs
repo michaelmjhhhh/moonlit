@@ -1,54 +1,131 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 
 use base64::Engine as _;
 use markdown::{CalloutTone, MarkdownEvent, Property, TocEntry};
 use pulldown_cmark::{CowStr, Event, Tag, TagEnd};
 
+use crate::diagrams::{Diagram, ExportWarnings, Item, Items};
 use crate::{
-    ACCENT, CALLOUT_HIGHLIGHT_OPACITY, CALLOUT_OPACITY, ExportSource, ExportStyle,
+    ACCENT, CALLOUT_HIGHLIGHT_OPACITY, CALLOUT_OPACITY, ExportFormat, ExportSource, ExportStyle,
     HIGHLIGHT_OPACITY, images, tint, tone_color,
 };
 
 const TEXT_FALLBACKS: &str = "-apple-system, BlinkMacSystemFont, \"Helvetica Neue\", sans-serif";
 const CODE_FALLBACKS: &str = "ui-monospace, Menlo, monospace";
 const IMAGE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const DIAGRAM_PREFIX: &str = r#"<img src="data:image/svg+xml;base64,"#;
 
 pub fn render_html(source: &ExportSource, style: &ExportStyle) -> String {
-    let mut page = String::with_capacity(source.markdown.len() * 3 / 2 + 4096);
+    render(Items::markdown(source, style, ExportFormat::Html)).0
+}
+
+pub(crate) fn render(items: Items<'_>) -> (String, ExportWarnings) {
+    let style = items.style;
+    let mut page = String::with_capacity(4096);
     page.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
     page.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     page.push_str("<meta name=\"generator\" content=\"Moonlit\">\n<title>");
-    page.push_str(&escape_html(source.title));
+    page.push_str(&escape_html(items.title));
     page.push_str("</title>\n<style>\n");
     page.push_str(&stylesheet(style));
     page.push_str("</style>\n</head>\n<body>\n<main>\n");
-    let events = Events {
-        inner: markdown::events(source.markdown).into_iter(),
-        source,
+    let mut events = Events {
+        inner: items,
         footnotes: markdown::FootnoteNumbers::default(),
         image_cache: HashMap::new(),
         image_cache_bytes: 0,
     };
-    pulldown_cmark::html::push_html(&mut page, events);
+    pulldown_cmark::html::push_html(&mut page, group_diagram_headings(&mut events));
     page.push_str("</main>\n</body>\n</html>\n");
-    page
+    (page, events.inner.warnings)
 }
 
-struct Events<'a, 'b> {
-    inner: std::vec::IntoIter<MarkdownEvent<'a>>,
-    source: &'b ExportSource<'b>,
+// EXTERNAL(webkit): Printed headings can separate from the next image despite break-after: avoid.
+fn group_diagram_headings<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+) -> impl Iterator<Item = Event<'a>> {
+    let mut events = events.peekable();
+    let mut pending = VecDeque::new();
+    std::iter::from_fn(move || {
+        if let Some(event) = pending.pop_front() {
+            return Some(event);
+        }
+        let event = events.next()?;
+        if !matches!(event, Event::Start(Tag::Heading { .. })) {
+            return Some(event);
+        }
+        pending.push_back(event);
+        for event in events.by_ref() {
+            let end = matches!(event, Event::End(TagEnd::Heading(_)));
+            pending.push_back(event);
+            if end {
+                break;
+            }
+        }
+        let paragraph = events.next_if(|e| matches!(e, Event::Start(Tag::Paragraph)));
+        let inline = paragraph.is_some();
+        pending.extend(paragraph);
+        let Some(image) = events.next_if(|e| {
+            matches!(e,
+                Event::Html(tag) | Event::InlineHtml(tag) if tag.starts_with(DIAGRAM_PREFIX)
+            )
+        }) else {
+            return pending.pop_front();
+        };
+        pending.push_back(image);
+        if inline {
+            let Some(end) = events.next_if(|e| matches!(e, Event::End(TagEnd::Paragraph))) else {
+                return pending.pop_front();
+            };
+            pending.push_back(end);
+        }
+        pending.push_back(Event::Html("</div>\n".into()));
+        Some(Event::Html("<div class=\"diagram-section\">\n".into()))
+    })
+}
+
+struct Events<'a> {
+    inner: Items<'a>,
     // EXTERNAL(pulldown-cmark): Matches `[^Note]` and `[^note]:` case-insensitively but emits original spellings, breaking HTML ids unless canonicalized.
     footnotes: markdown::FootnoteNumbers,
     image_cache: HashMap<String, Option<String>>,
     image_cache_bytes: usize,
 }
 
-impl<'a> Iterator for Events<'a, '_> {
+impl<'a> Iterator for Events<'a> {
     type Item = Event<'a>;
 
     fn next(&mut self) -> Option<Event<'a>> {
         let event = match self.inner.next()? {
+            Item::Markdown(event) => event,
+            Item::Image { url, title, alt } => {
+                return Some(Event::InlineHtml(self.image_tag(&url, &title, &alt).into()));
+            }
+            Item::Diagram(diagram) => {
+                let tag = diagram_tag(&diagram);
+                return Some(if diagram.block {
+                    Event::Html(tag.into())
+                } else {
+                    Event::InlineHtml(tag.into())
+                });
+            }
+            Item::MermaidSource(source) => {
+                return Some(Event::Html(
+                    format!(
+                        r#"<pre><code class="language-mermaid">{}</code></pre>"#,
+                        escape_html(&source)
+                    )
+                    .into(),
+                ));
+            }
+            Item::MissingDrawing(alt) => {
+                return Some(Event::InlineHtml(
+                    format!("<em>Drawing unavailable ({})</em>", escape_html(&alt)).into(),
+                ));
+            }
+        };
+        let event = match event {
             MarkdownEvent::Event(event) => event,
             MarkdownEvent::StartHighlight => return Some(Event::InlineHtml("<mark>".into())),
             MarkdownEvent::EndHighlight => return Some(Event::InlineHtml("</mark>".into())),
@@ -88,15 +165,35 @@ impl<'a> Iterator for Events<'a, '_> {
             Event::Start(Tag::FootnoteDefinition(label)) => Event::Start(Tag::FootnoteDefinition(
                 self.footnotes.first_spelling(&label).to_string().into(),
             )),
-            Event::Start(Tag::Image {
-                dest_url, title, ..
-            }) => {
-                let alt = collect_alt(&mut self.inner);
-                Event::InlineHtml(self.image_tag(&dest_url, &title, &alt).into())
-            }
             event => event,
         })
     }
+}
+
+fn diagram_tag(diagram: &Diagram) -> String {
+    let (width, height) = diagram.dimensions();
+    let class = if diagram.block {
+        "diagram diagram-block"
+    } else {
+        "diagram"
+    };
+    let mut tag = String::with_capacity(diagram.bytes.len() * 4 / 3 + 256);
+    tag.push_str(DIAGRAM_PREFIX);
+    base64::engine::general_purpose::STANDARD.encode_string(diagram.bytes.as_slice(), &mut tag);
+    let _ = write!(
+        tag,
+        r#"" class="{class}" alt="{}" style="--aspect: {}""#,
+        escape_html(&diagram.alt),
+        width / height
+    );
+    if let Some(width) = diagram.width {
+        let _ = write!(tag, r#" width="{width}""#);
+    }
+    if !diagram.title.is_empty() {
+        let _ = write!(tag, r#" title="{}""#, escape_html(&diagram.title));
+    }
+    tag.push('>');
+    tag
 }
 
 fn properties_table(properties: &[Property]) -> String {
@@ -148,13 +245,13 @@ fn contents(entries: &[TocEntry]) -> String {
     html
 }
 
-impl Events<'_, '_> {
+impl Events<'_> {
     fn image_tag(&mut self, url: &str, title: &str, alt: &str) -> String {
         let uncached;
         let data_uri = if let Some(cached) = self.image_cache.get(url) {
             cached.as_deref()
         } else {
-            let encoded = images::load(url, self.source.base_dir).map(|image| {
+            let encoded = images::load(url, self.inner.base_dir).map(|image| {
                 let mut uri = String::with_capacity(image.bytes.len() * 4 / 3 + 32);
                 uri.push_str("data:");
                 uri.push_str(image.mime);
@@ -200,29 +297,6 @@ impl Events<'_, '_> {
     }
 }
 
-pub(crate) fn collect_alt<'a>(events: &mut impl Iterator<Item = MarkdownEvent<'a>>) -> String {
-    let mut alt = String::new();
-    let mut depth = 1usize;
-    for event in events {
-        let MarkdownEvent::Event(event) = event else {
-            continue;
-        };
-        match event {
-            Event::Start(_) => depth += 1,
-            Event::End(_) => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-            Event::Text(text) | Event::Code(text) => alt.push_str(&text),
-            Event::SoftBreak | Event::HardBreak => alt.push(' '),
-            _ => {}
-        }
-    }
-    alt
-}
-
 fn stylesheet(style: &ExportStyle) -> String {
     let text_font = font_stack(style.text_font.as_deref(), TEXT_FALLBACKS);
     let code_font = font_stack(style.code_font.as_deref(), CODE_FALLBACKS);
@@ -240,7 +314,7 @@ h3 {{ font-size: 1.25em; }}
 h4 {{ font-size: 1.0625em; }}
 h5 {{ font-size: 1em; }}
 h6 {{ font-size: 0.875em; color: #5c5f68; }}
-main > :first-child {{ margin-top: 0; }}
+main > :first-child, main > .diagram-section:first-child > :first-child {{ margin-top: 0; }}
 p, ul, ol, blockquote, pre, table, dl {{ margin: 0 0 1em; }}
 ul, ol {{ padding-left: 1.6em; }}
 li + li {{ margin-top: 0.25em; }}
@@ -255,9 +329,16 @@ pre {{ padding: 0.75em 1em; border: 1px solid #e3e3e8; border-radius: 6px; backg
 pre code {{ font-size: 1em; padding: 0; background: none; }}
 blockquote {{ margin-left: 0; margin-right: 0; padding-left: 1em; border-left: 3px solid #c9cad0; color: #5c5f68; }}
 table {{ border-collapse: collapse; }}
+table:has(img.diagram) {{ table-layout: fixed; width: 100%; overflow-wrap: anywhere; }}
 th, td {{ padding: 0.4em 0.75em; border: 1px solid #e3e3e8; }}
 th {{ background: #f4f4f6; font-weight: 600; }}
 img {{ max-width: 100%; height: auto; }}
+img.diagram {{ vertical-align: middle; }}
+img.diagram-block {{ display: block; margin: 0 auto 1em; }}
+@media screen {{
+  main:has(> img.diagram-block:only-child) {{ max-width: none; padding: clamp(1em, 3vw, 2em); }}
+  main > img.diagram-block:only-child {{ margin-bottom: 0; }}
+}}
 hr {{ margin: 2em 0; border: 0; border-top: 1px solid #e3e3e8; }}
 pre.html-source {{ padding: 0; border: 0; background: none; color: #8a8d97; }}
 .footnote-definition {{ font-size: 0.875em; color: #5c5f68; }}
@@ -278,7 +359,13 @@ nav.toc li + li, nav.toc li > ul {{ margin-top: 0.15em; }}
 nav.toc a {{ text-decoration: none; }}
 @media print {{
   main {{ max-width: none; padding: 0; }}
+  main > :last-child {{ margin-bottom: 0; }}
   pre, blockquote, tr, img, .callout {{ break-inside: avoid; }}
+  .diagram-section {{ display: inline-block; vertical-align: top; width: 100%; --diagram-space: 4em; }}
+  .diagram-section > :first-child {{ margin-top: 0.8em; }}
+  .diagram-section > :last-child {{ margin-bottom: 0; }}
+  .diagram-section + p {{ margin-top: 0.8em; }}
+  img.diagram {{ max-width: min(100%, calc(max(1em, 100vh - var(--diagram-space, 2em)) * var(--aspect))); page-break-inside: avoid; }}
   h1, h2, h3, h4, h5, h6 {{ break-after: avoid; break-inside: avoid; }}
 }}
 "#

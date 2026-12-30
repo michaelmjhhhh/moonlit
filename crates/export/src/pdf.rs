@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::{ExportSource, ExportStyle, MARGIN_PT, temp_path_beside};
+use crate::{Destination, Document, ExportFormat, ExportStyle, ExportWarnings, Items, MARGIN_PT};
 
 pub const WORKER_ARG: &str = "--export-pdf-worker";
 
@@ -14,33 +14,33 @@ const ERROR_PREFIX: &str = "moonlit-export-error: ";
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-pub fn export(
-    source: &ExportSource,
+pub fn export<'a>(
+    source: impl Into<Document<'a>>,
     style: &ExportStyle,
     path: &Path,
     executable: &Path,
 ) -> Result<()> {
-    let html = crate::render_html(source, style);
-    let temp = temp_path_beside(path)?;
-    // EXTERNAL(appkit): Pre-creating the target file fails fast instead of letting AppKit raise an unseen alert.
-    std::fs::File::create(&temp)
-        .with_context(|| format!("couldn’t write to {}", folder_of(path).display()))?;
-    let result = run_worker_process(executable, html, style.paper, &temp)
-        .and_then(|()| check_pdf(&temp))
-        .and_then(|()| {
-            std::fs::rename(&temp, path)
-                .with_context(|| format!("couldn’t write {}", path.display()))
-        });
-    if result.is_err() {
-        std::fs::remove_file(&temp).ok();
-    }
-    result
+    let items = Items::new(source.into(), style, ExportFormat::Pdf)?;
+    let destination = Destination {
+        path: path.to_owned(),
+        allow_replace: true,
+    };
+    print(items, &destination, executable)?;
+    Ok(())
 }
 
-fn folder_of(path: &Path) -> &Path {
-    path.parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
+pub(crate) fn print(
+    items: Items<'_>,
+    destination: &Destination,
+    executable: &Path,
+) -> Result<ExportWarnings> {
+    let paper = items.style.paper;
+    let (html, warnings) = crate::html::render(items);
+    destination.stage(|temp| {
+        run_worker_process(executable, html, paper, temp.path())?;
+        check_pdf(temp.path())
+    })?;
+    Ok(warnings)
 }
 
 fn run_worker_process(
@@ -103,7 +103,10 @@ fn run_worker_process(
 fn check_pdf(path: &Path) -> Result<()> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     let mut file = std::fs::File::open(path).context("the PDF exporter wrote no file")?;
-    let len = file.metadata().context("the PDF exporter wrote no file")?.len();
+    let len = file
+        .metadata()
+        .context("the PDF exporter wrote no file")?
+        .len();
     if len < 10 {
         bail!("the PDF exporter wrote an incomplete file");
     }
@@ -394,6 +397,7 @@ pub fn current_executable() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ExportSource;
 
     fn export_with(executable: &str) -> (Result<()>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

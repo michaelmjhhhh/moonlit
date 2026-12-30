@@ -19,13 +19,16 @@ use resvg::{tiny_skia, usvg};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path, sync::Arc};
 mod edit;
+mod export;
 mod fonts;
 mod geometry;
 pub use edit::*;
+pub use export::VectorImage;
 use fonts::Metrics;
 pub use geometry::*;
 
 pub const EMPTY: &str = r##"{"type":"excalidraw","version":2,"source":"https://github.com/michaelmjhhhh/moonlit","elements":[],"appState":{"viewBackgroundColor":"#ffffff"},"files":{}}"##;
+const MAX_IMAGE_PIXELS: u64 = 32_000_000;
 pub fn is_board(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("excalidraw"))
@@ -297,12 +300,12 @@ impl Drawing {
         self.elements.iter().all(|e| e.is_deleted)
     }
     pub fn extent(&self) -> Rect {
-        self.padded_bounds(|e| if e.is_frame_like() { 36. } else { 12. })
+        self.padded_bounds(|e| Some(export_padding(e)))
     }
     pub fn layer_extent(&self) -> Rect {
-        self.padded_bounds(paint_padding)
+        self.padded_bounds(|e| Some(paint_padding(e)))
     }
-    fn padded_bounds(&self, padding: impl Fn(&Element) -> f64) -> Rect {
+    fn padded_bounds(&self, padding: impl Fn(&Element) -> Option<f64>) -> Rect {
         let mut b = [
             f64::INFINITY,
             f64::INFINITY,
@@ -315,7 +318,7 @@ impl Drawing {
             .zip(self.bounds.iter())
             .filter(|(e, _)| !e.is_deleted)
         {
-            let pad = padding(e);
+            let Some(pad) = padding(e) else { continue };
             for i in 0..2 {
                 b[i] = b[i].min(r[i] - pad);
                 b[i + 2] = b[i + 2].max(r[i + 2] + pad)
@@ -613,7 +616,7 @@ impl Drawing {
         }
         Some(image::Frame::new(image::RgbaImage::from_raw(w, h, data)?))
     }
-    fn svg(&self, area: Rect, dark: bool, standalone: bool) -> String {
+    fn svg(&self, area: Rect, options: SvgExportOpts<'_>) -> String {
         let [x, y, r, b] = area;
         let visible: Vec<_> = self
             .elements
@@ -635,11 +638,9 @@ impl Drawing {
             &Metrics,
             &SvgExportOpts {
                 area: Some(area),
-                inline_fonts: standalone,
-                paint_background: standalone && !self.transparent,
+                paint_background: options.paint_background && !self.transparent,
                 background: self.source.background.clone(),
-                dark,
-                ..Default::default()
+                ..options
             },
         )
     }
@@ -649,7 +650,15 @@ impl Drawing {
             let [r, g, b, a] = self.background(dark);
             pix.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
         }
-        let svg = self.svg(area, dark, false);
+        let svg = self.svg(
+            area,
+            SvgExportOpts {
+                dark,
+                inline_fonts: false,
+                paint_background: false,
+                ..Default::default()
+            },
+        );
         let opt = fonts::svg_options();
         let tree = usvg::Tree::from_str(&svg, &opt).ok()?;
         resvg::render(
@@ -661,12 +670,33 @@ impl Drawing {
     }
 }
 
+fn export_padding(element: &Element) -> f64 {
+    if element.is_frame_like() { 36. } else { 12. }
+}
+
 fn paint_padding(element: &Element) -> f64 {
     let margin = match element.ty() {
         ElementType::Rectangle | ElementType::Diamond | ElementType::Ellipse => 12.,
         _ => 36.,
     };
     (element.stroke_width * 2.).max(margin)
+}
+
+fn render_svg_image(tree: &usvg::Tree) -> Result<tiny_skia::Pixmap, &'static str> {
+    let size = tree.size().to_int_size();
+    let limit = quiet_board::board::consts::MAX_IMAGE_WIDTH_OR_HEIGHT as f32;
+    let scale = (limit / size.width().max(size.height()) as f32).min(1.);
+    let mut pixels = tiny_skia::Pixmap::new(
+        (size.width() as f32 * scale).ceil() as u32,
+        (size.height() as f32 * scale).ceil() as u32,
+    )
+    .ok_or("Unsupported SVG dimensions")?;
+    resvg::render(
+        tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    Ok(pixels)
 }
 
 fn patch_record(record: &mut Value, before: &Value, after: &Value) {

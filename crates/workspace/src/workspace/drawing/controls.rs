@@ -37,6 +37,7 @@ pub(super) fn menu(
     let can = v.editable();
     let sel = can && n > 0;
     let available = |op| can && v.drawing.can_edit(&v.selected, op);
+    let focus = v.focus.clone();
     let order = view.clone();
     let align = view.clone();
     let style = view.clone();
@@ -144,12 +145,20 @@ pub(super) fn menu(
             can,
             |v, _, cx| v.toggle_grid(cx),
         ))
-        .item(item(&view, "Export PNG…", true, |v, w, cx| {
-            v.export(false, w, cx)
-        }))
-        .item(item(&view, "Export SVG…", true, |v, w, cx| {
-            v.export(true, w, cx)
-        }))
+        .separator()
+        .submenu("Export", window, cx, move |menu, _, _| {
+            menu.action_context(focus.clone())
+                .item(item(&view, "PNG…", true, |v, w, cx| {
+                    v.export(false, w, cx)
+                }))
+                .item(item(&view, "SVG…", true, |v, w, cx| {
+                    v.export(true, w, cx)
+                }))
+                .separator()
+                .menu("HTML…", Box::new(ExportHtml))
+                .menu("PDF…", Box::new(ExportPdf))
+                .menu("Word Document…", Box::new(ExportDocx))
+        })
 }
 
 impl BoardView {

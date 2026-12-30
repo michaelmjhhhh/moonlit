@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -6,9 +8,9 @@ use docx_rs as w;
 use markdown::{CalloutTone, MarkdownEvent, Outline, Property, TocEntry};
 use pulldown_cmark::{Alignment, Event, Tag, TagEnd};
 
-use crate::html::collect_alt;
+use crate::diagrams::{Diagram, ExportWarnings, Item, Items};
 use crate::{
-    ACCENT, CALLOUT_HIGHLIGHT_OPACITY, CALLOUT_OPACITY, ExportSource, ExportStyle,
+    ACCENT, CALLOUT_HIGHLIGHT_OPACITY, CALLOUT_OPACITY, ExportFormat, ExportSource, ExportStyle,
     HIGHLIGHT_OPACITY, MARGIN_PT, hex, images, is_xml_char, tint, tone_color,
 };
 
@@ -50,15 +52,37 @@ const POINTS_PER_INCH: f32 = 72.;
 const EMUS_PER_96_DPI_PIXEL: f32 = 9525.;
 
 pub fn render_docx(source: &ExportSource, style: &ExportStyle) -> Result<Vec<u8>> {
-    let (events, outline) = markdown::events_with_outline(source.markdown);
-    let mut writer = Writer::new(source, style, outline);
-    let mut events = events.into_iter();
-    while let Some(event) = events.next() {
-        match event {
-            MarkdownEvent::Event(Event::Start(Tag::Image { dest_url, .. })) => {
-                let alt = collect_alt(&mut events);
-                writer.image(&dest_url, &alt);
+    Ok(render(Items::markdown(source, style, ExportFormat::Docx))?.0)
+}
+
+pub(crate) fn render(mut items: Items<'_>) -> Result<(Vec<u8>, ExportWarnings)> {
+    let mut writer = Writer::new(
+        items.base_dir,
+        items.style,
+        std::mem::take(&mut items.outline),
+    );
+    for item in &mut items {
+        let event = match item {
+            Item::Markdown(event) => event,
+            Item::Image { url, alt, .. } => {
+                writer.image(&url, &alt);
+                continue;
             }
+            Item::Diagram(diagram) => {
+                writer.diagram(diagram);
+                continue;
+            }
+            Item::MermaidSource(source) => {
+                writer.finish_paragraph();
+                writer.verbatim_paragraph(CODE_BLOCK, &source);
+                continue;
+            }
+            Item::MissingDrawing(alt) => {
+                writer.push_run(writer.run(&format!("Drawing unavailable ({alt})")).italic());
+                continue;
+            }
+        };
+        match event {
             MarkdownEvent::Event(event) => writer.event(event),
             MarkdownEvent::StartHighlight => writer.highlight += 1,
             MarkdownEvent::EndHighlight => writer.highlight = writer.highlight.saturating_sub(1),
@@ -79,7 +103,7 @@ pub fn render_docx(source: &ExportSource, style: &ExportStyle) -> Result<Vec<u8>
             MarkdownEvent::TableOfContents(entries) => writer.contents(&entries),
         }
     }
-    writer.finish()
+    Ok((writer.finish()?, items.warnings))
 }
 
 // EXTERNAL(word): A leading underscore hides a bookmark from Word's bookmark list.
@@ -93,9 +117,10 @@ struct VerbatimBlock {
 }
 
 struct Writer<'a> {
-    source: &'a ExportSource<'a>,
+    base_dir: Option<&'a Path>,
     style: &'a ExportStyle,
     docx: w::Docx,
+    descriptions: Vec<String>,
     paragraph: Option<w::Paragraph>,
     link: Option<w::Hyperlink>,
     bold: usize,
@@ -131,7 +156,7 @@ struct TableState {
 }
 
 impl<'a> Writer<'a> {
-    fn new(source: &'a ExportSource<'a>, style: &'a ExportStyle, outline: Outline) -> Self {
+    fn new(base_dir: Option<&'a Path>, style: &'a ExportStyle, outline: Outline) -> Self {
         let text_font = style.text_font.as_deref().unwrap_or(SYSTEM_TEXT_FONT);
         let size = half_points(style.text_size_pt());
         let (width, height) = style.paper;
@@ -160,9 +185,10 @@ impl<'a> Writer<'a> {
             .map(|(ix, heading)| (heading.anchor().clone(), ix))
             .collect();
         Self {
-            source,
+            base_dir,
             style,
             docx,
+            descriptions: Vec::new(),
             paragraph: None,
             link: None,
             bold: 0,
@@ -420,16 +446,57 @@ impl<'a> Writer<'a> {
         }
     }
 
+    fn diagram(&mut self, diagram: Diagram) {
+        if diagram.block {
+            self.finish_paragraph();
+        }
+        let mut available = self.style.content_width_pt();
+        if let Some(table) = &self.table {
+            available = available / table.alignments.len().max(1) as f32 - 12.;
+        } else if !self.lists.is_empty() {
+            available -= list_indent(self.lists.len() - 1) as f32 / 20.;
+        } else if self.quote_depth > 0 {
+            available -= LIST_INDENT_TWIPS as f32 * self.quote_depth as f32 / 20.;
+        } else if !self.callouts.is_empty() {
+            available -= 2. * (CALLOUT_PAD_PT + 1) as f32;
+        }
+        let max_width = available.max(1.) * WORD_IMAGE_DPI / POINTS_PER_INCH;
+        let (width, height) = diagram.dimensions();
+        let scale = (max_width / width)
+            .min(self.style.diagram_height_px() / height)
+            .min(1.);
+        let (width, height) = (width * scale, height * scale);
+        let pic = w::Pic::new_with_dimensions(
+            std::rc::Rc::unwrap_or_clone(diagram.bytes),
+            width.ceil() as u32,
+            height.ceil() as u32,
+        )
+        .size(emu(width), emu(height));
+        self.descriptions.push(diagram.alt);
+        self.push_run(w::Run::new().add_image(pic));
+        if let Some(paragraph) = &mut self.paragraph {
+            // EXTERNAL(word): Multiple line spacing also scales the line box of an inline picture.
+            let spacing = paragraph.property.line_spacing.take().unwrap_or_default();
+            paragraph.property.line_spacing = Some(spacing.line(240));
+        }
+        if diagram.block
+            && let Some(paragraph) = self.paragraph.take()
+        {
+            self.push_paragraph(paragraph.align(w::AlignmentType::Center));
+        }
+    }
+
     fn image(&mut self, url: &str, alt: &str) {
-        let loaded = images::load(url, self.source.base_dir).and_then(images::LocalImage::into_png);
+        let loaded = images::load(url, self.base_dir).and_then(images::LocalImage::into_png);
         if let Some((png, width_px, height_px)) = loaded {
             let (width, height) = images::fitted_dimensions(
                 width_px,
                 height_px,
                 self.style.content_width_pt() * WORD_IMAGE_DPI / POINTS_PER_INCH,
             );
-            let pic = w::Pic::new_with_dimensions(png, width_px, height_px)
-                .size(emu(width), emu(height));
+            let pic =
+                w::Pic::new_with_dimensions(png, width_px, height_px).size(emu(width), emu(height));
+            self.descriptions.push(alt.to_owned());
             self.push_run(w::Run::new().add_image(pic));
             return;
         }
@@ -730,11 +797,41 @@ impl<'a> Writer<'a> {
                 .add_numbering(numbering);
         }
         let mut bytes = std::io::Cursor::new(Vec::new());
-        docx.build()
+        let mut package = docx.build();
+        if !self.descriptions.is_empty() {
+            package.document = describe_pictures(&package.document, &self.descriptions)?;
+        }
+        package
             .pack(&mut bytes)
             .context("couldn’t assemble the Word document")?;
         Ok(bytes.into_inner())
     }
+}
+
+// EXTERNAL(docx-rs): 0.4.22 emits the same wp:docPr id for every picture and offers no description setter.
+fn describe_pictures(document: &[u8], descriptions: &[String]) -> Result<Vec<u8>> {
+    let xml = std::str::from_utf8(document)?;
+    let tree = roxmltree::Document::parse(xml)?;
+    let mut output = String::with_capacity(xml.len());
+    let mut offset = 0;
+    let mut pictures = tree.descendants().filter(|node| node.has_tag_name("docPr"));
+    for (ix, description) in descriptions.iter().enumerate() {
+        let range = pictures
+            .next()
+            .context("Missing Word picture properties")?
+            .range();
+        output.push_str(&xml[offset..range.start]);
+        let id = ix + 1;
+        let label: String = description.chars().filter(|&ch| is_xml_char(ch)).collect();
+        write!(
+            output,
+            r#"<wp:docPr id="{id}" name="Figure {id}" descr="{}" />"#,
+            crate::html::escape_html(&label)
+        )?;
+        offset = range.end;
+    }
+    output.push_str(&xml[offset..]);
+    Ok(output.into_bytes())
 }
 
 // EXTERNAL(word): Built-in style names such as `Heading1` enable Word's navigation pane.

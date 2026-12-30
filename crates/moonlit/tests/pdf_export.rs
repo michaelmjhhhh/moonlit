@@ -74,10 +74,94 @@ fn prints_callouts_highlights_and_properties_like_the_preview() {
     let pdf = std::fs::read(&path).unwrap();
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("(https://example.com/x)"));
-    let fills = pdf_rgb_fill_colors(&pdf);
     let tip_panel = [233., 243., 239.];
     let highlight = [251., 223., 212.];
-    for expected in [tip_panel, highlight] {
+    assert_fills(&pdf, &[tip_panel, highlight]);
+}
+
+fn test_drawing(height: f64) -> board::Drawing {
+    let mut drawing = board::Drawing::parse(&board::EMPTY.replace("#ffffff", "#b2f2bb")).unwrap();
+    drawing.draw(board::Shape::Rect, &[[-50., -80.], [200., height - 80.]]);
+    drawing
+}
+
+#[test]
+fn prints_mermaid_and_a_local_drawing_as_vectors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.pdf");
+    std::fs::write(
+        dir.path().join("my board.excalidraw"),
+        test_drawing(120.).serialize().unwrap(),
+    )
+    .unwrap();
+    let note = ExportSource {
+        base_dir: Some(dir.path()),
+        ..source("~~~mermaid\ngraph LR\nA --> B\n~~~\n\n![Board](my%20board.excalidraw)")
+    };
+    let style = ExportStyle::default();
+    export::pdf::export(&note, &style, &path, moonlit()).unwrap();
+    let pdf = std::fs::read(path).unwrap();
+    let accent = style.mermaid_theme.accents[0];
+    assert_fills(
+        &pdf,
+        &[
+            [accent.r as f32, accent.g as f32, accent.b as f32],
+            [178., 242., 187.],
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&pdf)
+            .matches("/Type /Page /")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn tall_diagrams_fit_one_page_including_on_landscape_paper() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tall.pdf");
+    let drawing = test_drawing(3100.);
+    let edges = (0..25)
+        .map(|i| format!("N{i}"))
+        .collect::<Vec<_>>()
+        .join(" --> ");
+    let code = format!("~~~mermaid\nflowchart TD\n{edges}\n~~~");
+    for paper in [export::A4, (792., 612.)] {
+        let style = ExportStyle {
+            paper,
+            ..Default::default()
+        };
+        let accent = style.mermaid_theme.accents[0];
+        for (document, expected) in [
+            (
+                export::Document::Drawing {
+                    drawing: &drawing,
+                    title: "Board",
+                },
+                [178., 242., 187.],
+            ),
+            (
+                export::Document::Markdown(source(&code)),
+                [accent.r as f32, accent.g as f32, accent.b as f32],
+            ),
+        ] {
+            export::pdf::export(document, &style, &path, moonlit()).unwrap();
+            let pdf = std::fs::read(&path).unwrap();
+            assert_fills(&pdf, &[expected]);
+            assert_eq!(
+                String::from_utf8_lossy(&pdf)
+                    .matches("/Type /Page /")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+fn assert_fills(pdf: &[u8], expected: &[[f32; 3]]) {
+    let fills = pdf_rgb_fill_colors(pdf);
+    for expected in expected {
         assert!(
             fills
                 .iter()

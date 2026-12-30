@@ -726,6 +726,23 @@ impl Image {
     }
 }
 
+pub fn drawing_alt(alt: &str) -> (&str, Option<u16>) {
+    if let Some((label, width)) = alt.rsplit_once('|')
+        && let Ok(width) = width.trim().parse::<u16>()
+        && width > 0
+    {
+        (label.trim_end(), Some(width))
+    } else {
+        (alt, None)
+    }
+}
+
+pub fn fence_language(info: &str) -> Option<&str> {
+    info.split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+        .next()
+        .filter(|lang| !lang.is_empty())
+}
+
 #[derive(Clone, Debug)]
 pub struct CodeBlock {
     language: Option<Arc<str>>,
@@ -986,11 +1003,7 @@ impl<'a> BlockParser<'a> {
             }
             Tag::CodeBlock(kind) => {
                 let language = match kind {
-                    CodeBlockKind::Fenced(info) => info
-                        .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
-                        .next()
-                        .filter(|lang| !lang.is_empty())
-                        .map(Arc::from),
+                    CodeBlockKind::Fenced(info) => fence_language(&info).map(Arc::from),
                     CodeBlockKind::Indented => None,
                 };
                 Some(BlockKind::Code(CodeBlock::new(
