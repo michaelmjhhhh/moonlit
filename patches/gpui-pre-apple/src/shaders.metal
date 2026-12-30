@@ -899,6 +899,37 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
   return ycbcrToRGBTransform * ycbcr;
 }
 
+struct NativeViewVertexOutput {
+  float4 position [[position]];
+  float clip_distance [[clip_distance]][4];
+};
+
+struct NativeViewFragmentInput {
+  float4 position [[position]];
+};
+
+vertex NativeViewVertexOutput native_view_vertex(
+    uint unit_vertex_id [[vertex_id]], uint native_view_id [[instance_id]],
+    constant float2 *unit_vertices [[buffer(SurfaceInputIndex_Vertices)]],
+    constant SurfaceBounds *native_views [[buffer(SurfaceInputIndex_Surfaces)]],
+    constant Size_DevicePixels *viewport_size
+    [[buffer(SurfaceInputIndex_ViewportSize)]]) {
+  float2 unit_vertex = unit_vertices[unit_vertex_id];
+  SurfaceBounds native_view = native_views[native_view_id];
+  float4 device_position =
+      to_device_position(unit_vertex, native_view.bounds, viewport_size);
+  float4 clip_distance = distance_from_clip_rect(
+      unit_vertex, native_view.bounds, native_view.content_mask.bounds);
+  return NativeViewVertexOutput{
+      device_position,
+      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
+}
+
+// The pipeline does not blend, so this erases what was drawn beneath the view.
+fragment float4 native_view_fragment(NativeViewFragmentInput input [[stage_in]]) {
+  return float4(0.);
+}
+
 float4 hsla_to_rgba(Hsla hsla) {
   float h = hsla.h * 6.0; // Now, it's an angle but scaled in [0, 6) range
   float s = hsla.s;

@@ -60,6 +60,9 @@ pub(super) struct DocumentTab {
     pub(super) id: u64,
     pub(super) document: DocumentFile,
     pub(super) board: Option<Entity<super::drawing::BoardView>>,
+    pub(super) html: Option<Entity<super::html::HtmlView>>,
+    pub(super) html_focus: Option<Subscription>,
+    pub(super) html_layout: super::LayoutMode,
     pub(super) editor: Entity<EditorState>,
     pub(super) editor_pane: Entity<EditorPane>,
     pub(super) preview: Entity<MarkdownPreview>,
@@ -176,6 +179,9 @@ impl DocumentTab {
             id,
             document: DocumentFile::default(),
             board: None,
+            html: None,
+            html_focus: None,
+            html_layout: super::LayoutMode::Preview,
             editor,
             editor_pane,
             preview,
@@ -381,8 +387,10 @@ impl Workspace {
         self.update_outline(true, cx);
         self.sync_outline_position(cx);
         self.count_selection(cx);
+        let layout = self.layout();
         self.scroll_metrics.update(cx, |metrics, cx| {
-            metrics.set_panes(editor, editor_pane, preview, cx)
+            metrics.set_layout(layout, cx);
+            metrics.set_panes(editor, editor_pane, preview, cx);
         });
         if let Some(entry) = self
             .tab_entries()

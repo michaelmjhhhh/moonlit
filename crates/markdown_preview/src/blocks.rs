@@ -1533,7 +1533,7 @@ fn open_link(
     let Some(link) = link_path(url) else {
         return;
     };
-    if is_markdown_path(&link) || board::is_board(&link) {
+    if is_markdown_path(&link) || board::is_board(&link) || is_html_path(&link) {
         let path = resolve_path(url, base_dir).unwrap_or_else(|| link.clone());
         let heading = url
             .split_once('#')
@@ -1556,6 +1556,12 @@ fn is_markdown_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+fn is_html_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
 
 #[cfg(test)]

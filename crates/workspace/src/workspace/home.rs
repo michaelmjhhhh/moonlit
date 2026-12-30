@@ -39,7 +39,7 @@ use super::{
     NewBoard, NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
 };
 use crate::KEY_CONTEXT as WORKSPACE_KEY_CONTEXT;
-use crate::folder::is_markdown;
+use crate::folder::{is_html, is_markdown};
 use crate::recent_folders::{self, Label};
 
 pub(crate) const KEY_CONTEXT: &str = "Home";
@@ -78,13 +78,14 @@ pub(super) struct FolderSnapshot {
     pub(super) truncated: bool,
     pub(super) note_count: usize,
     drawing_count: usize,
+    html_count: usize,
     pub(super) latest_note: Option<NotePreview>,
     pub(super) paper_seeds: [u64; PAPERS],
 }
 
 impl FolderSnapshot {
     fn document_count(&self) -> usize {
-        self.note_count + self.drawing_count
+        self.note_count + self.drawing_count + self.html_count
     }
 
     fn count_label(&self) -> SharedString {
@@ -95,9 +96,10 @@ impl FolderSnapshot {
         if self.truncated && count == 0 {
             return "Large folder".into();
         }
-        let noun = match (self.note_count, self.drawing_count) {
-            (_, 0) => "note",
-            (0, _) => "drawing",
+        let noun = match (self.note_count, self.drawing_count, self.html_count) {
+            (_, 0, 0) => "note",
+            (0, _, 0) => "drawing",
+            (0, 0, _) => "page",
             _ => "document",
         };
         let suffix = if self.truncated { "+" } else { "" };
@@ -1808,6 +1810,7 @@ fn scan_folder_preview_cancellable(
         truncated: bool,
         note_count: usize,
         drawing_count: usize,
+        html_count: usize,
         recent: Vec<(SystemTime, PathBuf)>,
     }
 
@@ -1840,6 +1843,8 @@ fn scan_folder_preview_cancellable(
                 walk(&entry.path(), depth + 1, state);
             } else if kind.is_file() && board::is_board(Path::new(&name)) {
                 state.drawing_count += 1;
+            } else if kind.is_file() && is_html(Path::new(&name)) {
+                state.html_count += 1;
             } else if kind.is_file() && is_markdown(Path::new(&name)) {
                 state.note_count += 1;
                 let file_path = entry.path();
@@ -1879,6 +1884,7 @@ fn scan_folder_preview_cancellable(
         truncated: false,
         note_count: 0,
         drawing_count: 0,
+        html_count: 0,
         recent: Vec::new(),
     };
     walk_entries(root_entries, 0, &mut state);
@@ -1888,6 +1894,7 @@ fn scan_folder_preview_cancellable(
             truncated: true,
             note_count: state.note_count,
             drawing_count: state.drawing_count,
+            html_count: state.html_count,
             latest_note: None,
             paper_seeds: default_seeds(path),
         };
@@ -1916,6 +1923,7 @@ fn scan_folder_preview_cancellable(
         truncated: state.truncated,
         note_count: state.note_count,
         drawing_count: state.drawing_count,
+        html_count: state.html_count,
         latest_note,
         paper_seeds: seeds,
     }

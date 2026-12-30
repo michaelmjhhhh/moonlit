@@ -283,7 +283,7 @@ impl Workspace {
         self.set_sidebar_view(SidebarView::Search, window, cx);
         let query = self.search.query.clone();
         let selection = self
-            .layout
+            .layout()
             .shows_editor()
             .then(|| self.tab().editor.read(cx).selected_text().to_string())
             .filter(|text| !text.trim().is_empty() && !text.contains('\n'))
@@ -624,7 +624,7 @@ impl Workspace {
             });
             self.search.highlight = Some((highlight, subscription));
         }
-        if !self.layout.shows_editor() {
+        if !self.layout().shows_editor() {
             self.tab()
                 .preview
                 .update(cx, |preview, cx| preview.reveal_offset(range.start, cx));

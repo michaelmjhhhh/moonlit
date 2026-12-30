@@ -393,6 +393,12 @@ impl Workspace {
     }
 
     pub(super) fn update_outline(&mut self, new_document: bool, cx: &mut Context<Self>) {
+        if self.tab().board.is_some() || self.tab().html.is_some() {
+            self.outline.update(cx, |view, cx| {
+                view.apply_from_preview(Outline::default(), new_document, cx);
+            });
+            return;
+        }
         let preview = self.tab().preview.read(cx);
         if preview.is_active() {
             if !preview.is_parsing() {
@@ -415,7 +421,7 @@ impl Workspace {
     }
 
     pub(super) fn outline_position(&self, cx: &App) -> Option<usize> {
-        if !self.layout.shows_editor() {
+        if !self.layout().shows_editor() {
             return self.tab().preview.read(cx).reading_offset();
         }
         let editor = self.tab().editor.read(cx);
@@ -427,7 +433,7 @@ impl Workspace {
     }
 
     pub(super) fn caret_in_view(&self, cx: &App) -> Option<usize> {
-        if !self.layout.shows_editor() {
+        if !self.layout().shows_editor() {
             return None;
         }
         let editor = self.tab().editor.read(cx);
@@ -499,7 +505,7 @@ impl Workspace {
             tab.preview.clone(),
         );
         let offset = offset.min(editor.read(cx).text().len());
-        if self.layout.shows_editor() {
+        if self.layout().shows_editor() {
             let row = editor.read(cx).text().offset_to_point(offset).row;
             editor.update(cx, |editor, cx| {
                 editor.set_selected_range(offset..offset, cx)

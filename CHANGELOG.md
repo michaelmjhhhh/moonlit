@@ -33,6 +33,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Added
+
+- Open local `.html` and `.htm` files directly as rendered webpages via macOS WebKit, with ⌘1, ⌘2 and ⌘3 to switch between HTML source, live split preview and full preview.
+
 ### Changed
 
 - Cache release notes on disk per Moonlit version so Settings → Updates only fetches from GitHub after an update.

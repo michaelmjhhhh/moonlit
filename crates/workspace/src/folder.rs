@@ -56,14 +56,16 @@ impl FolderEntry {
             for child in &self.children {
                 child.collect_notes(paths);
             }
-        } else if is_markdown(&self.path) || board::is_board(&self.path) {
+        } else if is_markdown(&self.path) || board::is_board(&self.path) || is_html(&self.path) {
             paths.push(self.path.clone());
         }
     }
 
     pub(super) fn count_files(&self, counts: &mut HashMap<SharedString, usize>) -> usize {
         if !self.is_dir {
-            return usize::from(is_markdown(&self.path) || board::is_board(&self.path));
+            return usize::from(
+                is_markdown(&self.path) || board::is_board(&self.path) || is_html(&self.path),
+            );
         }
         let count = self
             .children
@@ -170,10 +172,15 @@ pub(super) fn is_markdown(path: &Path) -> bool {
     file_kind(path) == Some(FileKind::Markdown)
 }
 
+pub(super) fn is_html(path: &Path) -> bool {
+    file_kind(path) == Some(FileKind::Html)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileKind {
     Markdown,
     Board,
+    Html,
     Image,
     Attachment(AttachmentKind),
 }
@@ -217,6 +224,8 @@ pub(super) fn file_kind(path: &Path) -> Option<FileKind> {
         Some(FileKind::Board)
     } else if listed(&["md", "markdown"]) {
         Some(FileKind::Markdown)
+    } else if listed(&["html", "htm"]) {
+        Some(FileKind::Html)
     } else if listed(IMAGE_EXTENSIONS) {
         Some(FileKind::Image)
     } else {
@@ -306,6 +315,8 @@ pub(super) fn find_note(folder: &Path, link: &Path) -> Option<PathBuf> {
     }
     let candidates = if board::is_board(link) {
         matching_files(folder, board::is_board)
+    } else if is_html(link) {
+        matching_files(folder, is_html)
     } else {
         markdown_files(folder)
     };

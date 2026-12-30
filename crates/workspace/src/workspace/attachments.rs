@@ -29,7 +29,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match file_kind(&path) {
-            Some(FileKind::Markdown | FileKind::Board) => self.open_tree_file(path, window, cx),
+            Some(FileKind::Markdown | FileKind::Board | FileKind::Html) => {
+                self.open_tree_file(path, window, cx)
+            }
             Some(FileKind::Image) => self.view_image(path, window, cx),
             Some(FileKind::Attachment(_)) => cx.open_with_system(&path),
             None => {}
@@ -114,7 +116,7 @@ impl Workspace {
         let Some(editor) = self
             .tabs
             .iter()
-            .find(|tab| tab.id == tab_id && tab.board.is_none())
+            .find(|tab| tab.id == tab_id && tab.board.is_none() && tab.html.is_none())
             .map(|tab| tab.editor.clone())
         else {
             return;
@@ -189,6 +191,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self
+            .tabs
+            .iter()
+            .any(|tab| tab.id == tab_id && tab.board.is_none() && tab.html.is_none())
+        {
+            return false;
+        }
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::ExternalPaths(paths)
