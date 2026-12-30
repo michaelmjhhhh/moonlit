@@ -8,7 +8,9 @@ use crate::theme::{self, Appearance};
 use crate::workspace::LayoutMode;
 
 const MACOS_CONFIG_SUBDIR: &str = "Library/Application Support/Moonlit";
+const MACOS_CACHE_SUBDIR: &str = "Library/Caches/Moonlit";
 const XDG_CONFIG_DIR: &str = "moonlit";
+const XDG_CACHE_DIR: &str = "moonlit";
 const LEGACY_MACOS_CONFIG_SUBDIR: &str = "Library/Application Support/Neon";
 const LEGACY_XDG_CONFIG_DIR: &str = "neon";
 
@@ -196,6 +198,19 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
     };
     migrate_legacy_dir(&legacy, &dir);
     Some(dir)
+}
+
+pub(crate) fn cache_dir() -> Option<PathBuf> {
+    let home = crate::workspace::home_dir();
+    if cfg!(target_os = "macos") {
+        Some(home?.join(MACOS_CACHE_SUBDIR))
+    } else {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.map(|home| home.join(".cache")))?;
+        Some(base.join(XDG_CACHE_DIR))
+    }
 }
 
 fn migrate_legacy_dir(legacy: &Path, current: &Path) {

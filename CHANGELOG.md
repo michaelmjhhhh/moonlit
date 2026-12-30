@@ -35,6 +35,7 @@ Groups, in this order:
 
 ### Changed
 
+- Cache release notes on disk per Moonlit version so Settings → Updates only fetches from GitHub after an update.
 - Unify Excalidraw terminology to "Drawing" across Home, the File menu, the folder sidebar, and Quick Open (whiteboard search keywords remain supported).
 
 ## [0.39.0] - 2026-12-29
