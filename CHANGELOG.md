@@ -38,6 +38,7 @@ Groups, in this order:
 - Rewrite the README to organize features, shortcuts, and workspace crates around Moonlit's current capabilities.
 - Update the website branding and Open Graph image to reflect Moonlit as a Markdown workspace.
 - Redesign the landing page with a dark, interactive moonlight spotlight over the moonrise artwork, hover-expanding capability icons, and a dark-glass interactive demo modal.
+- Refine the `/` slash command menu with native UI typography, aligned semantic icons and trailing monospace commands, a grouped layout, shortcut footer hints, and a recessed template preview card.
 
 ### Fixed
 
