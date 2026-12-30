@@ -52,7 +52,6 @@
 :root {
   --bg: #000000;
   --fg: #ffffff;
-  --muted: rgba(255, 255, 255, 0.56);
   --accent: #ce9bf8;
   --accent-soft: #e5c9ff;
   --accent-wash: rgba(206, 155, 248, 0.16);
@@ -91,49 +90,20 @@ button { font: inherit; color: inherit; }
   align-items: center;
   justify-content: center;
   width: 100%;
+  height: 100vh;
   height: 100svh;
-  min-height: 100vh;
   padding: 96px 20px;
   text-align: center;
   overflow: hidden;
 }
 
 .spotlight-root {
-  --spot-x: 74%;
-  --spot-y: 42%;
-  --mid-x: 74%;
-  --mid-y: 42%;
-  --tail-x: 74%;
-  --tail-y: 42%;
-  --spot-r: 40vmin;
-  --pan-x: 0px;
-  --pan-y: 0px;
-  --image-opacity: 0.28;
-  --image-grayscale: 0.42;
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-}
-
-.spotlight-image-stack {
-  position: absolute;
-  inset: 0;
-  opacity: var(--image-opacity);
-}
-
-.spotlight-ambient,
-.spotlight-core,
-.spotlight-glow,
-.spotlight-vignette {
-  position: absolute;
-  inset: 0;
-}
-
-.spotlight-ambient {
-  opacity: 0.22;
-  filter: brightness(0.68);
+  contain: strict;
 }
 
 .spotlight-img {
@@ -143,46 +113,16 @@ button { font: inherit; color: inherit; }
   height: 100%;
   object-fit: cover;
   object-position: 68% 46%;
-  transform: translate3d(var(--pan-x), var(--pan-y), 0) scale(1.06);
-  will-change: transform;
-  filter: grayscale(var(--image-grayscale));
+  transform: translate3d(0, 0, 0) scale(1.06);
+  opacity: 0.92;
 }
 
-.spotlight-core {
-  -webkit-mask-image: radial-gradient(
-    circle var(--spot-r) at var(--spot-x) var(--spot-y),
-    #000 0%,
-    #000 18%,
-    rgba(0, 0, 0, 0.8) 40%,
-    rgba(0, 0, 0, 0.34) 58%,
-    transparent 76%
-  );
-  mask-image: radial-gradient(
-    circle var(--spot-r) at var(--spot-x) var(--spot-y),
-    #000 0%,
-    #000 18%,
-    rgba(0, 0, 0, 0.8) 40%,
-    rgba(0, 0, 0, 0.34) 58%,
-    transparent 76%
-  );
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-}
-
-.spotlight-core .spotlight-img {
-  filter: grayscale(var(--image-grayscale)) brightness(1.15) contrast(1.06);
-}
-
-.spotlight-glow {
-  background:
-    radial-gradient(circle calc(var(--spot-r) * 0.92) at var(--spot-x) var(--spot-y), rgba(229, 201, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 36%, transparent 68%),
-    radial-gradient(circle calc(var(--spot-r) * 0.9) at var(--mid-x) var(--mid-y), rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 34%, transparent 66%),
-    radial-gradient(circle calc(var(--spot-r) * 0.9) at var(--tail-x) var(--tail-y), rgba(206, 155, 248, 0.12) 0%, rgba(255, 255, 255, 0.04) 34%, transparent 66%);
-  mix-blend-mode: soft-light;
-}
-
-.spotlight-vignette {
-  background: radial-gradient(ellipse at 50% 48%, transparent 38%, rgba(0, 0, 0, 0.76) 100%);
+.spotlight-veil {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .topbar {
@@ -297,12 +237,10 @@ button { font: inherit; color: inherit; }
   background: #ffffff;
   color: #000000;
   text-shadow: none;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
 }
 
 .btn-primary:hover {
-  background: rgba(255, 255, 255, 0.34);
+  background: rgba(255, 255, 255, 0.28);
   color: #ffffff;
 }
 
@@ -310,16 +248,14 @@ button { font: inherit; color: inherit; }
   height: 40px;
   padding: 0 16px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(0, 0, 0, 0.34);
+  background: rgba(8, 9, 14, 0.56);
   color: #ffffff;
   text-shadow: none;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .btn-ghost:hover {
   border-color: rgba(255, 255, 255, 0.34);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .btn-badge {
@@ -373,7 +309,7 @@ button { font: inherit; color: inherit; }
   flex-shrink: 0;
   color: #ffffff;
   opacity: 0.56;
-  transition: opacity 0.22s ease, color 0.22s ease, filter 0.22s ease;
+  transition: opacity 0.22s ease, color 0.22s ease;
 }
 
 .cap-label {
@@ -401,22 +337,24 @@ button { font: inherit; color: inherit; }
   transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.cap.active .cap-label,
 .cap:focus-visible .cap-label,
 .caps:not(:has(:focus-visible)) .cap:hover .cap-label {
   grid-template-columns: 1fr;
   opacity: 1;
 }
 
+.cap.active .cap-text,
 .cap:focus-visible .cap-text,
 .caps:not(:has(:focus-visible)) .cap:hover .cap-text {
   transform: translateX(0);
 }
 
+.cap.active .cap-icon,
 .cap:focus-visible .cap-icon,
 .caps:not(:has(:focus-visible)) .cap:hover .cap-icon {
   opacity: 1;
   color: var(--accent-soft);
-  filter: drop-shadow(0 0 8px rgba(206, 155, 248, 0.45));
 }
 
 .footbar {
@@ -483,11 +421,9 @@ button { font: inherit; color: inherit; }
   align-items: center;
   justify-content: center;
   padding: clamp(14px, 3vw, 32px);
-  background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: rgba(4, 5, 9, 0.82);
   opacity: 0;
-  transition: opacity 0.22s ease;
+  transition: opacity 0.2s ease;
 }
 
 .demo-backdrop[hidden] {
@@ -511,7 +447,8 @@ button { font: inherit; color: inherit; }
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 32px 96px rgba(0, 0, 0, 0.85);
   overflow: hidden;
   transform: translateY(10px) scale(0.985);
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  contain: layout style;
 }
 
 .demo-backdrop.open .demo-window {
@@ -771,7 +708,7 @@ button { font: inherit; color: inherit; }
   top: 0;
   height: 0;
   opacity: 0;
-  transition: top 0.18s ease, height 0.18s ease, opacity 0.18s ease;
+  transition: transform 0.18s ease, height 0.18s ease, opacity 0.18s ease;
   pointer-events: none;
 }
 
@@ -866,8 +803,15 @@ button { font: inherit; color: inherit; }
   .footbar-list { gap: 4px 16px; }
   .demo-window { height: 86svh; }
   .demo-body { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  .demo-window[data-layout="editor"] .demo-body,
+  .demo-window[data-layout="preview"] .demo-body { grid-template-rows: 1fr; }
   .demo-preview { border-left: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .demo-preview-inner { padding: 18px 20px 28px; }
+}
+
+@media (max-height: 540px) {
+  html, body { overflow: auto; }
+  .stage { height: auto; min-height: 100svh; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -879,24 +823,13 @@ button { font: inherit; color: inherit; }
 </head>
 <body>
 
-<main class="stage">
-  <div class="spotlight-root" id="spotlight" aria-hidden="true">
-    <div class="spotlight-image-stack">
-      <div class="spotlight-ambient">
-        <picture>
-          <source media="(max-width: 640px)" srcset="assets/moonrise-mobile.webp">
-          <img class="spotlight-img" src="assets/moonrise.webp" alt="" decoding="async">
-        </picture>
-      </div>
-      <div class="spotlight-core">
-        <picture>
-          <source media="(max-width: 640px)" srcset="assets/moonrise-mobile.webp">
-          <img class="spotlight-img" src="assets/moonrise.webp" alt="" decoding="async">
-        </picture>
-      </div>
-    </div>
-    <div class="spotlight-glow"></div>
-    <div class="spotlight-vignette"></div>
+<main class="stage" id="stage">
+  <div class="spotlight-root" aria-hidden="true">
+    <picture>
+      <source media="(max-width: 640px)" srcset="assets/moonrise-mobile.webp">
+      <img class="spotlight-img" id="bg-img" src="assets/moonrise.webp" alt="" decoding="async" fetchpriority="high">
+    </picture>
+    <canvas class="spotlight-veil" id="spotlight-veil"></canvas>
   </div>
 
   <header class="topbar">
@@ -1044,18 +977,100 @@ button { font: inherit; color: inherit; }
 
 <script>
 (function () {
-  var root = document.getElementById('spotlight');
-  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var w = window.innerWidth, h = window.innerHeight;
-  var s = {
-    x: w * 0.72, y: h * 0.42,
-    mx: w * 0.72, my: h * 0.42,
-    lx: w * 0.72, ly: h * 0.42,
-    tx: w * 0.72, ty: h * 0.42
-  };
-  var pointerActive = false, prevTx = s.tx, prevTy = s.ty, speed = 0, reveal = 0.35, lastTs = performance.now();
+  var stage = document.getElementById('stage');
+  var bgImg = document.getElementById('bg-img');
+  var veil = document.getElementById('spotlight-veil');
+  var ctx = veil.getContext('2d');
+  var mqReduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var reduced = mqReduced.matches;
 
-  function updateOpacity(vw, vh, vmin, dt, immediate) {
+  var vw = window.innerWidth, vh = window.innerHeight, vmin = Math.min(vw, vh);
+  var cw = 1, ch = 1, sx = 1, sy = 1;
+  var rafId = 0, demoOpen = false, pointerActive = false, lastMoveTs = 0, lastDrawTs = 0, lastTs = performance.now();
+  var lastPanX = 999, lastPanY = 999;
+
+  var s = {
+    x: vw * 0.74, y: vh * 0.42,
+    mx: vw * 0.74, my: vh * 0.42,
+    lx: vw * 0.74, ly: vh * 0.42,
+    tx: vw * 0.74, ty: vh * 0.42
+  };
+  var prevTx = s.tx, prevTy = s.ty, speed = 0, reveal = 0.65;
+
+  function sizeCanvas() {
+    var oldW = vw || 1, oldH = vh || 1;
+    vw = window.innerWidth || 1;
+    vh = window.innerHeight || 1;
+    vmin = Math.min(vw, vh);
+    if (oldW !== vw || oldH !== vh) {
+      var rx = vw / oldW, ry = vh / oldH;
+      s.x *= rx; s.y *= ry; s.mx *= rx; s.my *= ry;
+      s.lx *= rx; s.ly *= ry; s.tx *= rx; s.ty *= ry;
+      prevTx = s.tx; prevTy = s.ty;
+    }
+    var scale = Math.min(1, 384 / Math.max(vw, vh));
+    cw = Math.max(64, Math.round(vw * scale));
+    ch = Math.max(64, Math.round(vh * scale));
+    if (veil.width !== cw || veil.height !== ch) {
+      veil.width = cw;
+      veil.height = ch;
+    }
+    sx = cw / vw;
+    sy = ch / vh;
+  }
+
+  function drawSpotlight(rPx) {
+    if (!ctx) return;
+    var x = s.x * sx, y = s.y * sy;
+    var mx = s.mx * sx, my = s.my * sy;
+    var lx = s.lx * sx, ly = s.ly * sy;
+    var r = rPx * Math.min(sx, sy);
+
+    var centerDim = 0.14 + 0.54 * (1 - reveal);
+    var outerDark = 0.9 + 0.06 * (1 - reveal);
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, cw, ch);
+
+    var g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(0,0,0,' + centerDim.toFixed(3) + ')');
+    g.addColorStop(0.24, 'rgba(0,0,0,' + Math.min(0.95, centerDim + 0.14).toFixed(3) + ')');
+    g.addColorStop(0.52, 'rgba(0,0,0,' + Math.min(0.95, centerDim + 0.52).toFixed(3) + ')');
+    g.addColorStop(0.8, 'rgba(0,0,0,' + outerDark.toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(0,0,0,' + Math.min(0.97, outerDark + 0.03).toFixed(3) + ')');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, cw, ch);
+
+    var vig = ctx.createRadialGradient(cw * 0.5, ch * 0.48, Math.min(cw, ch) * 0.34, cw * 0.5, ch * 0.48, Math.hypot(cw, ch) * 0.58);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,0.68)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, cw, ch);
+
+    ctx.globalCompositeOperation = 'lighter';
+    var g1 = ctx.createRadialGradient(x, y, 0, x, y, r * 0.85);
+    g1.addColorStop(0, 'rgba(229,201,255,0.09)');
+    g1.addColorStop(0.45, 'rgba(206,155,248,0.035)');
+    g1.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, cw, ch);
+
+    if (Math.hypot(x - lx, y - ly) > 1.5) {
+      var g2 = ctx.createRadialGradient(mx, my, 0, mx, my, r * 0.78);
+      g2.addColorStop(0, 'rgba(255,255,255,0.045)');
+      g2.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g2;
+      ctx.fillRect(0, 0, cw, ch);
+
+      var g3 = ctx.createRadialGradient(lx, ly, 0, lx, ly, r * 0.72);
+      g3.addColorStop(0, 'rgba(206,155,248,0.04)');
+      g3.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g3;
+      ctx.fillRect(0, 0, cw, ch);
+    }
+  }
+
+  function updateReveal(dt, immediate) {
     var dist = Math.hypot(s.x - vw * 0.5, s.y - vh * 0.5) / (vmin * 0.52);
     var t = Math.min(1, dist);
     var smooth = t * t * t * (t * (6 * t - 15) + 10);
@@ -1065,49 +1080,40 @@ button { font: inherit; color: inherit; }
       var k = 1 - Math.exp(-(16.67 * dt) / 180);
       reveal += (smooth - reveal) * k;
     }
-    root.style.setProperty('--image-opacity', (0.24 + 0.76 * reveal).toFixed(4));
-    root.style.setProperty('--image-grayscale', (0.48 * (1 - reveal)).toFixed(4));
   }
 
-  function releasePointer() { pointerActive = false; }
-
-  function onMove(e) {
-    if (e.clientX < 0 || e.clientX > window.innerWidth || e.clientY < 0 || e.clientY > window.innerHeight) {
-      releasePointer();
-      return;
+  function applyPan(panX, panY) {
+    if (Math.abs(panX - lastPanX) > 0.08 || Math.abs(panY - lastPanY) > 0.08) {
+      lastPanX = panX;
+      lastPanY = panY;
+      bgImg.style.transform = 'translate3d(' + panX.toFixed(1) + 'px,' + panY.toFixed(1) + 'px,0) scale(1.06)';
     }
-    pointerActive = true;
-    s.tx = e.clientX;
-    s.ty = e.clientY;
+  }
+
+  function renderStatic() {
+    s.x = s.mx = s.lx = s.tx = vw * 0.74;
+    s.y = s.my = s.ly = s.ty = vh * 0.42;
+    updateReveal(0, true);
+    applyPan(0, 0);
+    drawSpotlight(vmin * 0.44);
   }
 
   function frame(ts) {
-    requestAnimationFrame(frame);
-    var vw = window.innerWidth, vh = window.innerHeight, vmin = Math.min(vw, vh);
+    rafId = 0;
+    if (document.hidden || demoOpen || reduced) return;
+    rafId = requestAnimationFrame(frame);
+
+    var active = pointerActive || (ts - lastMoveTs < 1200);
+    if (!active && ts - lastDrawTs < 32) return;
+    lastDrawTs = ts;
+
     var dt = Math.max(0, Math.min(2.5, (ts - lastTs) / 16.67));
     lastTs = ts;
 
-    if (!pointerActive && !reduced) {
+    if (!pointerActive) {
       var phase = ts * 0.00018;
       s.tx = vw * (0.64 + 0.19 * Math.cos(phase));
       s.ty = vh * (0.44 + 0.16 * Math.sin(phase * 0.82));
-    }
-
-    if (reduced) {
-      s.x = s.mx = s.lx = vw * 0.74;
-      s.y = s.my = s.ly = vh * 0.42;
-      var sr = vmin * 0.42;
-      root.style.setProperty('--spot-x', s.x + 'px');
-      root.style.setProperty('--spot-y', s.y + 'px');
-      root.style.setProperty('--mid-x', s.x + 'px');
-      root.style.setProperty('--mid-y', s.y + 'px');
-      root.style.setProperty('--tail-x', s.x + 'px');
-      root.style.setProperty('--tail-y', s.y + 'px');
-      root.style.setProperty('--spot-r', sr + 'px');
-      root.style.setProperty('--pan-x', '0px');
-      root.style.setProperty('--pan-y', '0px');
-      updateOpacity(vw, vh, vmin, dt, true);
-      return;
     }
 
     var ease = 1 - Math.pow(0.84, dt);
@@ -1122,7 +1128,7 @@ button { font: inherit; color: inherit; }
     s.lx += (s.x - s.lx) * lag;
     s.ly += (s.y - s.ly) * lag;
 
-    var r = vmin * 0.41 * (1 + 0.045 * Math.sin(ts * 0.0014));
+    var r = vmin * 0.44 * (1 + 0.04 * Math.sin(ts * 0.0014));
     var trail = Math.hypot(s.x - s.lx, s.y - s.ly);
     var maxTrail = r * 1.05;
     if (trail > maxTrail) {
@@ -1137,313 +1143,444 @@ button { font: inherit; color: inherit; }
     s.mx = (s.x + s.lx) * 0.5;
     s.my = (s.y + s.ly) * 0.5;
 
-    var panX = -((s.x / vw - 0.5) * 26);
-    var panY = -((s.y / vh - 0.5) * 16);
+    var prevReveal = reveal;
+    updateReveal(dt, false);
+    applyPan(-((s.x / vw - 0.5) * 24), -((s.y / vh - 0.5) * 14));
+    drawSpotlight(r);
 
-    root.style.setProperty('--spot-x', s.x.toFixed(1) + 'px');
-    root.style.setProperty('--spot-y', s.y.toFixed(1) + 'px');
-    root.style.setProperty('--mid-x', s.mx.toFixed(1) + 'px');
-    root.style.setProperty('--mid-y', s.my.toFixed(1) + 'px');
-    root.style.setProperty('--tail-x', s.lx.toFixed(1) + 'px');
-    root.style.setProperty('--tail-y', s.ly.toFixed(1) + 'px');
-    root.style.setProperty('--spot-r', r.toFixed(1) + 'px');
-    root.style.setProperty('--pan-x', panX.toFixed(1) + 'px');
-    root.style.setProperty('--pan-y', panY.toFixed(1) + 'px');
-    updateOpacity(vw, vh, vmin, dt, false);
+    if (pointerActive && ts - lastMoveTs > 350 &&
+        Math.hypot(s.tx - s.x, s.ty - s.y) < 0.25 &&
+        Math.hypot(s.x - s.lx, s.y - s.ly) < 0.4 &&
+        Math.abs(reveal - prevReveal) < 0.001) {
+      stopLoop();
+    }
   }
 
-  updateOpacity(w, h, Math.min(w, h), 0, true);
+  function startLoop() {
+    if (reduced || document.hidden || demoOpen || rafId) return;
+    lastTs = performance.now();
+    rafId = requestAnimationFrame(frame);
+  }
+
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
+  function releasePointer() {
+    pointerActive = false;
+    startLoop();
+  }
+
+  function onMove(e) {
+    if (demoOpen || e.pointerType === 'touch') return;
+    if (e.clientX < 0 || e.clientX > vw || e.clientY < 0 || e.clientY > vh) {
+      releasePointer();
+      return;
+    }
+    pointerActive = true;
+    lastMoveTs = performance.now();
+    s.tx = e.clientX;
+    s.ty = e.clientY;
+    startLoop();
+  }
+
+  sizeCanvas();
   window.addEventListener('pointermove', onMove, { passive: true });
   document.documentElement.addEventListener('pointerleave', releasePointer);
-  requestAnimationFrame(frame);
-
-  fetch('https://api.github.com/repos/michaelmjhhhh/moonlit/releases/latest')
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (rel) {
-      if (!rel || !rel.tag_name) return;
-      var tagEl = document.getElementById('release-tag');
-      if (tagEl) tagEl.textContent = rel.tag_name;
-      var assets = rel.assets || [];
-      var arm = assets.find(function (a) { return /arm64\.dmg$/i.test(a.name); });
-      var x86 = assets.find(function (a) { return /x86_64\.dmg$/i.test(a.name); });
-      if (arm) {
-        var armEl = document.getElementById('dl-arm64');
-        var priEl = document.getElementById('download-primary');
-        if (armEl) armEl.href = arm.browser_download_url;
-        if (priEl) priEl.href = arm.browser_download_url;
-      }
-      if (x86) {
-        var x86El = document.getElementById('dl-x86');
-        if (x86El) x86El.href = x86.browser_download_url;
-      }
-    })
-    .catch(function () {});
-
-  function esc(str) {
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (reduced) {
+    renderStatic();
+  } else {
+    updateReveal(0, true);
+    drawSpotlight(vmin * 0.44);
+    startLoop();
   }
 
-  var INLINE = /(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(`[^`\n]+`)|(==[^=\n]+==)|(\[\[[^\]\n]+\]\])|(\[[^\]\n]+\]\([^)\s]+\))/g;
-  function scan(str, onText, onToken) {
-    var re = new RegExp(INLINE.source, 'g'), out = '', idx = 0, m;
-    while ((m = re.exec(str))) {
-      out += onText(str.slice(idx, m.index));
-      var kind = m[1] ? 'b' : m[2] ? 'i' : m[3] ? 'c' : m[4] ? 'hl' : m[5] ? 'w' : 'l';
-      out += onToken(kind, m[0]);
-      idx = re.lastIndex;
-    }
-    return out + onText(str.slice(idx));
-  }
-
-  function hlInline(str) {
-    return scan(str, esc, function (kind, t) {
-      if (kind === 'b') return '<span class="t-mk">**</span><span class="t-b">' + esc(t.slice(2, -2)) + '</span><span class="t-mk">**</span>';
-      if (kind === 'i') return '<span class="t-mk">*</span><span class="t-i">' + esc(t.slice(1, -1)) + '</span><span class="t-mk">*</span>';
-      if (kind === 'hl') return '<span class="t-mk">==</span><span class="t-hl">' + esc(t.slice(2, -2)) + '</span><span class="t-mk">==</span>';
-      if (kind === 'c') return '<span class="t-c">' + esc(t) + '</span>';
-      return '<span class="t-l">' + esc(t) + '</span>';
+  if (mqReduced.addEventListener) {
+    mqReduced.addEventListener('change', function (e) {
+      reduced = e.matches;
+      if (reduced) { stopLoop(); renderStatic(); }
+      else startLoop();
     });
   }
 
-  function hlLine(line, inFence) {
-    if (/^\s*```/.test(line) || inFence) return '<span class="t-fence">' + esc(line) + '</span>';
-    var m;
-    if ((m = /^(#{1,6})(\s.*|)$/.exec(line))) return '<span class="t-mk">' + m[1] + '</span><span class="t-h">' + hlInline(m[2]) + '</span>';
-    if ((m = /^(\s*(?:[-*+]|\d+[.)]))(\s\[[ xX]\])?(\s.*|)$/.exec(line))) {
-      return '<span class="t-mk">' + esc(m[1]) + '</span>' + (m[2] ? '<span class="t-mk">' + m[2] + '</span>' : '') + hlInline(m[3]);
+  window.addEventListener('resize', function () {
+    sizeCanvas();
+    if (reduced) renderStatic();
+    else drawSpotlight(vmin * 0.44);
+    if (demoOpen && syncDemo) syncDemo();
+  }, { passive: true });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stopLoop();
+    else startLoop();
+  });
+
+  if (window.matchMedia('(hover: none)').matches) {
+    var capList = document.querySelector('.caps');
+    if (capList) {
+      capList.addEventListener('click', function (e) {
+        var item = e.target.closest('.cap');
+        if (!item) return;
+        var was = item.classList.contains('active');
+        capList.querySelectorAll('.cap.active').forEach(function (el) { el.classList.remove('active'); });
+        if (!was) item.classList.add('active');
+      });
     }
-    if ((m = /^(>\s?)(\[![\w-]+\])?(.*)$/.exec(line))) {
-      return '<span class="t-mk">' + esc(m[1]) + '</span>' + (m[2] ? '<span class="t-mk">' + esc(m[2]) + '</span>' : '') + hlInline(m[3]);
-    }
-    if (/^\s*\|/.test(line)) return esc(line).replace(/\|/g, '<span class="t-dim">|</span>').replace(/(-{3,})/g, '<span class="t-dim">$1</span>');
-    return hlInline(line);
   }
 
-  function inline(str) {
-    return scan(str, esc, function (kind, t) {
-      if (kind === 'b') return '<strong>' + inline(t.slice(2, -2)) + '</strong>';
-      if (kind === 'i') return '<em>' + inline(t.slice(1, -1)) + '</em>';
-      if (kind === 'hl') return '<mark>' + inline(t.slice(2, -2)) + '</mark>';
-      if (kind === 'c') return '<code>' + esc(t.slice(1, -1)) + '</code>';
-      if (kind === 'w') {
-        var parts = t.slice(2, -2).split('|');
-        return '<span class="wikilink">' + esc(parts[1] || parts[0]) + '</span>';
+  function applyRelease(rel) {
+    if (!rel || !rel.tag_name) return;
+    var tagEl = document.getElementById('release-tag');
+    if (tagEl) tagEl.textContent = rel.tag_name;
+    var assets = rel.assets || [];
+    var arm = assets.find(function (a) { return /arm64\.dmg$/i.test(a.name); });
+    var x86 = assets.find(function (a) { return /x86_64\.dmg$/i.test(a.name); });
+    if (arm) {
+      var armEl = document.getElementById('dl-arm64');
+      if (armEl) armEl.href = arm.browser_download_url;
+    }
+    if (x86) {
+      var x86El = document.getElementById('dl-x86');
+      if (x86El) x86El.href = x86.browser_download_url;
+    }
+  }
+
+  (function loadRelease() {
+    var key = 'moonlit_latest_release_v1';
+    try {
+      var cached = JSON.parse(sessionStorage.getItem(key) || 'null');
+      if (cached && Date.now() - cached.ts < 15 * 60 * 1000) {
+        applyRelease(cached.data);
+        return;
       }
-      var m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(t);
-      var href = /^(https?:|#|mailto:)/i.test(m[2]) ? m[2] : '#';
-      return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + inline(m[1]) + '</a>';
-    });
-  }
-
-  var LIST = /^(\s*)([-*+]|\d+[.)])\s(\[[ xX]\]\s?)?(.*)$/;
-  var TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-
-  function cells(line) {
-    return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) { return c.trim(); });
-  }
-
-  function parseMd(text) {
-    var lines = text.split('\n'), out = [], i = 0, n = lines.length;
-    while (i < n) {
-      var line = lines[i], start = i, html, m;
-      if (!line.trim()) { i++; continue; }
-      if (/^\s*```/.test(line)) {
-        var body = [];
-        i++;
-        while (i < n && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
-        i++;
-        html = '<pre><code>' + esc(body.join('\n')) + '</code></pre>';
-      } else if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) {
-        html = '<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>';
-        i++;
-      } else if (/^\s*\|/.test(line) && i + 1 < n && TABLE_SEP.test(lines[i + 1])) {
-        html = '<table><thead><tr>' + cells(line).map(function (c) { return '<th>' + inline(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
-        i += 2;
-        while (i < n && /^\s*\|/.test(lines[i])) {
-          html += '<tr>' + cells(lines[i]).map(function (c) { return '<td>' + inline(c) + '</td>'; }).join('') + '</tr>';
-          i++;
-        }
-        html += '</tbody></table>';
-      } else if (LIST.test(line)) {
-        var ordered = /^\s*\d/.test(line), items = [], tasks = false;
-        while (i < n && (m = LIST.exec(lines[i]))) {
-          if (m[3]) tasks = true;
-          items.push(m);
-          i++;
-        }
-        var tag = ordered ? 'ol' : 'ul';
-        html = '<' + tag + (tasks ? ' class="tasks"' : '') + '>' + items.map(function (it, idx) {
-          if (it[3]) {
-            var checked = /x/i.test(it[3]) ? ' checked' : '';
-            return '<li><label><input type="checkbox" data-line="' + (start + idx) + '"' + checked + '><span>' + inline(it[4]) + '</span></label></li>';
-          }
-          return '<li>' + inline(it[4]) + '</li>';
-        }).join('') + '</' + tag + '>';
-      } else if (/^>/.test(line)) {
-        var q = [];
-        while (i < n && /^>/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ''));
-        var c = /^\[!([\w-]+)\]\s*(.*)$/.exec(q[0]);
-        if (c) {
-          var kind = c[1].toLowerCase();
-          var cls = kind === 'note' ? 'note' : 'tip';
-          var title = c[2] || kind.charAt(0).toUpperCase() + kind.slice(1);
-          var rest = q.slice(1).join(' ').trim();
-          html = '<div class="callout ' + cls + '"><p class="callout-title">' + inline(title) + '</p>' + (rest ? '<p>' + inline(rest) + '</p>' : '') + '</div>';
-        } else {
-          html = '<blockquote><p>' + inline(q.join(' ')) + '</p></blockquote>';
-        }
-      } else {
-        var p = [];
-        while (i < n && lines[i].trim() && !/^(#{1,6}\s|>|\s*```|\s*\|)/.test(lines[i]) && !LIST.test(lines[i])) p.push(lines[i++].trim());
-        if (!p.length) { p.push(line.trim()); i++; }
-        html = '<p>' + inline(p.join(' ')) + '</p>';
-      }
-      out.push({ start: start, end: i - 1, html: html });
-    }
-    return out;
-  }
-
-  var notes = {
-    'ridge.md': '# Moonrise on the ridge\n\nAt ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across the lake.\n\n## Field checklist\n\n- [x] Mark the trailhead\n- [ ] Pack the **35 mm** lens\n- [ ] Check [[Observation Log]]\n\n> [!tip] Try editing\n> Type in the left pane or toggle a checkbox on the right.',
-    'workspace.md': '# One native workspace\n\nMoonlit renders with **Metal** via GPUI at `1.6 ms` keystroke-to-frame.\n\n| File type | View |\n| --- | --- |\n| `.md` | Editor, live Split, Preview |\n| `.excalidraw` | Native vector canvas & embeds |\n| `.html` | Live WebKit split preview |\n\n> [!note] Slash commands\n> Type `/table 4x5`, `/drawing 480`, or `/code rust` in the desktop app.',
-    'parsing.md': '# Off the main thread\n\nParsing and syntax highlighting run in the background so multi-thousand-line notes stay instant.\n\n```rust\nlet task = cx.background_spawn(async move {\n    markdown::parse(&text)\n});\n```\n\n1. Press `⌘1`, `⌘2`, `⌘3` to switch layouts\n2. Press `⌘K` for Quick Open\n3. Press `⌃⌘V` for Vim mode'
-  };
+    } catch (_) {}
+    fetch('https://api.github.com/repos/michaelmjhhhh/moonlit/releases/latest')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rel) {
+        if (!rel || !rel.tag_name) return;
+        applyRelease(rel);
+        try { sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data: rel })); } catch (_) {}
+      })
+      .catch(function () {});
+  })();
 
   var modal = document.getElementById('demo-modal');
-  var win = document.getElementById('demo-window');
-  var tabsEl = document.getElementById('demo-tabs');
-  var src = document.getElementById('demo-src');
-  var linesEl = document.getElementById('demo-lines');
-  var mdEl = document.getElementById('demo-md');
-  var previewEl = document.getElementById('demo-preview');
-  var followEl = document.getElementById('demo-follow');
-  var posEl = document.getElementById('demo-pos');
-  var wordsEl = document.getElementById('demo-words');
-  var activeNote = 'ridge.md', blocks = [], lastText = null, currentLine = -1;
+  var openBtn = document.getElementById('open-demo');
+  var closeBtn = document.getElementById('close-demo');
+  var demoMounted = false, demoSrc = null, demoWin = null, closeTimer = 0, onSelChange = null, syncDemo = null;
 
-  function renderDemo() {
-    var text = src.value;
-    if (text !== lastText) {
-      lastText = text;
-      var lines = text.split('\n'), inFence = false, html = '';
-      for (var i = 0; i < lines.length; i++) {
-        var fence = /^\s*```/.test(lines[i]);
-        html += '<div class="demo-line"><span class="n">' + (i + 1) + '</span><span class="t">' + (hlLine(lines[i], inFence && !fence) || '\u200b') + '</span></div>';
-        if (fence) inFence = !inFence;
+  function mountDemo() {
+    if (demoMounted) return;
+    demoMounted = true;
+
+    function esc(str) {
+      return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    var INLINE = /(\*\*[^*\n]+\*\*)|(\*[^*\s][^*\n]*\*)|(`[^`\n]+`)|(==[^=\n]+==)|(\[\[[^\]\n]+\]\])|(\[[^\]\n]+\]\([^)\s]+\))/g;
+    function scan(str, onText, onToken) {
+      var re = new RegExp(INLINE.source, 'g'), out = '', idx = 0, m;
+      while ((m = re.exec(str))) {
+        out += onText(str.slice(idx, m.index));
+        var kind = m[1] ? 'b' : m[2] ? 'i' : m[3] ? 'c' : m[4] ? 'hl' : m[5] ? 'w' : 'l';
+        out += onToken(kind, m[0]);
+        idx = re.lastIndex;
       }
-      linesEl.innerHTML = html;
-      currentLine = -1;
-      blocks = parseMd(text);
-      mdEl.innerHTML = blocks.map(function (b, k) { return b.html.replace(/^<(\w+)/, '<$1 data-b="' + k + '"'); }).join('');
-      var words = text.replace(/[#>*`=|\[\]()_-]+/g, ' ').match(/\S+/g);
-      var count = words ? words.length : 0;
-      wordsEl.textContent = count + (count === 1 ? ' word' : ' words');
+      return out + onText(str.slice(idx));
     }
-    trackDemo();
-  }
 
-  function trackDemo() {
-    var before = src.value.slice(0, src.selectionStart);
-    var ln = before.split('\n').length - 1;
-    var focused = document.activeElement === src;
-    posEl.textContent = 'Ln ' + (ln + 1) + ', Col ' + (before.length - before.lastIndexOf('\n'));
-    var rows = linesEl.children;
-    if (rows[currentLine]) rows[currentLine].classList.remove('is-current');
-    if (focused && rows[ln]) rows[ln].classList.add('is-current');
-    currentLine = ln;
-
-    var hit = -1;
-    for (var k = 0; k < blocks.length; k++) {
-      if (blocks[k].start > ln) break;
-      if (ln <= blocks[k].end) { hit = k; break; }
+    function hlInline(str) {
+      return scan(str, esc, function (kind, t) {
+        if (kind === 'b') return '<span class="t-mk">**</span><span class="t-b">' + esc(t.slice(2, -2)) + '</span><span class="t-mk">**</span>';
+        if (kind === 'i') return '<span class="t-mk">*</span><span class="t-i">' + esc(t.slice(1, -1)) + '</span><span class="t-mk">*</span>';
+        if (kind === 'hl') return '<span class="t-mk">==</span><span class="t-hl">' + esc(t.slice(2, -2)) + '</span><span class="t-mk">==</span>';
+        if (kind === 'c') return '<span class="t-c">' + esc(t) + '</span>';
+        return '<span class="t-l">' + esc(t) + '</span>';
+      });
     }
-    var el = hit >= 0 ? mdEl.querySelector('[data-b="' + hit + '"]') : null;
-    if (el && focused) {
-      followEl.style.top = el.offsetTop + 'px';
-      followEl.style.height = el.offsetHeight + 'px';
-      followEl.classList.add('on');
-      var top = el.offsetTop, view = previewEl.clientHeight;
-      if (previewEl.scrollHeight > view + 1 && (top < previewEl.scrollTop || top + el.offsetHeight > previewEl.scrollTop + view)) {
-        previewEl.scrollTop = Math.max(0, top - view / 3);
+
+    function hlLine(line, inFence) {
+      if (/^\s*```/.test(line) || inFence) return '<span class="t-fence">' + esc(line) + '</span>';
+      var m;
+      if ((m = /^(#{1,6})(\s.*|)$/.exec(line))) return '<span class="t-mk">' + m[1] + '</span><span class="t-h">' + hlInline(m[2]) + '</span>';
+      if ((m = /^(\s*(?:[-*+]|\d+[.)]))(\s\[[ xX]\])?(\s.*|)$/.exec(line))) {
+        return '<span class="t-mk">' + esc(m[1]) + '</span>' + (m[2] ? '<span class="t-mk">' + m[2] + '</span>' : '') + hlInline(m[3]);
       }
-    } else {
-      followEl.classList.remove('on');
+      if ((m = /^(>\s?)(\[![\w-]+\])?(.*)$/.exec(line))) {
+        return '<span class="t-mk">' + esc(m[1]) + '</span>' + (m[2] ? '<span class="t-mk">' + esc(m[2]) + '</span>' : '') + hlInline(m[3]);
+      }
+      if (/^\s*\|/.test(line)) return esc(line).replace(/\|/g, '<span class="t-dim">|</span>').replace(/(-{3,})/g, '<span class="t-dim">$1</span>');
+      return hlInline(line);
     }
-  }
 
-  function selectNote(name) {
-    if (activeNote && lastText !== null) notes[activeNote] = src.value;
-    activeNote = name;
-    src.value = notes[name];
-    lastText = null;
-    tabsEl.querySelectorAll('.demo-tab').forEach(function (btn) {
-      var on = btn.dataset.note === name;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-selected', String(on));
-    });
-    renderDemo();
-  }
+    function inline(str) {
+      return scan(str, esc, function (kind, t) {
+        if (kind === 'b') return '<strong>' + inline(t.slice(2, -2)) + '</strong>';
+        if (kind === 'i') return '<em>' + inline(t.slice(1, -1)) + '</em>';
+        if (kind === 'hl') return '<mark>' + inline(t.slice(2, -2)) + '</mark>';
+        if (kind === 'c') return '<code>' + esc(t.slice(1, -1)) + '</code>';
+        if (kind === 'w') {
+          var parts = t.slice(2, -2).split('|');
+          return '<span class="wikilink">' + esc(parts[1] || parts[0]) + '</span>';
+        }
+        var m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(t);
+        var href = /^(https?:|#|mailto:)/i.test(m[2]) ? m[2] : '#';
+        return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + inline(m[1]) + '</a>';
+      });
+    }
 
-  Object.keys(notes).forEach(function (name) {
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.role = 'tab';
-    btn.className = 'demo-tab';
-    btn.dataset.note = name;
-    btn.textContent = name;
-    btn.addEventListener('click', function () { selectNote(name); });
-    tabsEl.appendChild(btn);
-  });
-  selectNote(activeNote);
+    var LIST = /^(\s*)([-*+]|\d+[.)])\s(\[[ xX]\]\s?)?(.*)$/;
+    var TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
-  mdEl.addEventListener('change', function (e) {
-    var box = e.target;
-    if (!box.matches('input[data-line]')) return;
-    var line = Number(box.dataset.line);
-    var lines = src.value.split('\n');
-    var offset = lines.slice(0, line).join('\n').length + (line ? 1 : 0);
-    var marker = offset + lines[line].indexOf('[') + 1;
-    src.setRangeText(box.checked ? 'x' : ' ', marker, marker + 1, 'preserve');
-    renderDemo();
-  });
+    function cells(line) {
+      return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(function (c) { return c.trim(); });
+    }
 
-  src.addEventListener('input', renderDemo);
-  src.addEventListener('focus', trackDemo);
-  src.addEventListener('blur', trackDemo);
-  document.addEventListener('selectionchange', function () {
-    if (document.activeElement === src) trackDemo();
-  });
+    function parseMd(text) {
+      var lines = text.split('\n'), out = [], i = 0, n = lines.length;
+      while (i < n) {
+        var line = lines[i], start = i, html, m;
+        if (!line.trim()) { i++; continue; }
+        if (/^\s*```/.test(line)) {
+          var body = [];
+          i++;
+          while (i < n && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
+          i++;
+          html = '<pre><code>' + esc(body.join('\n')) + '</code></pre>';
+        } else if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) {
+          html = '<h' + m[1].length + '>' + inline(m[2]) + '</h' + m[1].length + '>';
+          i++;
+        } else if (/^\s*\|/.test(line) && i + 1 < n && TABLE_SEP.test(lines[i + 1])) {
+          html = '<table><thead><tr>' + cells(line).map(function (c) { return '<th>' + inline(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+          i += 2;
+          while (i < n && /^\s*\|/.test(lines[i])) {
+            html += '<tr>' + cells(lines[i]).map(function (c) { return '<td>' + inline(c) + '</td>'; }).join('') + '</tr>';
+            i++;
+          }
+          html += '</tbody></table>';
+        } else if (LIST.test(line)) {
+          var ordered = /^\s*\d/.test(line), items = [], tasks = false;
+          while (i < n && (m = LIST.exec(lines[i]))) {
+            if (m[3]) tasks = true;
+            items.push(m);
+            i++;
+          }
+          var tag = ordered ? 'ol' : 'ul';
+          html = '<' + tag + (tasks ? ' class="tasks"' : '') + '>' + items.map(function (it, idx) {
+            if (it[3]) {
+              var checked = /x/i.test(it[3]) ? ' checked' : '';
+              return '<li><label><input type="checkbox" data-line="' + (start + idx) + '"' + checked + '><span>' + inline(it[4]) + '</span></label></li>';
+            }
+            return '<li>' + inline(it[4]) + '</li>';
+          }).join('') + '</' + tag + '>';
+        } else if (/^>/.test(line)) {
+          var q = [];
+          while (i < n && /^>/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ''));
+          var c = /^\[!([\w-]+)\]\s*(.*)$/.exec(q[0]);
+          if (c) {
+            var kind = c[1].toLowerCase();
+            var cls = kind === 'note' ? 'note' : 'tip';
+            var title = c[2] || kind.charAt(0).toUpperCase() + kind.slice(1);
+            var rest = q.slice(1).join(' ').trim();
+            html = '<div class="callout ' + cls + '"><p class="callout-title">' + inline(title) + '</p>' + (rest ? '<p>' + inline(rest) + '</p>' : '') + '</div>';
+          } else {
+            html = '<blockquote><p>' + inline(q.join(' ')) + '</p></blockquote>';
+          }
+        } else {
+          var p = [];
+          while (i < n && lines[i].trim() && !/^(#{1,6}\s|>|\s*```|\s*\|)/.test(lines[i]) && !LIST.test(lines[i])) p.push(lines[i++].trim());
+          if (!p.length) { p.push(line.trim()); i++; }
+          html = '<p>' + inline(p.join(' ')) + '</p>';
+        }
+        out.push({ start: start, end: i - 1, html: html });
+      }
+      return out;
+    }
 
-  var layoutBtns = win.querySelectorAll('.demo-layouts button');
-  layoutBtns.forEach(function (b) {
-    b.addEventListener('click', function () {
-      win.setAttribute('data-layout', b.getAttribute('data-layout'));
-      layoutBtns.forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    var notes = {
+      'ridge.md': '# Moonrise on the ridge\n\nAt ==8:42 pm== the moon cleared the ridge. A thin silver path stretched across the lake.\n\n## Field checklist\n\n- [x] Mark the trailhead\n- [ ] Pack the **35 mm** lens\n- [ ] Check [[Observation Log]]\n\n> [!tip] Try editing\n> Type in the left pane or toggle a checkbox on the right.',
+      'workspace.md': '# One native workspace\n\nMoonlit renders with **Metal** via GPUI at `1.6 ms` keystroke-to-frame.\n\n| File type | View |\n| --- | --- |\n| `.md` | Editor, live Split, Preview |\n| `.excalidraw` | Native vector canvas & embeds |\n| `.html` | Live WebKit split preview |\n\n> [!note] Slash commands\n> Type `/table 4x5`, `/drawing 480`, or `/code rust` in the desktop app.',
+      'parsing.md': '# Off the main thread\n\nParsing and syntax highlighting run in the background so multi-thousand-line notes stay instant.\n\n```rust\nlet task = cx.background_spawn(async move {\n    markdown::parse(&text)\n});\n```\n\n1. Press `⌘1`, `⌘2`, `⌘3` to switch layouts\n2. Press `⌘K` for Quick Open\n3. Press `⌃⌘V` for Vim mode'
+    };
+
+    var win = document.getElementById('demo-window');
+    var tabsEl = document.getElementById('demo-tabs');
+    var src = document.getElementById('demo-src');
+    var linesEl = document.getElementById('demo-lines');
+    var mdEl = document.getElementById('demo-md');
+    var previewEl = document.getElementById('demo-preview');
+    var followEl = document.getElementById('demo-follow');
+    var posEl = document.getElementById('demo-pos');
+    var wordsEl = document.getElementById('demo-words');
+    var activeNote = 'ridge.md', blocks = [], lastText = null, currentLine = -1, lastSel = -1;
+    demoSrc = src;
+    demoWin = win;
+    syncDemo = function () { lastSel = -1; trackDemo(); };
+
+    function renderDemo() {
+      var text = src.value;
+      if (text !== lastText) {
+        lastText = text;
+        var lines = text.split('\n'), inFence = false, html = '';
+        for (var i = 0; i < lines.length; i++) {
+          var fence = /^\s*```/.test(lines[i]);
+          html += '<div class="demo-line"><span class="n">' + (i + 1) + '</span><span class="t">' + (hlLine(lines[i], inFence && !fence) || '\u200b') + '</span></div>';
+          if (fence) inFence = !inFence;
+        }
+        linesEl.innerHTML = html;
+        currentLine = -1;
+        blocks = parseMd(text);
+        mdEl.innerHTML = blocks.map(function (b, k) { return b.html.replace(/^<(\w+)/, '<$1 data-b="' + k + '"'); }).join('');
+        var words = text.replace(/[#>*`=|\[\]()_-]+/g, ' ').match(/\S+/g);
+        var count = words ? words.length : 0;
+        wordsEl.textContent = count + (count === 1 ? ' word' : ' words');
+      }
       trackDemo();
+    }
+
+    function trackDemo() {
+      var sel = src.selectionStart;
+      var focused = document.activeElement === src;
+      if (sel === lastSel && focused && currentLine >= 0) return;
+      lastSel = focused ? sel : -1;
+      var before = src.value.slice(0, sel);
+      var ln = before.split('\n').length - 1;
+      posEl.textContent = 'Ln ' + (ln + 1) + ', Col ' + (before.length - before.lastIndexOf('\n'));
+      var rows = linesEl.children;
+      if (rows[currentLine]) rows[currentLine].classList.remove('is-current');
+      if (focused && rows[ln]) rows[ln].classList.add('is-current');
+      currentLine = ln;
+
+      var hit = -1;
+      for (var k = 0; k < blocks.length; k++) {
+        if (blocks[k].start > ln) break;
+        if (ln <= blocks[k].end) { hit = k; break; }
+      }
+      var el = hit >= 0 ? mdEl.querySelector('[data-b="' + hit + '"]') : null;
+      if (el && focused) {
+        followEl.style.transform = 'translateY(' + el.offsetTop + 'px)';
+        followEl.style.height = el.offsetHeight + 'px';
+        followEl.classList.add('on');
+        var top = el.offsetTop, view = previewEl.clientHeight;
+        if (previewEl.scrollHeight > view + 1 && (top < previewEl.scrollTop || top + el.offsetHeight > previewEl.scrollTop + view)) {
+          previewEl.scrollTop = Math.max(0, top - view / 3);
+        }
+      } else {
+        followEl.classList.remove('on');
+      }
+    }
+
+    function selectNote(name) {
+      if (activeNote && lastText !== null) notes[activeNote] = src.value;
+      activeNote = name;
+      src.value = notes[name];
+      lastText = null;
+      tabsEl.querySelectorAll('.demo-tab').forEach(function (btn) {
+        var on = btn.dataset.note === name;
+        btn.classList.toggle('on', on);
+        btn.setAttribute('aria-selected', String(on));
+        btn.tabIndex = on ? 0 : -1;
+      });
+      lastSel = -1;
+      renderDemo();
+    }
+
+    var noteNames = Object.keys(notes);
+    noteNames.forEach(function (name, i) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      btn.className = 'demo-tab';
+      btn.dataset.note = name;
+      btn.textContent = name;
+      btn.addEventListener('click', function () { selectNote(name); });
+      btn.addEventListener('keydown', function (e) {
+        var next = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : -1;
+        if (next < 0) return;
+        e.preventDefault();
+        var target = noteNames[(next + noteNames.length) % noteNames.length];
+        selectNote(target);
+        var el = tabsEl.querySelector('[data-note="' + target + '"]');
+        if (el) el.focus();
+      });
+      tabsEl.appendChild(btn);
     });
-  });
+    selectNote(activeNote);
+
+    mdEl.addEventListener('change', function (e) {
+      var box = e.target;
+      if (!box.matches('input[data-line]')) return;
+      var line = Number(box.dataset.line);
+      var lines = src.value.split('\n');
+      if (line < 0 || line >= lines.length) return;
+      var bracket = lines[line].indexOf('[');
+      if (bracket < 0) return;
+      var offset = lines.slice(0, line).join('\n').length + (line ? 1 : 0);
+      var marker = offset + bracket + 1;
+      src.setRangeText(box.checked ? 'x' : ' ', marker, marker + 1, 'preserve');
+      renderDemo();
+      var restored = mdEl.querySelector('input[data-line="' + line + '"]');
+      if (restored) restored.focus({ preventScroll: true });
+    });
+
+    src.addEventListener('input', renderDemo);
+    src.addEventListener('focus', trackDemo);
+    src.addEventListener('blur', trackDemo);
+    onSelChange = function () {
+      if (demoOpen && document.activeElement === src) trackDemo();
+    };
+
+    var layoutBtns = win.querySelectorAll('.demo-layouts button');
+    layoutBtns.forEach(function (b) {
+      b.addEventListener('click', function () {
+        win.setAttribute('data-layout', b.getAttribute('data-layout'));
+        layoutBtns.forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+        trackDemo();
+      });
+    });
+  }
 
   function openDemo() {
+    clearTimeout(closeTimer);
+    demoOpen = true;
+    stopLoop();
+    mountDemo();
+    if (stage) stage.inert = true;
+    if (onSelChange) document.addEventListener('selectionchange', onSelChange);
     modal.hidden = false;
     requestAnimationFrame(function () {
       modal.classList.add('open');
-      src.focus({ preventScroll: true });
+      if (demoWin && demoWin.getAttribute('data-layout') !== 'preview' && demoSrc) {
+        demoSrc.focus({ preventScroll: true });
+      } else if (closeBtn) {
+        closeBtn.focus({ preventScroll: true });
+      }
     });
   }
 
   function closeDemo() {
+    demoOpen = false;
+    if (stage) stage.inert = false;
+    if (onSelChange) document.removeEventListener('selectionchange', onSelChange);
     modal.classList.remove('open');
-    setTimeout(function () { modal.hidden = true; }, reduced ? 0 : 200);
+    closeTimer = setTimeout(function () {
+      modal.hidden = true;
+      startLoop();
+      if (openBtn) openBtn.focus({ preventScroll: true });
+    }, reduced ? 0 : 200);
   }
 
-  document.getElementById('open-demo').addEventListener('click', openDemo);
+  openBtn.addEventListener('click', openDemo);
   document.getElementById('close-demo').addEventListener('click', closeDemo);
   document.getElementById('close-demo-light').addEventListener('click', closeDemo);
   modal.addEventListener('click', function (e) {
     if (e.target === modal) closeDemo();
   });
   window.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !modal.hidden) closeDemo();
+    if (e.key === 'Escape' && demoOpen) closeDemo();
   });
   if (location.hash === '#demo') openDemo();
 })();
