@@ -191,6 +191,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self
+            .tabs
+            .iter()
+            .any(|tab| tab.id == tab_id && tab.board.is_none() && tab.html.is_none())
+        {
+            return false;
+        }
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::ExternalPaths(paths)

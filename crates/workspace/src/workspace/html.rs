@@ -87,13 +87,20 @@ fn navigation_decision(
             Ok(path) if is_within_allowed_root(&path, allowed_root) => NavDecision::Allow,
             _ => NavDecision::Cancel,
         },
-        "http" | "https" | "mailto" => {
+        "http" | "https" => {
             if is_link_activated {
                 NavDecision::OpenExternal
             } else if is_main_frame {
                 NavDecision::Cancel
             } else {
                 NavDecision::Allow
+            }
+        }
+        "mailto" => {
+            if is_link_activated {
+                NavDecision::OpenExternal
+            } else {
+                NavDecision::Cancel
             }
         }
         _ => NavDecision::Cancel,
@@ -355,7 +362,8 @@ mod mac {
         pub(super) fn load_html_string(&self, html: &str, base_path: Option<&Path>) {
             let html_str = NSString::from_str(html);
             let base_url = base_path.map(|path| {
-                let path_str = NSString::from_str(&path.to_string_lossy());
+                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                let path_str = NSString::from_str(&canonical.to_string_lossy());
                 NSURL::fileURLWithPath(&path_str)
             });
             // SAFETY: `web_view` is a live `WKWebView` on the main thread.
@@ -510,15 +518,27 @@ impl HtmlView {
         &mut self,
         path: PathBuf,
         workspace_folder: Option<&Path>,
+        dirty_source: Option<Arc<str>>,
         cx: &mut Context<Self>,
     ) {
         let root = allowed_read_root(&path, workspace_folder);
-        self.path = Some(path);
+        self.path = Some(path.clone());
         self.allowed_root = Some(root.clone());
         #[cfg(target_os = "macos")]
-        if let Some(platform) = &self.platform {
-            platform.set_allowed_root(Some(root));
+        {
+            self.pending_reload = None;
+            if let Some(platform) = &self.platform {
+                if let Some(source) = dirty_source {
+                    platform.set_allowed_root(Some(root));
+                    self.loaded_source = Some(source.clone());
+                    platform.load_html_string(&source, Some(&path));
+                } else {
+                    platform.load_file(&path, &root);
+                }
+            }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = dirty_source;
         cx.notify();
     }
 
@@ -676,6 +696,10 @@ mod tests {
         assert_eq!(
             navigation_decision("mailto:test@example.com", true, true, Some(&root)),
             NavDecision::OpenExternal
+        );
+        assert_eq!(
+            navigation_decision("mailto:test@example.com", false, false, Some(&root)),
+            NavDecision::Cancel
         );
     }
 

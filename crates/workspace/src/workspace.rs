@@ -870,7 +870,9 @@ impl Workspace {
                             NoteTarget::Current
                                 if !leaving_home
                                     && board.is_none()
-                                    && this.tab().board.is_none() =>
+                                    && this.tab().board.is_none()
+                                    && !is_html(&path)
+                                    && this.tab().html.is_none() =>
                             {
                                 window.focused(cx)
                             }
@@ -1047,6 +1049,9 @@ impl Workspace {
         tab.external_edit = None;
         tab.revealed_cursor = None;
         tab.text_version += 1;
+        let layout = self.layout();
+        self.scroll_metrics
+            .update(cx, |metrics, cx| metrics.set_layout(layout, cx));
         self.sync_previews(cx);
         self.watch_open_files(window, cx);
         self.lint_visible_tabs(cx);
@@ -1709,6 +1714,7 @@ impl Workspace {
                         }
                         if switched_html_mode {
                             this.sync_previews(cx);
+                            this.lint_visible_tabs(cx);
                             this.update_outline(true, cx);
                             this.scroll_metrics.update(cx, |metrics, cx| {
                                 metrics.set_layout(this.layout(), cx)
@@ -2609,9 +2615,15 @@ impl Workspace {
         for tab in &mut self.tabs {
             if let Some(path) = tab.document.path().and_then(moved) {
                 let base_dir = path.parent().map(Arc::from);
+                let dirty_source = tab
+                    .document
+                    .is_dirty()
+                    .then(|| Arc::<str>::from(tab.editor.read(cx).text().to_string()));
                 tab.document.moved_to(path.clone());
                 if let Some(html) = &tab.html {
-                    html.update(cx, |view, cx| view.moved_to(path, folder.as_deref(), cx));
+                    html.update(cx, |view, cx| {
+                        view.moved_to(path, folder.as_deref(), dirty_source, cx)
+                    });
                 }
                 tab.preview
                     .update(cx, |preview, cx| preview.set_base_dir(base_dir, cx));
@@ -2814,6 +2826,9 @@ impl Workspace {
     }
 
     fn continue_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().html.is_some() {
+            return;
+        }
         let editor = self.tab().editor.read(cx);
         if self.is_loading()
             || !editor.focus_handle(cx).is_focused(window)
@@ -2837,6 +2852,9 @@ impl Workspace {
     }
 
     fn on_list_item(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        if self.tab().html.is_some() {
+            return false;
+        }
         let editor = self.tab().editor.read(cx);
         let selection = editor.selected_range();
         !self.is_loading()
@@ -2847,6 +2865,9 @@ impl Workspace {
     }
 
     fn toggle_style(&mut self, style: Style, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().html.is_some() {
+            return;
+        }
         let editor = self.tab().editor.read(cx);
         if self.is_loading() || !editor.focus_handle(cx).is_focused(window) {
             return;
