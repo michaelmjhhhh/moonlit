@@ -128,11 +128,11 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
 - `chrome::divider_color`: `muted_foreground` at `0.22` opacity for sidebar switch dividers. Adjacent inactive tabs use a short vertical `input.border` separator.
 - `chrome::sidebar_icon_color`: `foreground` when selected, `sidebar_foreground` at `0.68` opacity otherwise.
 - On translucent sidebars, folder search and the Git commit box use `sidebar_accent` with a transparent resting border and a `ring` focus border. Inline rename keeps its input surface and adds a focused `ring` shadow at 16% opacity with 3px blur and 2px spread.
-- Home renders full-bleed without duplicating the sidebar folder list. When populated, Home places New Whiteboard next to New Note in its header; when empty, the header hides so the centered empty state owns the actions. Folder headers use the Shapes icon between New File and New Folder when populated, and hide those creation icons when empty so the empty state's text-labeled actions stay unduplicated.
-- New File, New Whiteboard, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
+- Home renders full-bleed without duplicating the sidebar folder list. When populated, Home places New Drawing next to New Note in its header; when empty, the header hides so the centered empty state owns the actions. Folder headers use the Shapes icon between New File and New Folder when populated, and hide those creation icons when empty so the empty state's text-labeled actions stay unduplicated.
+- New File, New Drawing, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
 - `chrome::sunken_sidebar_bg`: `sidebar` at `0.78` (light) / `0.80` (dark) opacity on non-fullscreen macOS; opaque `sidebar` elsewhere.
 - Markdown preview (`blocks.rs`, `Palette::from_theme`):
-  - `code_chip`: `foreground` at `4.5%` (light) / `9%` (dark), `code_chip_border`: `foreground` at `10%` / `14%`.
+  - `code_chip`: `foreground` at `4.5%` (light) / `7.5%` (dark); `code_chip_border`: `foreground` at `7.5%` (light) / `10%` (dark). Inline code inherits the surrounding text color.
   - `code_background`: `foreground` at `3%` / `5.5%`.
   - `table_head`: `foreground` at `3.5%` / `5%`.
   - `quote_border`: `foreground` at `22%` / `30%`; `quote_text`: `foreground` at `74%` / `78%`.
@@ -148,7 +148,7 @@ Base radii are set in `moonlit.json` and exposed as `theme.radius` and `theme.ra
 
 | Token / Value | Size | Usage |
 |---|---|---|
-| `px(4.)` | `4px` | Inline code chips, Vim mode badge |
+| `px(4.)` | `4px` | Vim mode badge |
 | `px(5.)` | `5px` | Preview task checkboxes |
 | `theme.radius - 0.125rem` | `5px` (at 16px rem) | Buttons inside the segmented layout control |
 | `theme.radius` | `7px` | Buttons, inputs, tab hover fills, Slash menu rows, drag/drop chips, Mermaid hover pills |
@@ -197,13 +197,14 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | New Folder dialog | `chrome::style_dialog`: `popover` surface, `dialog_border`, `DialogEntrance::FadeSlide`, `w(26rem)`, `p_5`, seated at `22%` viewport height with `FolderPlus` primary badge | `chrome.rs`, `workspace.rs` | Create folder prompt |
 | Image Viewer dialog | `chrome::style_dialog`: `popover` surface, `dialog_border`, `DialogEntrance::FadeSlide`, `w(60rem)`, `6%` viewport top offset, `tabular_nums` position counter | `chrome.rs`, `attachments.rs` | Full-size attachment viewer |
 | Find bar | `w(29rem)`, `p_2`, `gap_1p5`, responsive wrapping for narrow panes, right-aligned `tabular_nums` count (`danger` on no results), `1px` `border` divider before Close, `secondary` Replace buttons | `find_bar.rs` | Top-right floating search/replace bar |
+| Slash menu | Fixed system UI font (`chrome::label_size()` / `chrome::status_size()`), `17.5rem` command list with `30px` rows, `14px` semantic Lucide icons, right-aligned monospace `/command` tokens (primary highlight once 2+ chars match), hairline group divider, recessed `chrome::picker_footer` hints, and `13.5..18.5rem` preview card with recessed `chrome::picker_footer_bg` template container; `floating_surface_shadow` without double borders | `slash_menu.rs`, `slash_commands.rs` | Caret-anchored `/` insertion palette |
 
 ### Motion
 
 - **Tab strip** uses a critically damped spring with a 300ms response and 0.004 tolerance. The tabs and new-tab button move together and stay to the right of both the title bar controls and the visible sidebar edge.
 - **Sidebar slide (`workspace.rs`):** `motion::Spring` — open `250ms`, close `210ms`, both with `epsilon = 0.004`. Sidebar content translates with `1.25rem` parallax and fades across progress `0.18..0.78`; `plane_shadow` peaks at midpoint (`4 * s * (1 - s)`).
 - The eye button beside Folders toggles Home note previews. Hidden previews use the existing decorative paper lines. Folder names, counts and actions stay visible.
-- Home folder cards count notes and whiteboards. Mixed folders show the total as documents. Both types contribute to the paper stack, and only Markdown supplies preview text.
+- Home folder cards count notes, drawings and HTML pages. Mixed folders show the total as documents. All three types contribute to the paper stack, and only Markdown supplies preview text.
 - **Home folder cards (`home.rs`):** Damped 1D springs (`open` k=260 d=21, staggered `papers` k=320/230/170 d=21/18/15.5, press `dip` k=520 d=15). Respect reduced-motion / non-animated settlement.
 
 ## 6. Typography
@@ -241,7 +242,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 | H6 | `0.9375rem` (`muted_foreground`) | `1.40` | `500` (Medium) | `0.75rem` / `0.3rem` |
 
 **Block conventions:**
-- **Inline code:** Canvas-painted rounded chips (`4px` radius) behind `StyledText` with `code_chip` fill and `code_chip_border` rim; monospace family matched by x-height (`PT Mono` alternate when closer to body x-height).
+- **Inline code:** Canvas-painted rounded chips (`0.32 * font_size`, min `4px` radius, clamped to half the chip width/height; `1.22 * font_size` height clamped to `0.86 * line_height`) behind `StyledText` inheriting the active preview font family and surrounding text color, with subtle `code_chip` fill, a `0.5px` `code_chip_border` hairline rim (preserved on top of `==highlights==`), and context-aware horizontal padding (`0.24 * font_size` beside whitespace or line edges, `0.09 * font_size` beside adjacent glyphs, clamped to avoid overlapping neighboring chips).
 - **Code blocks:** `radius_lg`, `1px` `border`, `code_background`, `0.8125rem * scale` mono text. Language header is omitted when no language/status is present; copy button sits at `0.45` opacity and rises to `1.0` on card hover.
 - **Blockquotes:** `3px` full-pill vertical bar (`quote_border`), `gap_3p5`, `quote_text`.
 - **Callouts:** `radius_lg`, tinted surface (`7.5%` tone fill, `18%` tone border), semibold tone header with `small` icon (`Lightbulb` Tip, `CircleCheck` Success, `CircleQuestionMark` Question, `TriangleAlert` Warning, `CircleX` Danger, `Quote` Quote, `Info` Note).
@@ -252,7 +253,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 ## 7. Icons and Standard Controls
 
 - **UI icons:** Use `gpui_kit::component::IconName` first, or register additional Lucide icons in `ExtraIcons` in `crates/workspace/src/lib.rs`.
-- **File icons:** Hybrid SVG icon set in `crates/workspace/assets/file_icons/`, mapped in `crates/workspace/src/file_icons.rs`. Folders use layered macOS-style SVGs with closed/open states for the default Finder-blue folder and semantic folders (`assets`/`attachments`, `images`/`media`, `docs`/`notes`/`guides`, `archive`, `templates`). Files use Material Icon Theme (MIT) SVGs distinguishing Markdown, `README`, `CHANGELOG`, `.excalidraw`, raster images, `.svg`, `.pdf`, audio, video, Word/Pages, spreadsheets/CSV, slides, and generic documents.
+- **File icons:** Hybrid SVG icon set in `crates/workspace/assets/file_icons/`, mapped in `crates/workspace/src/file_icons.rs`. Folders use layered macOS-style SVGs with closed/open states for the default Finder-blue folder and semantic folders (`assets`/`attachments`, `images`/`media`, `docs`/`notes`/`guides`, `archive`, `templates`). Files use Material Icon Theme (MIT) SVGs distinguishing Markdown, `README`, `CHANGELOG`, `.excalidraw`, `.html`/`.htm`, raster images, `.svg`, `.pdf`, audio, video, Word/Pages, spreadsheets/CSV, slides, and generic documents.
 - **Icon buttons:** Use `chrome::icon_button` (with action tooltip) or `chrome::icon_control` (`small ghost size_6`, `small` icon, `muted_foreground` when inactive, `selected(current)` when active).
 - **Base components:** Compose UI from `gpui-kit` components (`gpui_kit::component::{Button, Clipboard, Command, Dialog, Diff, Empty, Input, Kbd, ListItem, Notification, PopupMenuItem, Select, Spinner, StatusBar, Switch, Textarea, TitleBar, Tooltip, Tree, h_resizable, resizable_panel}` and `gpui_kit::base::{Link, Tabs}`) rather than hand-building duplicates. Follow `.agents/skills/gpui-kit-design-guides/references/design-guides.md` for interaction states, overlays, and desktop copy.
 
@@ -280,3 +281,7 @@ While dragging, the selected artwork and its outline follow the same pointer off
 Drawing text uses the glyph advances of the selected font. Canvas rendering and SVG imports share the same system fonts, Excalifont and Virgil. SVG exports embed subsets of the bundled fonts. Markdown previews refresh individual drawings when the referenced files change.
 
 Drawing colors come from the document. The Excalidraw dark filter applies to the canvas and embedded previews. Exports preserve the original colors and background. HTML and PDF embed diagrams as SVG with text converted to paths. A single diagram in HTML can use the full window width. In a note, it fits the text column. Word uses high-resolution PNG pictures fitted to the printable area. All three formats preserve aspect ratios.
+
+## Native HTML tabs
+
+Local `.html` and `.htm` files open in Preview mode using a macOS `WKWebView` composited beneath GPUI's Metal layer via `NativeView` (`patches/gpui-series/0014-native-view.patch`), so floating dialogs, Quick Open, menus, and sidebars render cleanly over live webpages. Users can switch between Source (`⌘1`, tree-sitter HTML highlighting), Split (`⌘2`, debounced live preview), and Preview (`⌘3`) per HTML tab without changing their Markdown layout. Local asset reads are scoped to the open workspace folder (or parent directory), storage is non-persistent, external links open in the default browser, and `NSAppearance` follows Moonlit Light and Dark.

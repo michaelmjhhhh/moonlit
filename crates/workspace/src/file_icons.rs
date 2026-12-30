@@ -18,6 +18,7 @@ const MARKDOWN: &str = "file_icons/markdown.svg";
 const README: &str = "file_icons/readme.svg";
 const CHANGELOG: &str = "file_icons/changelog.svg";
 const EXCALIDRAW: &str = "file_icons/excalidraw.svg";
+const HTML: &str = "file_icons/html.svg";
 const IMAGE: &str = "file_icons/image.svg";
 const SVG: &str = "file_icons/svg.svg";
 const PDF: &str = "file_icons/pdf.svg";
@@ -45,6 +46,7 @@ pub(crate) const ICONS: &[&str] = &[
     README,
     CHANGELOG,
     EXCALIDRAW,
+    HTML,
     IMAGE,
     SVG,
     PDF,
@@ -74,6 +76,7 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
         README => include_bytes!("../assets/file_icons/readme.svg"),
         CHANGELOG => include_bytes!("../assets/file_icons/changelog.svg"),
         EXCALIDRAW => include_bytes!("../assets/file_icons/excalidraw.svg"),
+        HTML => include_bytes!("../assets/file_icons/html.svg"),
         IMAGE => include_bytes!("../assets/file_icons/image.svg"),
         SVG => include_bytes!("../assets/file_icons/svg.svg"),
         PDF => include_bytes!("../assets/file_icons/pdf.svg"),
@@ -131,6 +134,7 @@ pub(crate) fn for_path(path: &Path) -> &'static str {
     match file_kind(path) {
         Some(FileKind::Markdown) => MARKDOWN,
         Some(FileKind::Board) => EXCALIDRAW,
+        Some(FileKind::Html) => HTML,
         Some(FileKind::Image) => {
             if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
                 SVG

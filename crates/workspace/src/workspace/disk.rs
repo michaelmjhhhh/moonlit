@@ -281,6 +281,11 @@ impl Workspace {
                 if let Some(diff) = diff {
                     this.apply_diff(ix, diff, window, cx);
                 }
+                if let Some(html) = this.tabs[ix].html.clone() {
+                    let source: std::sync::Arc<str> =
+                        this.tabs[ix].editor.read(cx).text().to_string().into();
+                    html.update(cx, |view, cx| view.reload_from_disk(source, cx));
+                }
                 if was_dirty {
                     this.update_window_title(window);
                 }

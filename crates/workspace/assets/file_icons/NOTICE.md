@@ -3,8 +3,8 @@
 The folder icons (`folder*.svg`) are original Moonlit assets.
 
 The file type icons (`audio.svg`, `changelog.svg`, `excalidraw.svg`, `file.svg`,
-`image.svg`, `markdown.svg`, `pdf.svg`, `powerpoint.svg`, `readme.svg`, `svg.svg`,
-`table.svg`, `video.svg`, `word.svg`) are adapted from
+`html.svg`, `image.svg`, `markdown.svg`, `pdf.svg`, `powerpoint.svg`,
+`readme.svg`, `svg.svg`, `table.svg`, `video.svg`, `word.svg`) are adapted from
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme),
 licensed under the MIT License:
 

@@ -38,6 +38,35 @@ Groups, in this order:
 - Export Mermaid diagrams with local images and embedded Excalidraw drawings in Markdown notes to HTML, PDF and Word. If a diagram cannot be rendered, Moonlit warns you and keeps its source or a placeholder.
 - Export the current Excalidraw drawing, including unsaved edits, to HTML, PDF or Word from **File → Export** or **… → Export**. Cropped images include only the selected area.
 
+### Changed
+
+- Rewrite the README to organize features, shortcuts, and workspace crates around Moonlit's current capabilities.
+- Update the website branding and Open Graph image to reflect Moonlit as a Markdown workspace.
+- Redesign the landing page with a dark, interactive moonlight spotlight over the moonrise artwork, hover-expanding capability icons, and a dark-glass interactive demo modal.
+- Refine the `/` slash command menu with native UI typography, aligned semantic icons and trailing monospace commands, a grouped layout, shortcut footer hints, and a recessed template preview card.
+- Refine Markdown preview inline code to match the selected preview font with neutral ink, softer rounded chips, a subtle hairline rim, and collision-free CJK/punctuation padding.
+
+### Fixed
+
+- Open the folder actions menu (including Remove from Recent) when clicking the ellipsis button on Home folder cards.
+
+## [0.40.0] - 2026-12-30
+
+### Highlights
+
+- Open local `.html` and `.htm` files directly as rendered webpages, with ⌘1, ⌘2 and ⌘3 to switch between source, live split preview and preview.
+- Cache release notes on disk per Moonlit version so Settings → Updates only fetches from GitHub after an update.
+- Unify Excalidraw terminology to "Drawing" across Home, the File menu, the folder sidebar and Quick Open.
+
+### Added
+
+- Open local `.html` and `.htm` files directly as rendered webpages via macOS WebKit, with ⌘1, ⌘2 and ⌘3 to switch between HTML source, live split preview and full preview.
+
+### Changed
+
+- Cache release notes on disk per Moonlit version so Settings → Updates only fetches from GitHub after an update.
+- Unify Excalidraw terminology to "Drawing" across Home, the File menu, the folder sidebar, and Quick Open (whiteboard search keywords remain supported).
+
 ## [0.39.0] - 2026-12-29
 
 ### Highlights

@@ -1,33 +1,23 @@
-use std::rc::Rc;
-
 use gpui_kit::component::input::{EditorState, Enter};
-use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, FontWeight,
     GlobalElementId, HighlightStyle, InspectorElementId, InteractiveElement as _, IntoElement,
     LayoutId, MouseButton, ParentElement as _, Pixels, SharedString, Size, Style, Styled as _,
     StyledText, TextRun, WeakEntity, Window, deferred, div, point, prelude::FluentBuilder as _,
-    relative,
+    relative, rems,
 };
 
-use crate::slash_commands::{MenuItem, SlashMenu};
+use crate::chrome;
+use crate::slash_commands::SlashMenu;
 
-struct WidthBounds {
-    min_em: f32,
-    max_em: f32,
-}
-
-const MENU_TEXT_SCALE: f32 = 0.875;
-const LIST_WIDTH: WidthBounds = WidthBounds {
-    min_em: 12.,
-    max_em: 24.,
-};
-const PREVIEW_WIDTH: WidthBounds = WidthBounds {
-    min_em: 12.,
-    max_em: 26.,
-};
-const MENU_GAP_EM: f32 = 0.25;
-const VIEWPORT_MARGIN_EM: f32 = 0.5;
+const LIST_WIDTH_REMS: f32 = 17.5;
+const PREVIEW_MIN_WIDTH_REMS: f32 = 13.5;
+const PREVIEW_MAX_WIDTH_REMS: f32 = 18.5;
+const MENU_GAP_REMS: f32 = 0.5;
+const VIEWPORT_MARGIN_REMS: f32 = 0.75;
+const ROW_HEIGHT_REMS: f32 = 30. / 16.;
+const TOKEN_SIZE_REMS: f32 = 11.5 / 16.;
 
 fn keep_editor_focus(window: &mut Window, cx: &mut App) {
     // EXTERNAL(gpui): prevent_default stops mouse-down from blurring the editor so it can receive Enter.
@@ -43,39 +33,68 @@ pub(crate) fn render(
     cx: &App,
 ) -> Option<AnyElement> {
     let (start, items, selected) = menu.read(cx).shown(editor.entity_id())?;
-    let items: Rc<[MenuItem]> = items.into();
-    let size = text_size * MENU_TEXT_SCALE;
     let menu = menu.clone();
     let build = move |stacked: bool, cx: &App| {
         let theme = cx.theme();
-        let list = div()
-            .popover_style(cx)
-            .shadow(crate::chrome::floating_surface_shadow(cx))
-            .rounded(theme.radius_lg)
-            .occlude()
-            .min_w(size * LIST_WIDTH.min_em)
-            .max_w(size * LIST_WIDTH.max_em)
-            .p(size * 0.25)
-            .flex()
-            .flex_col()
-            .text_size(size)
-            .line_height(relative(1.4))
-            .children(items.iter().enumerate().map(|(ix, item)| {
-                let menu = menu.clone();
+        let label_size = chrome::label_size();
+        let status_size = chrome::status_size();
+        let token_size = rems(TOKEN_SIZE_REMS);
+        let row_height = rems(ROW_HEIGHT_REMS);
+
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(items.len() + 1);
+        let mut prev_group: Option<u8> = None;
+        for (ix, item) in items.iter().enumerate() {
+            let group = item.command_kind.group();
+            if prev_group.is_some_and(|prev| prev != group) {
+                rows.push(
+                    div()
+                        .h_px()
+                        .mx_2()
+                        .my_1()
+                        .bg(theme.border)
+                        .into_any_element(),
+                );
+            }
+            prev_group = Some(group);
+
+            let is_selected = ix == selected;
+            let menu = menu.clone();
+            let icon_color = if is_selected {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            };
+            let token_color = if is_selected {
+                theme.foreground.opacity(0.75)
+            } else {
+                theme.muted_foreground
+            };
+            let highlight = (item.matched > 1).then(|| {
+                let style = HighlightStyle {
+                    color: Some(theme.primary),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                (0..item.matched, style)
+            });
+
+            rows.push(
                 div()
                     .id(ix)
-                    .flex()
-                    .items_baseline()
-                    .gap(size * 0.5)
-                    .px(size * 0.5)
-                    .py(size * 0.25)
+                    .h(row_height)
+                    .px_2p5()
                     .rounded(theme.radius)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
                     .whitespace_nowrap()
                     .map(|row| {
-                        if ix == selected {
+                        if is_selected {
                             row.bg(theme.list_active).text_color(theme.foreground)
                         } else {
-                            row.hover(|row| row.bg(theme.list_hover))
+                            row.text_color(theme.foreground)
+                                .hover(|row| row.bg(theme.list_hover))
                         }
                     })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -87,59 +106,125 @@ pub(crate) fn render(
                         };
                         window.dispatch_action(Box::new(enter), cx);
                     })
-                    .child(StyledText::new(item.label.clone()).with_highlights(
-                        (item.matched > 0).then(|| {
-                            let style = HighlightStyle {
-                                color: Some(theme.primary),
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            };
-                            (0..item.matched, style)
-                        }),
-                    ))
                     .child(
                         div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w_4()
+                            .text_color(icon_color)
+                            .child(Icon::new(item.command_kind.icon()).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
                             .min_w_0()
+                            .truncate()
+                            .text_size(label_size)
+                            .when(is_selected, |this| this.font_weight(FontWeight::MEDIUM))
+                            .child(item.command_kind.title()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(rems(8.5))
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_color(if ix == selected {
-                                theme.foreground.opacity(0.75)
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(item.detail.clone()),
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(token_size)
+                            .text_color(token_color)
+                            .child(StyledText::new(item.label.clone()).with_highlights(highlight)),
                     )
-            }));
+                    .into_any_element(),
+            );
+        }
 
-        let item = &items[selected];
-        let code_size = size * 0.9;
-        let preview = div()
-            .popover_style(cx)
-            .shadow(crate::chrome::floating_surface_shadow(cx))
+        let footer = chrome::picker_footer(cx)
+            .min_h_8()
+            .px_2p5()
+            .py_1()
+            .rounded_b(theme.radius_lg)
+            .child(chrome::picker_shortcut_hint("enter", "Insert", cx))
+            .child(chrome::picker_shortcut_hint("tab", "Complete", cx));
+
+        let list = div()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow(chrome::floating_surface_shadow(cx))
             .rounded(theme.radius_lg)
             .occlude()
-            .min_w(size * PREVIEW_WIDTH.min_em)
-            .max_w(size * PREVIEW_WIDTH.max_em)
-            .p(size * 0.75)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                keep_editor_focus(window, cx);
+            })
+            .w(rems(LIST_WIDTH_REMS))
             .flex()
             .flex_col()
-            .gap(size * 0.5)
+            .child(div().p_1p5().flex().flex_col().gap_0p5().children(rows))
+            .child(footer);
+
+        let item = &items[selected];
+        let preview = div()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow(chrome::floating_surface_shadow(cx))
+            .rounded(theme.radius_lg)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                keep_editor_focus(window, cx);
+            })
+            .min_w(rems(PREVIEW_MIN_WIDTH_REMS))
+            .max_w(rems(PREVIEW_MAX_WIDTH_REMS))
+            .when(stacked, |this| this.w(rems(LIST_WIDTH_REMS)))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(status_size)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(
+                        Icon::new(item.command_kind.icon())
+                            .xsmall()
+                            .flex_none()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(div().min_w_0().truncate().child(item.detail.clone())),
+            )
+            .child(
+                div()
+                    .bg(chrome::picker_footer_bg(cx))
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius)
+                    .px_2p5()
+                    .py_2()
                     .overflow_hidden()
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(code_size)
+                    .text_size(status_size)
+                    .line_height(relative(1.5))
+                    .text_color(theme.foreground.opacity(0.88))
                     .children(item.preview.lines().map(|line| {
                         div()
-                            .h(code_size * 1.5)
                             .whitespace_nowrap()
-                            .child(line.to_string())
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(if line.is_empty() {
+                                SharedString::new_static(" ")
+                            } else {
+                                SharedString::from(line.to_string())
+                            })
                     })),
             )
             .when_some(item.hint, |preview, hint| {
                 preview.child(
                     div()
-                        .text_size(size)
+                        .text_size(status_size)
                         .line_height(relative(1.4))
                         .text_color(theme.muted_foreground)
                         .child(hint_text(hint, theme.foreground)),
@@ -147,14 +232,12 @@ pub(crate) fn render(
             });
 
         div()
+            .font_family(theme.font_family.clone())
             .flex()
             .when(stacked, |this| this.flex_col())
             .items_start()
-            .gap(size * MENU_GAP_EM)
+            .gap(rems(MENU_GAP_REMS))
             .text_color(theme.popover_foreground)
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                keep_editor_focus(window, cx);
-            })
             .child(list)
             .child(preview)
             .into_any_element()
@@ -164,7 +247,6 @@ pub(crate) fn render(
         start,
         font,
         text_size,
-        size,
         build: Box::new(build),
         content: None,
     };
@@ -179,6 +261,7 @@ fn hint_text(hint: &str, example: gpui_kit::Hsla) -> StyledText {
         if ix % 2 == 1 {
             let style = HighlightStyle {
                 color: Some(example),
+                font_weight: Some(FontWeight::MEDIUM),
                 ..Default::default()
             };
             highlights.push((text.len()..text.len() + part.len(), style));
@@ -201,7 +284,6 @@ struct CaretPopup {
     start: usize,
     font: SharedString,
     text_size: Pixels,
-    size: Pixels,
     build: BuildMenu,
     content: Option<AnyElement>,
 }
@@ -276,8 +358,9 @@ impl Element for CaretPopup {
             return;
         };
         let viewport = window.viewport_size();
-        let (gap, margin) = (self.size * MENU_GAP_EM, self.size * VIEWPORT_MARGIN_EM);
-        let side_by_side = self.size * (LIST_WIDTH.max_em + MENU_GAP_EM + PREVIEW_WIDTH.max_em);
+        let rem = window.rem_size();
+        let (gap, margin) = (rem * MENU_GAP_REMS, rem * VIEWPORT_MARGIN_REMS);
+        let side_by_side = rem * (LIST_WIDTH_REMS + MENU_GAP_REMS + PREVIEW_MAX_WIDTH_REMS);
         let stacked = side_by_side + margin * 2. > viewport.width;
         let mut content = (self.build)(stacked, cx);
         let size: Size<Pixels> = content.layout_as_root(
@@ -322,7 +405,7 @@ impl Element for CaretPopup {
 impl IntoElement for CaretPopup {
     type Element = Self;
 
-    fn into_element(self) -> Self {
+    fn into_element(self) -> Self::Element {
         self
     }
 }

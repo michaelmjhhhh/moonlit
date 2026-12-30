@@ -39,7 +39,7 @@ use super::{
     NewBoard, NewTab, OpenFolder, OpenRecentFolder, Workspace, format_count, home_dir, tabular_nums,
 };
 use crate::KEY_CONTEXT as WORKSPACE_KEY_CONTEXT;
-use crate::folder::is_markdown;
+use crate::folder::{is_html, is_markdown};
 use crate::recent_folders::{self, Label};
 
 pub(crate) const KEY_CONTEXT: &str = "Home";
@@ -77,14 +77,15 @@ pub(super) struct FolderSnapshot {
     pub(super) missing: bool,
     pub(super) truncated: bool,
     pub(super) note_count: usize,
-    whiteboard_count: usize,
+    drawing_count: usize,
+    html_count: usize,
     pub(super) latest_note: Option<NotePreview>,
     pub(super) paper_seeds: [u64; PAPERS],
 }
 
 impl FolderSnapshot {
     fn document_count(&self) -> usize {
-        self.note_count + self.whiteboard_count
+        self.note_count + self.drawing_count + self.html_count
     }
 
     fn count_label(&self) -> SharedString {
@@ -95,9 +96,10 @@ impl FolderSnapshot {
         if self.truncated && count == 0 {
             return "Large folder".into();
         }
-        let noun = match (self.note_count, self.whiteboard_count) {
-            (_, 0) => "note",
-            (0, _) => "whiteboard",
+        let noun = match (self.note_count, self.drawing_count, self.html_count) {
+            (_, 0, 0) => "note",
+            (0, _, 0) => "drawing",
+            (0, 0, _) => "page",
             _ => "document",
         };
         let suffix = if self.truncated { "+" } else { "" };
@@ -311,6 +313,7 @@ struct FolderCard {
     fx: FolderFx,
     hovered: bool,
     selected: bool,
+    menu_open: bool,
     card_size: Rc<Cell<(f32, f32)>>,
 }
 
@@ -344,6 +347,7 @@ impl FolderCard {
             fx: FolderFx::new(),
             hovered: false,
             selected: false,
+            menu_open: false,
             card_size,
         }
     }
@@ -393,7 +397,11 @@ impl Render for FolderCard {
         let dt = self.fx.last.replace(now).map_or(1. / 120., |prev| {
             now.duration_since(prev).as_secs_f32().min(0.032)
         });
-        let target = if self.hovered || is_selected { 1. } else { 0. };
+        let target = if self.hovered || is_selected || self.menu_open {
+            1.
+        } else {
+            0.
+        };
         self.fx.open.to = target;
         for paper in &mut self.fx.papers {
             paper.to = target;
@@ -523,6 +531,7 @@ impl Render for FolderCard {
         let ctx_path = self.path.clone();
         let click_path = self.path.clone();
 
+        let card_for_menu = cx.entity().downgrade();
         let action_buttons = div()
             .absolute()
             .right_0()
@@ -542,9 +551,20 @@ impl Render for FolderCard {
                     .icon(Icon::new(IconName::Ellipsis).xsmall())
                     .text_color(muted)
                     .accessibility_label("Folder actions")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                         folder_card_menu(menu, &menu_path, pinned)
+                    })
+                    .on_open_change(move |open, _, cx| {
+                        let open = *open;
+                        let card = card_for_menu.clone();
+                        cx.defer(move |cx| {
+                            let _ = card.update(cx, |this, cx| {
+                                if this.menu_open != open {
+                                    this.menu_open = open;
+                                    cx.notify();
+                                }
+                            });
+                        });
                     }),
             );
 
@@ -990,12 +1010,12 @@ impl Render for HomeView {
         let rem = window.rem_size();
         let rem_f = f32::from(rem);
 
-        let new_whiteboard = |id: &'static str| {
+        let new_drawing = |id: &'static str| {
             Button::new(id)
                 .small()
                 .ghost()
                 .icon(AssetIcon::Shapes)
-                .label("New Whiteboard…")
+                .label("New Drawing…")
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(NewBoard), cx);
                 })
@@ -1080,7 +1100,7 @@ impl Render for HomeView {
                                     window.dispatch_action(Box::new(NewTab), cx);
                                 }),
                         )
-                        .child(new_whiteboard("home-new-whiteboard").text_color(muted_fg))
+                        .child(new_drawing("home-new-drawing").text_color(muted_fg))
                         .child(
                             Button::new("home-open-folder")
                                 .small()
@@ -1115,7 +1135,7 @@ impl Render for HomeView {
                         .title(EmptyTitle::new().child("No folders yet"))
                         .description(
                             EmptyDescription::new()
-                                .child("Open a folder to browse your notes and whiteboards."),
+                                .child("Open a folder to browse your notes and drawings."),
                         ),
                 )
                 .child(
@@ -1145,7 +1165,7 @@ impl Render for HomeView {
                                     window.dispatch_action(Box::new(NewTab), cx);
                                 }),
                         )
-                        .child(new_whiteboard("home-empty-new-whiteboard")),
+                        .child(new_drawing("home-empty-new-drawing")),
                 )
                 .into_any_element()
         } else {
@@ -1807,7 +1827,8 @@ fn scan_folder_preview_cancellable(
         visited: usize,
         truncated: bool,
         note_count: usize,
-        whiteboard_count: usize,
+        drawing_count: usize,
+        html_count: usize,
         recent: Vec<(SystemTime, PathBuf)>,
     }
 
@@ -1839,7 +1860,9 @@ fn scan_folder_preview_cancellable(
             if kind.is_dir() {
                 walk(&entry.path(), depth + 1, state);
             } else if kind.is_file() && board::is_board(Path::new(&name)) {
-                state.whiteboard_count += 1;
+                state.drawing_count += 1;
+            } else if kind.is_file() && is_html(Path::new(&name)) {
+                state.html_count += 1;
             } else if kind.is_file() && is_markdown(Path::new(&name)) {
                 state.note_count += 1;
                 let file_path = entry.path();
@@ -1878,7 +1901,8 @@ fn scan_folder_preview_cancellable(
         visited: 0,
         truncated: false,
         note_count: 0,
-        whiteboard_count: 0,
+        drawing_count: 0,
+        html_count: 0,
         recent: Vec::new(),
     };
     walk_entries(root_entries, 0, &mut state);
@@ -1887,7 +1911,8 @@ fn scan_folder_preview_cancellable(
             missing: false,
             truncated: true,
             note_count: state.note_count,
-            whiteboard_count: state.whiteboard_count,
+            drawing_count: state.drawing_count,
+            html_count: state.html_count,
             latest_note: None,
             paper_seeds: default_seeds(path),
         };
@@ -1915,7 +1940,8 @@ fn scan_folder_preview_cancellable(
         missing: false,
         truncated: state.truncated,
         note_count: state.note_count,
-        whiteboard_count: state.whiteboard_count,
+        drawing_count: state.drawing_count,
+        html_count: state.html_count,
         latest_note,
         paper_seeds: seeds,
     }

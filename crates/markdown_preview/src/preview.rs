@@ -21,9 +21,7 @@ use gpui_kit::{
 use markdown::MarkdownDocument;
 
 use crate::KEY_CONTEXT;
-use crate::blocks::{
-    BlockLayout, InlineFamilies, inline_code_family, note_reference_family, render_block,
-};
+use crate::blocks::{BlockLayout, note_reference_family, render_block};
 use crate::code_highlight::{CodeHighlights, Highlighters};
 use crate::image_cache::PreviewImageCache;
 use crate::mermaid::{DiagramKey, MERMAID_ZOOM_STEP, MermaidDiagrams, build_mermaid_theme};
@@ -79,10 +77,9 @@ struct PreviewGeometry {
     row_count: usize,
 }
 
-struct CachedInlineFamilies {
+struct CachedNoteFamily {
     text_family: gpui_kit::SharedString,
-    mono_family: gpui_kit::SharedString,
-    families: InlineFamilies,
+    note_family: gpui_kit::SharedString,
 }
 
 const PARSE_INTERVAL: Duration = Duration::from_millis(200);
@@ -116,7 +113,7 @@ pub struct MarkdownPreview {
     suspended_scroll: Option<(usize, Pixels)>,
     pending_reveal_offset: Option<usize>,
     font_family: Option<gpui_kit::SharedString>,
-    inline_families: Option<CachedInlineFamilies>,
+    note_family: Option<CachedNoteFamily>,
     font_scale: f32,
     readable_line_length: bool,
     compact: bool,
@@ -180,7 +177,7 @@ impl MarkdownPreview {
             suspended_scroll: None,
             pending_reveal_offset: None,
             font_family: None,
-            inline_families: None,
+            note_family: None,
             font_scale: 1.,
             readable_line_length: false,
             compact: false,
@@ -705,7 +702,9 @@ impl MarkdownPreview {
 
     pub fn refresh_drawing(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some(cache) = &self.image_cache
-            && cache.update(cx, |cache, cx| cache.invalidate_drawings(|cached| cached == path, cx))
+            && cache.update(cx, |cache, cx| {
+                cache.invalidate_drawings(|cached| cached == path, cx)
+            })
         {
             cx.notify();
         }
@@ -1013,28 +1012,18 @@ impl Render for MarkdownPreview {
             .font_family
             .clone()
             .unwrap_or_else(|| cx.theme().font_family.clone());
-        let mono_family = cx.theme().mono_font_family.clone();
-        let inline_families = match &self.inline_families {
-            Some(cached)
-                if cached.text_family == font_family && cached.mono_family == mono_family =>
-            {
-                cached.families.clone()
-            }
+        let note_family = match &self.note_family {
+            Some(cached) if cached.text_family == font_family => cached.note_family.clone(),
             _ => {
-                let chosen = InlineFamilies {
-                    code: inline_code_family(&font_family, &mono_family, cx),
-                    note: note_reference_family(&font_family, cx),
-                };
-                self.inline_families = Some(CachedInlineFamilies {
+                let chosen = note_reference_family(&font_family, cx);
+                self.note_family = Some(CachedNoteFamily {
                     text_family: font_family.clone(),
-                    mono_family,
-                    families: chosen.clone(),
+                    note_family: chosen.clone(),
                 });
                 chosen
             }
         };
-        let palette =
-            crate::blocks::Palette::from_theme(cx, inline_families.code, inline_families.note);
+        let palette = crate::blocks::Palette::from_theme(cx, note_family);
         let layout = BlockLayout {
             font_family,
             palette,
