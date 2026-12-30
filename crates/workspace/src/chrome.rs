@@ -1,6 +1,8 @@
 use crate::{KEY_CONTEXT, workspace::Workspace};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogEntrance};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
+use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogAction, DialogClose, DialogEntrance};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
@@ -127,10 +129,10 @@ pub(crate) fn floating_surface_shadow(cx: &App) -> Vec<BoxShadow> {
                 inset: false,
             },
             BoxShadow {
-                color: black().opacity(0.48),
-                offset: point(px(0.), px(10.)),
-                blur_radius: px(20.),
-                spread_radius: px(-6.),
+                color: black().opacity(0.36),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(-4.),
                 inset: false,
             },
         ]
@@ -151,9 +153,9 @@ pub(crate) fn floating_surface_shadow(cx: &App) -> Vec<BoxShadow> {
                 inset: false,
             },
             BoxShadow {
-                color: black().opacity(0.11),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(16.),
+                color: black().opacity(0.09),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(14.),
                 spread_radius: px(-4.),
                 inset: false,
             },
@@ -256,10 +258,6 @@ pub(crate) fn badge_radius(window: &Window, cx: &App) -> gpui_kit::Pixels {
     (cx.theme().radius - window.rem_size() * 0.125).max(px(2.))
 }
 
-pub(crate) fn dialog_border(cx: &App) -> Hsla {
-    cx.theme().input.opacity(0.65)
-}
-
 pub(crate) fn picker_footer_bg(cx: &App) -> Hsla {
     let theme = cx.theme();
     if theme.is_dark() {
@@ -273,37 +271,39 @@ pub(crate) fn style_dialog(dialog: Dialog, cx: &App) -> Dialog {
     dialog
         .entrance(DialogEntrance::FadeSlide)
         .bg(cx.theme().popover)
-        .border_color(dialog_border(cx))
+        .border_color(cx.theme().border)
+}
+
+pub(crate) const PROMPT_WIDTH_REMS: f32 = 24.;
+
+pub(crate) fn prompt_top(window: &Window) -> gpui_kit::Pixels {
+    (window.viewport_size().height * 0.24).max(window.rem_size() * 4.)
 }
 
 pub(crate) fn style_alert_dialog(alert: AlertDialog, window: &Window, cx: &App) -> AlertDialog {
-    let rem = window.rem_size();
-    let seat = (window.viewport_size().height * 0.24).max(rem * 4.);
     alert
         .entrance(DialogEntrance::FadeSlide)
-        .width(rem * 26.)
-        .margin_top(seat)
-        .p_5()
+        .cancel_variant(ButtonVariant::Ghost)
+        .width(window.rem_size() * PROMPT_WIDTH_REMS)
+        .margin_top(prompt_top(window))
+        .p_4()
         .bg(cx.theme().popover)
-        .border_color(dialog_border(cx))
+        .border_color(cx.theme().border)
 }
 
-pub(crate) fn dialog_icon_badge(icon: impl Into<Icon>, tone: Hsla, cx: &App) -> gpui_kit::Div {
-    let theme = cx.theme();
-    let fill_opacity = if theme.is_dark() { 0.16 } else { 0.11 };
-    let border_opacity = if theme.is_dark() { 0.28 } else { 0.20 };
+// EXTERNAL(gpui-kit): DialogClose and DialogAction fill their parent, so constrain each hit area to its button.
+pub(crate) fn dialog_cancel() -> gpui_kit::Div {
     div()
-        .flex()
         .flex_none()
-        .items_center()
-        .justify_center()
-        .size_9()
-        .rounded(theme.radius_lg)
-        .bg(tone.opacity(fill_opacity))
-        .border_1()
-        .border_color(tone.opacity(border_opacity))
-        .text_color(tone)
-        .child(icon.into().small())
+        .w(rems(5.))
+        .child(DialogClose::new().child(Button::new("cancel").label("Cancel").ghost().w_full()))
+}
+
+pub(crate) fn dialog_action(button: Button) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .w(rems(5.5))
+        .child(DialogAction::new().child(button.w_full()))
 }
 
 pub(crate) fn picker_footer(cx: &App) -> gpui_kit::Div {
@@ -329,7 +329,7 @@ pub(crate) fn picker_kbd(kbd: Kbd, cx: &App) -> Kbd {
     let theme = cx.theme();
     kbd.outline()
         .bg(theme.popover)
-        .border_color(dialog_border(cx))
+        .border_color(theme.input.opacity(0.65))
         .text_color(theme.muted_foreground)
         .px_1p5()
 }

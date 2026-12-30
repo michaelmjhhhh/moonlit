@@ -15,7 +15,7 @@ use export::ExportFormat;
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::{ResizeHandleRenderer, ResizeHandleState, motion};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
@@ -1008,7 +1008,8 @@ impl Workspace {
         let html_file = board.is_none() && document.path().is_some_and(is_html);
         let view = board.map(|d| self.make_board(d, window, cx));
         let tab_id = self.tab().id;
-        let html_pair = html_file.then(|| self.make_html(tab_id, document.path(), text, window, cx));
+        let html_pair =
+            html_file.then(|| self.make_html(tab_id, document.path(), text, window, cx));
         self.tab_mut().board = view;
         if let Some((html_view, html_focus)) = html_pair {
             self.tab_mut().html = Some(html_view);
@@ -1735,9 +1736,8 @@ impl Workspace {
                             this.sync_previews(cx);
                             this.lint_visible_tabs(cx);
                             this.update_outline(true, cx);
-                            this.scroll_metrics.update(cx, |metrics, cx| {
-                                metrics.set_layout(this.layout(), cx)
-                            });
+                            this.scroll_metrics
+                                .update(cx, |metrics, cx| metrics.set_layout(this.layout(), cx));
                             if this.tab().id == tab_id {
                                 this.focus_content(window, cx);
                             }
@@ -2293,51 +2293,33 @@ impl Workspace {
                         true
                     }
                 };
-                let seat = (window.viewport_size().height * 0.22).max(window.rem_size() * 4.);
                 crate::chrome::style_dialog(dialog, cx)
                     .close_button(false)
-                    .w(window.rem_size() * 26.)
-                    .margin_top(seat)
-                    .p_5()
+                    .w(window.rem_size() * crate::chrome::PROMPT_WIDTH_REMS)
+                    .margin_top(crate::chrome::prompt_top(window))
+                    .p_4()
                     .title(
                         div()
                             .flex()
-                            .items_start()
-                            .gap_3()
-                            .child(crate::chrome::dialog_icon_badge(
-                                AssetIcon::FolderPlus,
-                                theme.primary,
-                                cx,
-                            ))
+                            .flex_col()
+                            .min_w_0()
+                            .gap_1()
+                            .child("New Folder")
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
+                                    .id("folder-destination")
                                     .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("New Folder"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("folder-destination")
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .font_weight(FontWeight::NORMAL)
-                                            .text_color(muted)
-                                            .tooltip({
-                                                let location = location.clone();
-                                                move |window, cx| {
-                                                    Tooltip::new(location.clone()).build(window, cx)
-                                                }
-                                            })
-                                            .child(location.clone()),
-                                    ),
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(muted)
+                                    .tooltip({
+                                        let location = location.clone();
+                                        move |window, cx| {
+                                            Tooltip::new(location.clone()).build(window, cx)
+                                        }
+                                    })
+                                    .child(location.clone()),
                             ),
                     )
                     .child(
@@ -2355,14 +2337,10 @@ impl Workspace {
                     .footer(
                         DialogFooter::new()
                             .gap_2()
-                            .child(
-                                DialogClose::new()
-                                    .child(Button::new("cancel").label("Cancel").outline()),
-                            )
-                            .child(
-                                DialogAction::new()
-                                    .child(Button::new("create-folder").label("Create").primary()),
-                            ),
+                            .child(crate::chrome::dialog_cancel())
+                            .child(crate::chrome::dialog_action(
+                                Button::new("create-folder").label("Create").primary(),
+                            )),
                     )
                     .on_ok(on_ok)
             }
@@ -2729,11 +2707,6 @@ impl Workspace {
         window.open_alert_dialog(cx, move |alert, window, cx| {
             let (this, path) = (this.clone(), path.clone());
             crate::chrome::style_alert_dialog(alert, window, cx)
-                .icon(crate::chrome::dialog_icon_badge(
-                    AssetIcon::Trash,
-                    cx.theme().danger,
-                    cx,
-                ))
                 .title(title.clone())
                 .description(description.clone())
                 .confirm()
@@ -3734,15 +3707,10 @@ impl Workspace {
             let then = then.clone();
             let cancel_view = this.clone();
             crate::chrome::style_alert_dialog(alert, window, cx)
-                .icon(crate::chrome::dialog_icon_badge(
-                    IconName::TriangleAlert,
-                    cx.theme().warning,
-                    cx,
-                ))
                 .title(title.clone())
-                .description("Your unsaved edits will be lost.")
+                .description("Unsaved changes will be lost. You can’t undo this.")
                 .confirm()
-                .ok_text("Discard changes")
+                .ok_text("Discard")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .on_cancel(move |_, _, cx| {
@@ -4195,17 +4163,18 @@ impl Workspace {
                 .when(
                     dragging && (!attachment || (tab.board.is_none() && tab.html.is_none())),
                     |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .when(attachment, |this| {
-                                this.child(self.link_drop_zone(tab.id, cx))
-                            })
-                            .when(!attachment, |this| this.child(self.drop_zone(side, cx))),
-                    )
-                })
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .when(attachment, |this| {
+                                    this.child(self.link_drop_zone(tab.id, cx))
+                                })
+                                .when(!attachment, |this| this.child(self.drop_zone(side, cx))),
+                        )
+                    },
+                )
         };
         let left = pane(left, Side::Left, cx);
         let right = pane(right, Side::Right, cx);
