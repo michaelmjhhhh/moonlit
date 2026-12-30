@@ -33,6 +33,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Changed
+
+- Unify Excalidraw terminology to "Drawing" across Home, the File menu, the folder sidebar, and Quick Open (whiteboard search keywords remain supported).
+
 ## [0.39.0] - 2026-12-29
 
 ### Highlights

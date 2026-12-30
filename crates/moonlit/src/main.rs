@@ -382,7 +382,7 @@ fn set_menus(can_update: bool, cx: &mut App) {
             MenuItem::action("New Tab", NewTab),
             MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
             MenuItem::action("New File…", NewFile),
-            MenuItem::action("New Whiteboard…", NewBoard),
+            MenuItem::action("New Drawing…", NewBoard),
             MenuItem::action("New Folder…", NewFolder),
             MenuItem::action("Quick Open…", QuickOpen),
             MenuItem::action("Open File…", Open),

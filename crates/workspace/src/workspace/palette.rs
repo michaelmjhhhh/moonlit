@@ -132,8 +132,8 @@ fn commands(is_dark: bool) -> Vec<Entry> {
             || Box::new(NewFile),
         ),
         command(
-            "New Whiteboard",
-            "new drawing excalidraw 新建画板 新建白板",
+            "New Drawing",
+            "new whiteboard excalidraw 新建绘图 新建画板 新建白板",
             CommandIcon::Asset(AssetIcon::Shapes),
             || Box::new(super::NewBoard),
         ),

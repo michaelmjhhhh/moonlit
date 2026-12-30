@@ -128,8 +128,8 @@ Keep derived surfaces computed from `cx.theme()` instead of hardcoding new hex v
 - `chrome::divider_color`: `muted_foreground` at `0.22` opacity for sidebar switch dividers. Adjacent inactive tabs use a short vertical `input.border` separator.
 - `chrome::sidebar_icon_color`: `foreground` when selected, `sidebar_foreground` at `0.68` opacity otherwise.
 - On translucent sidebars, folder search and the Git commit box use `sidebar_accent` with a transparent resting border and a `ring` focus border. Inline rename keeps its input surface and adds a focused `ring` shadow at 16% opacity with 3px blur and 2px spread.
-- Home renders full-bleed without duplicating the sidebar folder list. When populated, Home places New Whiteboard next to New Note in its header; when empty, the header hides so the centered empty state owns the actions. Folder headers use the Shapes icon between New File and New Folder when populated, and hide those creation icons when empty so the empty state's text-labeled actions stay unduplicated.
-- New File, New Whiteboard, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
+- Home renders full-bleed without duplicating the sidebar folder list. When populated, Home places New Drawing next to New Note in its header; when empty, the header hides so the centered empty state owns the actions. Folder headers use the Shapes icon between New File and New Folder when populated, and hide those creation icons when empty so the empty state's text-labeled actions stay unduplicated.
+- New File, New Drawing, Open Folder, Push and disabled Commit use ghost buttons on translucent sidebars. Enabled Commit stays primary. Sidebar tools use `list_hover` on hover and `list_active` when pressed or selected. Opaque sidebars keep the standard control styles.
 - `chrome::sunken_sidebar_bg`: `sidebar` at `0.78` (light) / `0.80` (dark) opacity on non-fullscreen macOS; opaque `sidebar` elsewhere.
 - Markdown preview (`blocks.rs`, `Palette::from_theme`):
   - `code_chip`: `foreground` at `4.5%` (light) / `9%` (dark), `code_chip_border`: `foreground` at `10%` / `14%`.
@@ -203,7 +203,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 - **Tab strip** uses a critically damped spring with a 300ms response and 0.004 tolerance. The tabs and new-tab button move together and stay to the right of both the title bar controls and the visible sidebar edge.
 - **Sidebar slide (`workspace.rs`):** `motion::Spring` — open `250ms`, close `210ms`, both with `epsilon = 0.004`. Sidebar content translates with `1.25rem` parallax and fades across progress `0.18..0.78`; `plane_shadow` peaks at midpoint (`4 * s * (1 - s)`).
 - The eye button beside Folders toggles Home note previews. Hidden previews use the existing decorative paper lines. Folder names, counts and actions stay visible.
-- Home folder cards count notes and whiteboards. Mixed folders show the total as documents. Both types contribute to the paper stack, and only Markdown supplies preview text.
+- Home folder cards count notes and drawings. Mixed folders show the total as documents. Both types contribute to the paper stack, and only Markdown supplies preview text.
 - **Home folder cards (`home.rs`):** Damped 1D springs (`open` k=260 d=21, staggered `papers` k=320/230/170 d=21/18/15.5, press `dip` k=520 d=15). Respect reduced-motion / non-animated settlement.
 
 ## 6. Typography

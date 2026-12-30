@@ -2968,9 +2968,9 @@ impl Workspace {
                         )
                         .child(
                             crate::chrome::icon_button(
-                                "new-whiteboard",
+                                "new-drawing",
                                 AssetIcon::Shapes,
-                                "New whiteboard…",
+                                "New drawing…",
                                 &NewBoard,
                                 false,
                                 cx,
@@ -3045,7 +3045,7 @@ impl Workspace {
         } else if self.folder_empty && !reading {
             sidebar_empty_state(
                 IconName::FileText,
-                "No notes or whiteboards",
+                "No notes or drawings",
                 "Markdown and Excalidraw files in this folder appear here.",
             )
             .child(
@@ -3060,10 +3060,10 @@ impl Workspace {
                     ),
             )
             .child(
-                crate::chrome::sidebar_action("new-whiteboard-empty", window)
+                crate::chrome::sidebar_action("new-drawing-empty", window)
                     .small()
                     .icon(AssetIcon::Shapes)
-                    .label("New Whiteboard…")
+                    .label("New Drawing…")
                     .disabled(self.is_busy())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.new_board(&NewBoard, window, cx)),
