@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui_kit::EntityId;
 use gpui_kit::assets::IconName as AssetIcon;
@@ -530,7 +531,7 @@ pub(crate) struct Edit {
 struct OpenMenu {
     editor: EntityId,
     start: usize,
-    items: Vec<MenuItem>,
+    items: Rc<[MenuItem]>,
     selected: usize,
 }
 
@@ -570,7 +571,7 @@ impl SlashMenu {
             Some(found) if open_here || (edited && found.is_fresh) => Some(OpenMenu {
                 editor,
                 start: found.start,
-                items: found.items,
+                items: found.items.into(),
                 selected: 0,
             }),
             _ => None,
@@ -582,11 +583,11 @@ impl SlashMenu {
         self.open.take().is_some()
     }
 
-    pub(crate) fn shown(&self, editor: EntityId) -> Option<(usize, &[MenuItem], usize)> {
+    pub(crate) fn shown(&self, editor: EntityId) -> Option<(usize, Rc<[MenuItem]>, usize)> {
         self.open
             .as_ref()
             .filter(|menu| menu.editor == editor && !menu.items.is_empty())
-            .map(|menu| (menu.start, menu.items.as_slice(), menu.selected))
+            .map(|menu| (menu.start, menu.items.clone(), menu.selected))
     }
 
     pub(crate) fn move_selection(&mut self, delta: isize) {

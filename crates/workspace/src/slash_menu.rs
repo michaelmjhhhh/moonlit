@@ -1,5 +1,3 @@
-use std::rc::Rc;
-
 use gpui_kit::component::input::{EditorState, Enter};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
@@ -11,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::chrome;
-use crate::slash_commands::{MenuItem, SlashMenu};
+use crate::slash_commands::SlashMenu;
 
 const LIST_WIDTH_REMS: f32 = 17.5;
 const PREVIEW_MIN_WIDTH_REMS: f32 = 13.5;
@@ -35,7 +33,6 @@ pub(crate) fn render(
     cx: &App,
 ) -> Option<AnyElement> {
     let (start, items, selected) = menu.read(cx).shown(editor.entity_id())?;
-    let items: Rc<[MenuItem]> = items.into();
     let menu = menu.clone();
     let build = move |stacked: bool, cx: &App| {
         let theme = cx.theme();
@@ -87,6 +84,7 @@ pub(crate) fn render(
                     .h(row_height)
                     .px_2p5()
                     .rounded(theme.radius)
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_2p5()
@@ -130,6 +128,9 @@ pub(crate) fn render(
                     .child(
                         div()
                             .flex_none()
+                            .max_w(rems(8.5))
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .font_family(theme.mono_font_family.clone())
                             .text_size(token_size)
                             .text_color(token_color)
@@ -153,6 +154,9 @@ pub(crate) fn render(
             .shadow(chrome::floating_surface_shadow(cx))
             .rounded(theme.radius_lg)
             .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                keep_editor_focus(window, cx);
+            })
             .w(rems(LIST_WIDTH_REMS))
             .flex()
             .flex_col()
@@ -166,6 +170,9 @@ pub(crate) fn render(
             .shadow(chrome::floating_surface_shadow(cx))
             .rounded(theme.radius_lg)
             .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                keep_editor_focus(window, cx);
+            })
             .min_w(rems(PREVIEW_MIN_WIDTH_REMS))
             .max_w(rems(PREVIEW_MAX_WIDTH_REMS))
             .when(stacked, |this| this.w(rems(LIST_WIDTH_REMS)))
@@ -191,7 +198,7 @@ pub(crate) fn render(
             )
             .child(
                 div()
-                    .bg(theme.group_box)
+                    .bg(chrome::picker_footer_bg(cx))
                     .border_1()
                     .border_color(theme.border)
                     .rounded(theme.radius)
@@ -208,9 +215,9 @@ pub(crate) fn render(
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(if line.is_empty() {
-                                " ".to_string()
+                                SharedString::new_static(" ")
                             } else {
-                                line.to_string()
+                                SharedString::from(line.to_string())
                             })
                     })),
             )
@@ -231,9 +238,6 @@ pub(crate) fn render(
             .items_start()
             .gap(rems(MENU_GAP_REMS))
             .text_color(theme.popover_foreground)
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                keep_editor_focus(window, cx);
-            })
             .child(list)
             .child(preview)
             .into_any_element()
