@@ -172,13 +172,16 @@ fn parse_releases(payload: &[u8]) -> Option<(Option<String>, Vec<Notes>)> {
     let mut releases: Vec<Release> = serde_json::from_slice(payload).ok()?;
     releases.retain(|r| !r.draft && !r.prerelease && r.published_at.is_some());
     releases.sort_by(|a, b| b.published_at.cmp(&a.published_at));
-    let latest_version = releases.first().map(|release| {
-        release
-            .tag_name
-            .strip_prefix('v')
-            .unwrap_or(&release.tag_name)
-            .to_owned()
-    });
+    let latest_version = releases
+        .iter()
+        .map(|release| {
+            release
+                .tag_name
+                .strip_prefix('v')
+                .unwrap_or(&release.tag_name)
+        })
+        .max_by(|a, b| parse_version(a).cmp(&parse_version(b)))
+        .map(ToOwned::to_owned);
     let notes = releases
         .into_iter()
         .take(3)
@@ -346,6 +349,13 @@ mod tests {
                 "body": "### Changed\n- Minor tweak\n### Security\n- Fix path check"
             },
             {
+                "tag_name": "v0.37.1",
+                "published_at": "2026-12-30T12:00:00Z",
+                "prerelease": false,
+                "draft": false,
+                "body": "### Fixed\n- Backport fix"
+            },
+            {
                 "tag_name": "v0.37.0",
                 "published_at": "2026-12-27T12:00:00Z",
                 "prerelease": false,
@@ -356,19 +366,20 @@ mod tests {
 
         let (latest, notes) = parse_releases(payload).unwrap();
         assert_eq!(latest.as_deref(), Some("0.39.0"));
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].title.as_ref(), "Moonlit 0.39.0");
-        assert_eq!(notes[0].date.as_ref(), "2026-12-29");
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0].title.as_ref(), "Moonlit 0.37.1");
+        assert_eq!(notes[1].title.as_ref(), "Moonlit 0.39.0");
+        assert_eq!(notes[1].date.as_ref(), "2026-12-29");
         assert_eq!(
-            notes[0].points,
+            notes[1].points,
             vec![
                 SharedString::from("Use /drawing in notes."),
                 SharedString::from("Refined Quick Open."),
             ]
         );
-        assert_eq!(notes[1].title.as_ref(), "Moonlit 0.38.0");
+        assert_eq!(notes[2].title.as_ref(), "Moonlit 0.38.0");
         assert_eq!(
-            notes[1].points,
+            notes[2].points,
             vec![
                 SharedString::from("Fix path check"),
                 SharedString::from("Minor tweak"),

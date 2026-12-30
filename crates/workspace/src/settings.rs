@@ -325,7 +325,11 @@ impl SettingsView {
                     if !releases.is_empty() {
                         releases::remember_in_memory(&releases, cx);
                         this.releases = releases;
+                    } else if let Some(cached) = releases::cached_in_memory(cx) {
+                        this.releases = cached;
                     }
+                } else if let Some(cached) = releases::cached_in_memory(cx) {
+                    this.releases = cached;
                 } else {
                     this.release_error = true;
                 }
