@@ -3,7 +3,7 @@ name: moonlit-ship
 description: >-
   End-to-end delivery workflow for the Moonlit macOS/GPUI repository. Use when
   the user provides a Moonlit feature, UI change, bug fix, or performance
-  requirement and wants the agent to isolate a branch/worktree, implement the
+  requirement and wants the agent to work on a dedicated branch, implement the
   change, open a PR, thoroughly review and fix/optimize issues, render inline
   HTML comparisons for UI or performance changes, and stop before merging with
   a fake-data test setup ready for user verification.
@@ -21,7 +21,9 @@ Deliver a Moonlit requirement to a reviewed, CI-green, user-testable PR, then **
 
 ## Workflow
 
-1. **Isolate**: Work on a dedicated branch from `origin/main` (use `t3_worktree_handoff` if currently on a dirty root checkout or `main`).
+1. **Isolate** on a dedicated branch based on `origin/main`. Stay in the current checkout by default and reuse the task branch if it already exists. Preserve uncommitted changes.
+   - Check `t3_thread_list` for another thread actively working on the same project. Use `t3_worktree_handoff` only when another such thread is running and this task still shares its checkout. Respect an explicit request to stay in place.
+   - Being on `main`, having local changes, or seeing idle threads or existing worktrees alone never requires a new worktree.
 2. **Baseline (when applicable)**:
    - **UI**: Follow `docs/design-system.md` + `gpui-kit` skills; support both Moonlit Light and Dark; update `docs/design-system.md` in the same change.
    - **Performance**: Measure before-metrics first against fake `/tmp/` fixtures (`script/latency-bench`, `script/memory-bench`, or a release benchmark).
