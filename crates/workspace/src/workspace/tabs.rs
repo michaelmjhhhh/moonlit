@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use markdown_preview::{MarkdownPreview, MarkdownPreviewEvent};
 
+use super::panes::{DragLabel, DraggedTab};
 use super::{
     CloseTab, NewTab, NoteTarget, ReopenClosedTab, Workspace, copy_path, file_name, home_dir,
     split_display_name,
@@ -310,9 +311,15 @@ impl Workspace {
             }
             return;
         }
+        let same_pair = !self.home_open
+            && !self.settings_open
+            && !self.showing_diff()
+            && self
+                .other_pane_tab()
+                .is_some_and(|tab| tab.id == self.tabs[ix].id);
         self.close_home_quietly(window, cx);
         self.active_tab = ix;
-        self.show_active_tab(window, cx);
+        self.refresh_active_tab(same_pair, window, cx);
     }
 
     pub(super) fn tab_entries(&self) -> Vec<Vec<usize>> {
@@ -322,7 +329,7 @@ impl Workspace {
                 && self
                     .splits
                     .iter()
-                    .any(|split| split.right == tab.id && split.left == self.tabs[ix - 1].id);
+                    .any(|split| split.second == tab.id && split.first == self.tabs[ix - 1].id);
             match entries.last_mut() {
                 Some(entry) if joins_previous => entry.push(ix),
                 _ => entries.push(vec![ix]),
@@ -369,6 +376,10 @@ impl Workspace {
     }
 
     pub(super) fn show_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_active_tab(false, window, cx);
+    }
+
+    fn refresh_active_tab(&mut self, same_pair: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.folder_restore_pending = false;
         self.close_slash_menu(cx);
         let tab = self.tab();
@@ -383,7 +394,9 @@ impl Workspace {
         {
             self.splits[ix].focused = side;
         }
-        self.sync_previews(cx);
+        if !same_pair {
+            self.sync_previews(cx);
+        }
         let source = editor.read(cx).text().clone();
         self.word_count
             .update(cx, |count, cx| count.set_source(source, cx));
@@ -395,10 +408,11 @@ impl Workspace {
             metrics.set_layout(layout, cx);
             metrics.set_panes(editor, editor_pane, preview, cx);
         });
-        if let Some(entry) = self
-            .tab_entries()
-            .iter()
-            .position(|entry| entry.contains(&self.active_tab))
+        if !same_pair
+            && let Some(entry) = self
+                .tab_entries()
+                .iter()
+                .position(|entry| entry.contains(&self.active_tab))
         {
             self.tab_scroll.scroll_to_item(entry);
         }
@@ -641,7 +655,7 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
-        let ids = [split.left, split.right];
+        let ids = [split.first, split.second];
         let to_home = self.tabs.len() == 2;
         let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             if to_home {
@@ -703,6 +717,32 @@ impl Workspace {
         }
     }
 
+    pub(super) fn document_close_button(
+        &self,
+        tab: &DocumentTab,
+        header: bool,
+        tabbable: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let id = tab.id;
+        let name = tab.document.display_name();
+        Button::new((if header { "close-pane" } else { "close-tab" }, id))
+            .xsmall()
+            .ghost()
+            .tab_stop(tabbable)
+            .icon(IconName::Close)
+            .accessibility_label(format!("Close “{name}”"))
+            .tooltip(format!("Close “{name}”"))
+            .disabled(self.is_busy())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
+                    this.close_tab_at(ix, window, cx);
+                }
+            }))
+    }
+
     pub(super) fn render_tab_strip(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let rem = window.rem_size();
@@ -753,28 +793,6 @@ impl Workspace {
                 .iter()
                 .map(|ix| self.tabs[*ix].document.display_name())
                 .collect();
-            let locations: Vec<String> = entry
-                .iter()
-                .zip(&names)
-                .filter_map(|(ix, name)| {
-                    let document = &self.tabs[*ix].document;
-                    let mut location = match document.path() {
-                        Some(path) => match home
-                            .as_deref()
-                            .and_then(|home| path.strip_prefix(home).ok())
-                        {
-                            Some(relative) => format!("~/{}", relative.display()),
-                            None => path.display().to_string(),
-                        },
-                        None if is_split || document.is_dirty() => name.clone(),
-                        None => return None,
-                    };
-                    if document.is_dirty() {
-                        location.push_str(" (unsaved)");
-                    }
-                    Some(location)
-                })
-                .collect();
             let id = self.tabs[entry[0]].id;
             let group = SharedString::from(format!("document-tab-{id}"));
             let label = names.join(" and ");
@@ -784,57 +802,24 @@ impl Workspace {
                 label
             };
 
-            let close_always_shown = is_active && !is_dirty && !quiet_single;
-            let close = Button::new(("close-tab", id))
-                .xsmall()
-                .ghost()
-                .tab_stop(close_always_shown)
-                .icon(IconName::Close)
-                .accessibility_label(format!("Close “{}”", names.join("” and “")))
-                .tooltip(if is_split {
-                    "Close both panes"
-                } else {
-                    "Close tab"
-                })
-                .disabled(self.is_busy())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
-                        this.close_entry_at(ix, window, cx);
-                    }
-                }));
-            let trailing = div()
-                .relative()
-                .flex_none()
-                .size_5()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .when(!close_always_shown, |this| {
-                            this.opacity(0.)
-                                .group_hover(group.clone(), |style| style.opacity(1.))
-                        })
-                        .child(close),
-                )
-                .when(is_dirty, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .group_hover(group.clone(), |style| style.opacity(0.))
-                            .child(div().size_1p5().rounded_full().bg(theme.primary)),
-                    )
-                });
-
             let documents = entry.iter().enumerate().map(|(n, ix)| {
                 let tab = &self.tabs[*ix];
-                let name = tab.document.display_name();
-                let (stem, extension) = split_display_name(&name);
+                let name = &names[n];
+                let location = tab.document.path().map(|path| {
+                    match home
+                        .as_deref()
+                        .and_then(|home| path.strip_prefix(home).ok())
+                    {
+                        Some(relative) => format!("~/{}", relative.display()),
+                        None => path.display().to_string(),
+                    }
+                });
+                let location = if tab.document.is_dirty() {
+                    Some(format!("{} (unsaved)", location.as_deref().unwrap_or(name)))
+                } else {
+                    location
+                };
+                let (stem, extension) = split_display_name(name);
                 let shown = match &extension {
                     Some(extension) => format!("{stem}{extension}"),
                     None => stem.clone(),
@@ -847,7 +832,78 @@ impl Workspace {
                     .map(file_name);
                 let focused = is_active && *ix == self.active_tab;
 
+                let id = tab.id;
+                let group = SharedString::from(format!("document-label-{id}"));
+                let workspace = workspace.clone();
+                let is_dirty = tab.document.is_dirty();
+                let close_always_shown = is_active && !is_dirty && (is_split || !quiet_single);
+                let close = self.document_close_button(tab, false, close_always_shown, cx);
+                let trailing = div()
+                    .relative()
+                    .flex_none()
+                    .size_5()
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .when(!close_always_shown, |this| {
+                                this.opacity(0.)
+                                    .group_hover(group.clone(), |style| style.opacity(1.))
+                            })
+                            .child(close),
+                    )
+                    .when(is_dirty, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .group_hover(group.clone(), |style| style.opacity(0.))
+                                .child(div().size_1p5().rounded_full().bg(theme.primary)),
+                        )
+                    });
+
+                let name = SharedString::from(name.clone());
                 div()
+                    .id(("document-label", id))
+                    .group(group)
+                    .when_some(location, |el, location| {
+                        let location = SharedString::from(location);
+                        el.tooltip(move |window, cx| {
+                            Tooltip::new(location.clone()).build(window, cx)
+                        })
+                    })
+                    .on_drag(DraggedTab(id), move |_, press_offset, _, cx| {
+                        workspace
+                            .update(cx, |this, cx| {
+                                this.dragging_tab.set(Some(id));
+                                cx.notify();
+                            })
+                            .ok();
+                        cx.new(|_| DragLabel {
+                            name: name.clone(),
+                            press_offset,
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if this.showing_diff() {
+                            this.close_diff(window, cx);
+                        }
+                        this.return_to_tab(id, window, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
+                                this.close_tab_at(ix, window, cx);
+                            }
+                        }),
+                    )
+                    .when(count > 1, |el| el.flex_1())
                     .flex()
                     .items_center()
                     .min_w_0()
@@ -861,6 +917,7 @@ impl Workspace {
                         div()
                             .flex()
                             .items_baseline()
+                            .when(count > 1, |el| el.flex_1())
                             .min_w_0()
                             .child(
                                 div()
@@ -890,6 +947,7 @@ impl Workspace {
                                 )
                             }),
                     )
+                    .child(trailing)
             });
 
             Tab::new(group.clone())
@@ -947,25 +1005,11 @@ impl Workspace {
                             )
                     }
                 })
-                .when(!locations.is_empty(), |this| {
-                    let locations = SharedString::from(locations.join("\n"));
-                    this.tooltip(move |window, cx| {
-                        Tooltip::new(locations.clone()).build(window, cx)
-                    })
-                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.activate_entry(id, window, cx);
                 }))
-                .on_mouse_up(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| {
-                        if let Some(ix) = this.tabs.iter().position(|tab| tab.id == id) {
-                            this.close_entry_at(ix, window, cx);
-                        }
-                    }),
-                )
                 .child(
                     div()
                         .flex()
@@ -975,7 +1019,6 @@ impl Workspace {
                         .min_w_0()
                         .children(documents),
                 )
-                .child(trailing)
                 .context_menu({
                     let workspace = workspace.clone();
                     let close_label = if is_split {

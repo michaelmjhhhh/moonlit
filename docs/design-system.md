@@ -185,7 +185,8 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | `SIDEBAR_ROW_HEIGHT_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Sidebar row height (Files, Home, Settings) |
 | `PANE_HEADER_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Split-document pane header, Diff header, and Commit diff header (sidebar headers use `h_8` = `2rem`) |
 | `TAB_HEIGHT_REMS` | `35/16 rem` (`35px`) | `chrome.rs` | Multi-tab rows align to the bottom of the 40px title bar. Document tabs prefer `11.5rem` (minimum `6.75rem`), split tabs `18rem` (minimum `12rem`). Single tabs size to content up to `14rem` or `24rem` for a split. |
-| `SPLIT_PANE_MIN_REMS` | `20rem` | `workspace.rs` | Minimum width per paired document pane (`SplitLeft`/`SplitRight`); each inner Editor/Preview column inside a paired split pane gets `SPLIT_PANE_MIN_REMS / 2` (`10rem`) |
+| `SPLIT_PANE_MIN_REMS` | `20rem` | `workspace.rs` | Minimum width per side-by-side document pane; each inner Editor/Preview column inside a paired split pane gets `SPLIT_PANE_MIN_REMS / 2` (`10rem`) |
+| `SPLIT_PANE_MIN_HEIGHT_REMS` | `9rem` | `workspace.rs` | Minimum height per stacked document pane, including its header |
 | `SINGLE_PANE_MIN_COLUMN_REMS` | `16rem` | `workspace.rs` | Minimum Editor/Preview column width in `LayoutMode::Split` when a single document pane is open |
 | `EDITOR_MEASURE_CHARS` | `80` | `workspace.rs` | Readable line-length target in Editor |
 | Status bar | `h_6` (`24px`), `px_4`, `gap_4` | `workspace.rs` | Bottom workspace footer |
@@ -198,6 +199,12 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | Image Viewer dialog | `chrome::style_dialog`: `popover` surface, `border`, `DialogEntrance::FadeSlide`, `w(60rem)`, `6%` viewport top offset, `tabular_nums` position counter | `chrome.rs`, `attachments.rs` | Full-size attachment viewer |
 | Find bar | `w(29rem)`, `p_2`, `gap_1p5`, responsive wrapping for narrow panes, right-aligned `tabular_nums` count (`danger` on no results), `1px` `border` divider before Close, `secondary` Replace buttons | `find_bar.rs` | Top-right floating search/replace bar |
 | Slash menu | Fixed system UI font (`chrome::label_size()` / `chrome::status_size()`), `17.5rem` command list with `30px` rows, `14px` semantic Lucide icons, right-aligned monospace `/command` tokens (primary highlight once 2+ chars match), hairline group divider, recessed `chrome::picker_footer` hints, and `13.5..18.5rem` preview card with recessed `chrome::picker_footer_bg` template container; `floating_surface_shadow` without double borders | `slash_menu.rs`, `slash_commands.rs` | Caret-anchored `/` insertion palette |
+
+### Document splits
+
+Drag a Markdown or HTML file from the sidebar or a document label from the tab strip. The nearest edge, measured relative to the document area's width and height, sets the direction. The preview follows the saved divider ratio for that axis. It uses `drop_target`, a 1px `primary` outline at 50% opacity, a 5px inset and `theme.radius`. Horizontal and vertical dividers keep separate sizes.
+
+A split keeps two labels in reading order. Each label has its own path tooltip, dirty dot and close button. A dirty dot reveals Close on hover. The 30px pane headers keep Close visible and use medium foreground text for the focused document and muted text for the other. Closing one document expands its partner. Close Both Panes stays in the tab context menu.
 
 ### Motion
 
