@@ -4046,10 +4046,17 @@ impl Workspace {
             self.dragging_tab.set(None);
             self.dragging_paths.set(false);
         }
-        let splitting = matches!(
-            self.dragging_file.get(),
-            Some(FileKind::Markdown | FileKind::Html)
-        ) || self
+        let split_file = match self.dragging_file.get() {
+            Some(FileKind::Markdown | FileKind::Html) => true,
+            Some(FileKind::Board) => {
+                self.tab().board.is_some()
+                    && self
+                        .other_pane_tab()
+                        .is_none_or(|other| other.board.is_some())
+            }
+            _ => false,
+        };
+        let split_tab = self
             .dragging_tab
             .get()
             .is_some_and(|id| id != self.tab().id || self.active_split().is_some());
@@ -4062,19 +4069,14 @@ impl Workspace {
                 }
             }))
             .child(self.render_document_panes(window, cx))
-            .when(splitting, |el| el.child(self.drop_zone(cx)))
+            .when(split_file || split_tab, |el| el.child(self.drop_zone(cx)))
             .into_any_element()
     }
 
     fn render_document_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let dragged = self.dragging_file.get();
-        let attachment = |tab: &DocumentTab| {
-            self.dragging_paths.get()
-                || dragged.is_some_and(|kind| {
-                    !matches!(kind, FileKind::Markdown | FileKind::Html)
-                        && !(kind == FileKind::Board && tab.board.is_some())
-                })
-        };
+        let attachment = self.dragging_paths.get()
+            || dragged.is_some_and(|kind| !matches!(kind, FileKind::Markdown | FileKind::Html));
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
         else {
             let tab = self.tab();
@@ -4083,7 +4085,7 @@ impl Workspace {
                 .size_full()
                 .child(self.render_document(tab, Side::Left, window, cx))
                 .when(
-                    attachment(tab) && tab.board.is_none() && tab.html.is_none(),
+                    attachment && tab.board.is_none() && tab.html.is_none(),
                     |el| {
                         el.child(
                             div()
@@ -4111,7 +4113,9 @@ impl Workspace {
         let border = cx.theme().border;
         let pane = |tab: &DocumentTab, side: Side, cx: &mut Context<Self>| {
             let focused = side == active_side;
-            let attachment = attachment(tab);
+            let board_target = dragged == Some(FileKind::Board)
+                && tab.board.is_some()
+                && (first.board.is_none() || second.board.is_none());
             div()
                 .relative()
                 .size_full()
@@ -4189,6 +4193,19 @@ impl Workspace {
                         .min_h_0()
                         .child(self.render_document(tab, side, window, cx)),
                 )
+                .when(board_target, |el| {
+                    let tint = cx.theme().drop_target;
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(tint))
+                            .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
+                                this.drop_file(file.path.clone(), side, window, cx);
+                            })),
+                    )
+                })
                 .when(
                     attachment && tab.board.is_none() && tab.html.is_none(),
                     |el| {
