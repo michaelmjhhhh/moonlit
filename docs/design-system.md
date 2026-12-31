@@ -202,9 +202,9 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 
 ### Document splits
 
-Drag a Markdown or HTML file from the sidebar or a document label from the tab strip. The nearest edge, measured relative to the document area's width and height, sets the direction. The preview follows the saved divider ratio for that axis. It uses `drop_target`, a 1px `primary` outline at 50% opacity, a 5px inset and `theme.radius`. Horizontal and vertical dividers keep separate sizes.
+Drag a Markdown or HTML file from the sidebar or a document label from the tab strip. The nearest edge selects the axis. The pointer position relative to that axis’s saved divider selects the pane. The preview and drop share the same divider, constrained by the minimum pane size. It uses `drop_target`, a 1px `primary` outline at 50% opacity, a 5px inset and `theme.radius`. Horizontal and vertical dividers keep separate sizes.
 
-A split keeps two labels in reading order. Each label has its own path tooltip, dirty dot and close button. A dirty dot reveals Close on hover. The 30px pane headers keep Close visible and use medium foreground text for the focused document and muted text for the other. Closing one document expands its partner. Close Both Panes stays in the tab context menu.
+A split keeps two labels in reading order. Each label has its own path tooltip, dirty dot and close button. Middle-clicking the label or its padding closes only that document. A dirty dot reveals Close on hover. The 30px pane headers keep Close visible and use medium foreground text for the focused document and muted text for the other. Closing one document expands its partner. Close Both Panes stays in the tab context menu.
 
 ### Motion
 

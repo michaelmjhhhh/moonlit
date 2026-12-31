@@ -38,6 +38,10 @@ Groups, in this order:
 - Drag a file or tab to the top, bottom, left or right of the editor to split documents. Drag either label to rearrange the pair.
 - Close either document from its tab label or pane header. Use Close Both Panes in the tab menu to close the pair.
 
+### Fixed
+
+- Keep split drop targets aligned with resized panes and let middle-click close a document anywhere on its tab, including the padding.
+
 ### Performance
 
 - Update the Markdown preview smoothly on every keystroke in Split view instead of batching updates in 200 ms chunks, keeping typing responsive even in large documents.

@@ -29,18 +29,6 @@ impl Side {
         matches!(self, Self::Left | Self::Top)
     }
 
-    fn at(bounds: Bounds<Pixels>, point: Point<Pixels>) -> Self {
-        let x = (point.x - bounds.left()) / bounds.size.width - 0.5;
-        let y = (point.y - bounds.top()) / bounds.size.height - 0.5;
-        if y.abs() > x.abs() {
-            if y < 0. { Self::Top } else { Self::Bottom }
-        } else if x < 0. {
-            Self::Left
-        } else {
-            Self::Right
-        }
-    }
-
     pub(super) fn opposite(self) -> Self {
         match self {
             Self::Left => Self::Right,
@@ -48,6 +36,47 @@ impl Side {
             Self::Top => Self::Bottom,
             Self::Bottom => Self::Top,
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DropLayout {
+    area: Bounds<Pixels>,
+    divider: Point<Pixels>,
+}
+
+impl DropLayout {
+    fn side(self, point: Point<Pixels>) -> Side {
+        let x = (point.x - self.area.left()) / self.area.size.width - 0.5;
+        let y = (point.y - self.area.top()) / self.area.size.height - 0.5;
+        if y.abs() > x.abs() {
+            if point.y < self.divider.y {
+                Side::Top
+            } else {
+                Side::Bottom
+            }
+        } else if point.x < self.divider.x {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    }
+
+    fn target(self, point: Point<Pixels>) -> Bounds<Pixels> {
+        let mut target = self.area;
+        match self.side(point) {
+            Side::Left => target.size.width = self.divider.x - self.area.left(),
+            Side::Right => {
+                target.origin.x = self.divider.x;
+                target.size.width = self.area.right() - self.divider.x;
+            }
+            Side::Top => target.size.height = self.divider.y - self.area.top(),
+            Side::Bottom => {
+                target.origin.y = self.divider.y;
+                target.size.height = self.area.bottom() - self.divider.y;
+            }
+        }
+        target
     }
 }
 
@@ -357,9 +386,9 @@ impl Workspace {
     }
 
     pub(super) fn drop_zone(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let file_bounds = bounds.clone();
-        let tab_bounds = bounds.clone();
+        let layout = Rc::new(Cell::new(DropLayout::default()));
+        let file_layout = layout.clone();
+        let tab_layout = layout.clone();
         let rows = self.pane_rows.clone();
         let columns = self.pane_sizes.clone();
         div()
@@ -370,30 +399,34 @@ impl Workspace {
                 canvas(
                     |_, _, _| (),
                     move |area, _, window, cx| {
-                        bounds.set(area);
+                        let cut = |sizes: &[Pixels], length: Pixels, minimum: f32| {
+                            let ratio = match sizes {
+                                [a, b] if *a + *b > px(0.) => *a / (*a + *b),
+                                _ => 0.5,
+                            };
+                            let min = (window.rem_size() * minimum).min(length * 0.5);
+                            (length * ratio).clamp(min, length - min)
+                        };
+                        let divider = area.origin
+                            + gpui_kit::point(
+                                cut(
+                                    columns.read(cx).sizes(),
+                                    area.size.width,
+                                    super::SPLIT_PANE_MIN_REMS,
+                                ),
+                                cut(
+                                    rows.read(cx).sizes(),
+                                    area.size.height,
+                                    super::SPLIT_PANE_MIN_HEIGHT_REMS,
+                                ),
+                            );
+                        let geometry = DropLayout { area, divider };
+                        layout.set(geometry);
                         let point = window.mouse_position();
                         if !area.contains(&point) {
                             return;
                         }
-                        let side = Side::at(area, point);
-                        let state = if side.stacked() { &rows } else { &columns };
-                        let ratio = match state.read(cx).sizes().as_slice() {
-                            [a, b] if *a + *b > px(0.) => *a / (*a + *b),
-                            _ => 0.5,
-                        };
-                        let mut target = area;
-                        let (origin, length) = if side.stacked() {
-                            (&mut target.origin.y, &mut target.size.height)
-                        } else {
-                            (&mut target.origin.x, &mut target.size.width)
-                        };
-                        let cut = *length * ratio;
-                        if side.first() {
-                            *length = cut;
-                        } else {
-                            *origin += cut;
-                            *length -= cut;
-                        }
+                        let target = geometry.target(point);
                         let theme = cx.theme();
                         window.paint_quad(
                             fill(target.inset(px(5.)), theme.drop_target)
@@ -406,12 +439,12 @@ impl Workspace {
                 .size_full(),
             )
             .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
-                let side = Side::at(file_bounds.get(), window.mouse_position());
+                let side = file_layout.get().side(window.mouse_position());
                 this.drop_file(file.path.clone(), side, window, cx);
             }))
             .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
                 if this.dragging_tab.get() == Some(tab.0) {
-                    let side = Side::at(tab_bounds.get(), window.mouse_position());
+                    let side = tab_layout.get().side(window.mouse_position());
                     this.drop_tab(tab.0, side, window, cx);
                 }
             }))

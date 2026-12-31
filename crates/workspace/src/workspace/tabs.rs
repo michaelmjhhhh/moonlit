@@ -903,12 +903,22 @@ impl Workspace {
                             }
                         }),
                     )
-                    .when(count > 1, |el| el.flex_1())
+                    .h_full()
+                    .when(count > 1, |el| el.flex_1().pb_0p5())
+                    .when(n == 0, |el| if count > 1 { el.pl_4() } else { el.pl_3() })
+                    .when(n + 1 == entry.len(), |el| {
+                        if count > 1 {
+                            el.pr_3()
+                        } else {
+                            el.pr_1p5().flex_grow(1.)
+                        }
+                    })
                     .flex()
                     .items_center()
                     .min_w_0()
                     .when(n > 0, |this| {
-                        this.child(div().flex_none().w_px().h_3().mr_2().bg(theme.border))
+                        this.pl_2()
+                            .child(div().flex_none().w_px().h_3().mr_2().bg(theme.border))
                     })
                     .when(is_split && is_active && !focused, |this| {
                         this.text_color(theme.muted_foreground)
@@ -961,14 +971,9 @@ impl Workspace {
                 .h(rem * crate::chrome::TAB_HEIGHT_REMS)
                 .min_w(rem * if is_split { 12. } else { 6. })
                 .max_w(rem * if is_split { 24. } else { 14. })
-                .pl_3()
-                .pr_1p5()
                 .when(count > 1, |tab| {
                     tab.w(rem * if is_split { 18. } else { 11.5 })
                         .min_w(rem * if is_split { 12. } else { 6.75 })
-                        .pl_4()
-                        .pr_3()
-                        .pb_0p5()
                 })
                 .text_size(crate::chrome::label_size())
                 .line_height(relative(1.4))
@@ -1010,15 +1015,7 @@ impl Workspace {
                     cx.stop_propagation();
                     this.activate_entry(id, window, cx);
                 }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .children(documents),
-                )
+                .child(div().flex().flex_1().h_full().min_w_0().children(documents))
                 .context_menu({
                     let workspace = workspace.clone();
                     let close_label = if is_split {
