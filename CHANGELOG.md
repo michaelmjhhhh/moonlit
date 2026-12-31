@@ -35,6 +35,7 @@ Groups, in this order:
 
 ### Changed
 
+- Simplify the title-bar view mode switcher into a flat, trackless icon group aligned evenly with the top-right window corner.
 - Drag a file or tab to the top, bottom, left or right of the editor to split documents. Drag either label to rearrange the pair.
 - Close either document from its tab label or pane header. Use Close Both Panes in the tab menu to close the pair.
 

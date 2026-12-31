@@ -86,6 +86,16 @@ pub(crate) fn sidebar_tool(button: Button, window: &Window, cx: &App) -> Button 
     }
 }
 
+pub(crate) fn flat_toggle_button(button: Button, cx: &App) -> Button {
+    let theme = cx.theme();
+    button.custom(
+        ButtonCustomVariant::new(cx)
+            .hover(theme.list_hover)
+            .active(theme.accent)
+            .foreground(theme.foreground),
+    )
+}
+
 pub(crate) fn sunken_sidebar_bg(window: &Window, cx: &App) -> Hsla {
     let theme = cx.theme();
     if sidebar_is_translucent(window) {
