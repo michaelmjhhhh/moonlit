@@ -86,6 +86,7 @@ const FAST_PARSE_THRESHOLD: Duration = Duration::from_millis(8);
 const MAX_PARSE_INTERVAL: Duration = Duration::from_millis(150);
 const SYNC_FAST_EDIT_BYTES: usize = 4096;
 const SYNC_MAX_WINDOW_BYTES: usize = 32 * 1024;
+const SYNC_MAX_OUTLINE_HEADINGS: usize = 256;
 const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
 
 struct ParsedDocument {
@@ -406,16 +407,19 @@ impl MarkdownPreview {
         self.parse_task.is_some() || self.pending_source.is_some()
     }
 
+    fn parse_in_flight(&self) -> bool {
+        self.parse_cancel.is_some()
+    }
+
     pub fn set_source(&mut self, source: Rope, cx: &mut Context<Self>) {
         self.source = source.clone();
         if !self.active {
             return;
         }
-        if self.parse_task.is_none()
+        if !self.parse_in_flight()
             && !self.replace_on_next_parse
             && self.try_sync_incremental(&source, cx)
         {
-            self.pending_source = None;
             return;
         }
         self.pending_source = Some(source);
@@ -610,6 +614,8 @@ impl MarkdownPreview {
         }
         let Some((edit_old, edit_new)) = rope_diff_ranges(&self.parsed_source, source) else {
             self.parsed_source = source.clone();
+            self.parse_task = None;
+            self.pending_source = None;
             return true;
         };
         if edit_old.len() > SYNC_FAST_EDIT_BYTES || edit_new.len() > SYNC_FAST_EDIT_BYTES {
@@ -628,7 +634,14 @@ impl MarkdownPreview {
         };
         if plan.is_no_op() {
             self.parsed_source = source.clone();
+            self.parse_task = None;
+            self.pending_source = None;
             return true;
+        }
+        if plan.touches_headings()
+            && self.document.outline().headings().len() > SYNC_MAX_OUTLINE_HEADINGS
+        {
+            return false;
         }
         let old_blocks = plan.old_blocks();
         if self.code_highlights.plan_changes_highlights(
@@ -713,6 +726,8 @@ impl MarkdownPreview {
 
         self.document_version = self.document_version.wrapping_add(1);
         self.parsed_source = source.clone();
+        self.parse_task = None;
+        self.pending_source = None;
         self.last_parse_duration = Duration::ZERO;
 
         if mermaid_touched {
@@ -1720,5 +1735,37 @@ mod tests {
                 assert_eq!(&**para.text(), text["# Title\n\n".len()..].trim_end());
             });
         }
+    }
+
+    #[gpui_kit::test]
+    async fn eligible_sync_edit_cancels_pending_throttle_timer(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|_, cx| MarkdownPreview::new(cx));
+        let preview = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+
+        preview.update(cx, |preview, cx| {
+            preview.load_source(rope("# Title\n\nHello\n\nTail"), None, cx);
+        });
+        cx.run_until_parked();
+
+        preview.update(cx, |preview, cx| {
+            preview.last_parse_duration = Duration::from_millis(75);
+            preview.last_parse_at = Some(cx.background_executor().now());
+            preview.pending_source = Some(rope("# Title\n\nHello!\n\nTail"));
+            preview.schedule_parse(cx);
+            assert!(preview.is_parsing());
+            assert!(!preview.parse_in_flight());
+
+            preview.set_source(rope("# Title\n\nHello world\n\nTail"), cx);
+        });
+
+        preview.read_with(cx, |preview, _| {
+            assert!(!preview.is_parsing());
+            let markdown::BlockKind::Paragraph(para) = preview.document().blocks()[1].kind() else {
+                panic!("expected paragraph");
+            };
+            assert_eq!(&**para.text(), "Hello world");
+        });
     }
 }

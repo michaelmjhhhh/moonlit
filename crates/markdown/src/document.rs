@@ -138,7 +138,6 @@ pub struct IncrementalUpdate {
     pub new_blocks: Range<usize>,
     pub old_had_mermaid: bool,
     pub new_has_mermaid: bool,
-    pub headings_changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -147,7 +146,6 @@ pub struct IncrementalCommit {
     pub new_blocks: Range<usize>,
     pub old_had_mermaid: bool,
     pub new_has_mermaid: bool,
-    pub headings_changed: bool,
 }
 
 pub struct IncrementalPlan {
@@ -163,6 +161,7 @@ pub struct IncrementalPlan {
     new_has_heading: bool,
     old_had_mermaid: bool,
     window_has_mermaid: bool,
+    old_had_toc: bool,
 }
 
 impl IncrementalPlan {
@@ -178,12 +177,8 @@ impl IncrementalPlan {
         &self.window_blocks
     }
 
-    pub fn old_had_mermaid(&self) -> bool {
-        self.old_had_mermaid
-    }
-
-    pub fn new_has_mermaid(&self) -> bool {
-        self.window_has_mermaid
+    pub fn touches_headings(&self) -> bool {
+        self.old_had_heading || self.new_has_heading
     }
 
     pub fn byte_delta(&self) -> isize {
@@ -336,6 +331,7 @@ impl MarkdownDocument {
                 new_has_heading: false,
                 old_had_mermaid: false,
                 window_has_mermaid: false,
+                old_had_toc: false,
             });
         }
         if self.blocks.is_empty() || new_len == 0 {
@@ -514,6 +510,9 @@ impl MarkdownDocument {
         let old_had_mermaid = old_replaced
             .iter()
             .any(|block| block_kind_has_mermaid(block.kind()));
+        let old_had_toc = old_replaced
+            .iter()
+            .any(|block| matches!(block.kind(), BlockKind::TableOfContents(_)));
 
         Some(IncrementalPlan {
             no_op: false,
@@ -528,6 +527,7 @@ impl MarkdownDocument {
             new_has_heading,
             old_had_mermaid,
             window_has_mermaid,
+            old_had_toc,
         })
     }
 
@@ -568,6 +568,37 @@ impl MarkdownDocument {
         Outline::from_headings(raw)
     }
 
+    fn next_has_mermaid(
+        had_mermaid: bool,
+        old_had_mermaid: bool,
+        window_has_mermaid: bool,
+        blocks: &[Block],
+    ) -> bool {
+        if window_has_mermaid {
+            true
+        } else if !had_mermaid {
+            false
+        } else if !old_had_mermaid {
+            true
+        } else {
+            blocks
+                .iter()
+                .any(|block| block_kind_has_mermaid(block.kind()))
+        }
+    }
+
+    fn next_has_toc(had_toc: bool, old_had_toc: bool, blocks: &[Block]) -> bool {
+        if !had_toc {
+            false
+        } else if !old_had_toc {
+            true
+        } else {
+            blocks
+                .iter()
+                .any(|block| matches!(block.kind(), BlockKind::TableOfContents(_)))
+        }
+    }
+
     pub fn apply_incremental_cloned(&self, mut plan: IncrementalPlan) -> IncrementalUpdate {
         if plan.no_op {
             return IncrementalUpdate {
@@ -576,13 +607,11 @@ impl MarkdownDocument {
                 new_blocks: 0..0,
                 old_had_mermaid: false,
                 new_has_mermaid: false,
-                headings_changed: false,
             };
         }
         let n = self.blocks.len();
         let old_replaced = &self.blocks[plan.start_block..plan.replace_end];
-        let headings_changed = plan.old_had_heading || plan.new_has_heading;
-        let new_outline = if !headings_changed {
+        let new_outline = if !plan.touches_headings() {
             self.outline.shifted(plan.old_win_end, plan.delta)
         } else {
             Self::rebuild_outline(
@@ -613,18 +642,13 @@ impl MarkdownDocument {
             rescan_block_ids(&mut new_blocks, &mut affected_fps);
         }
 
-        let has_mermaid = if plan.window_has_mermaid {
-            true
-        } else if !self.has_mermaid {
-            false
-        } else if !plan.old_had_mermaid {
-            true
-        } else {
-            new_blocks
-                .iter()
-                .any(|block| block_kind_has_mermaid(block.kind()))
-        };
-
+        let has_mermaid = Self::next_has_mermaid(
+            self.has_mermaid,
+            plan.old_had_mermaid,
+            plan.window_has_mermaid,
+            &new_blocks,
+        );
+        let has_toc = Self::next_has_toc(self.has_toc, plan.old_had_toc, &new_blocks);
         let new_end = plan.start_block + new_window_len;
         IncrementalUpdate {
             document: Self {
@@ -632,14 +656,13 @@ impl MarkdownDocument {
                 outline: new_outline,
                 fingerprint_counts: counts,
                 has_ref_defs: self.has_ref_defs,
-                has_toc: self.has_toc,
+                has_toc,
                 has_mermaid,
             },
             old_blocks: plan.start_block..plan.replace_end,
             new_blocks: plan.start_block..new_end,
             old_had_mermaid: plan.old_had_mermaid,
             new_has_mermaid: plan.window_has_mermaid,
-            headings_changed,
         }
     }
 
@@ -650,11 +673,9 @@ impl MarkdownDocument {
                 new_blocks: 0..0,
                 old_had_mermaid: false,
                 new_has_mermaid: false,
-                headings_changed: false,
             };
         }
-        let headings_changed = plan.old_had_heading || plan.new_has_heading;
-        if !headings_changed {
+        if !plan.touches_headings() {
             self.outline.shift_in_place(plan.old_win_end, plan.delta);
         } else {
             self.outline = Self::rebuild_outline(
@@ -695,24 +716,19 @@ impl MarkdownDocument {
             rescan_block_ids(&mut self.blocks, &mut affected_fps);
         }
 
-        self.has_mermaid = if plan.window_has_mermaid {
-            true
-        } else if !self.has_mermaid {
-            false
-        } else if !plan.old_had_mermaid {
-            true
-        } else {
-            self.blocks
-                .iter()
-                .any(|block| block_kind_has_mermaid(block.kind()))
-        };
+        self.has_mermaid = Self::next_has_mermaid(
+            self.has_mermaid,
+            plan.old_had_mermaid,
+            plan.window_has_mermaid,
+            &self.blocks,
+        );
+        self.has_toc = Self::next_has_toc(self.has_toc, plan.old_had_toc, &self.blocks);
 
         IncrementalCommit {
             old_blocks: plan.start_block..plan.replace_end,
             new_blocks: plan.start_block..new_end,
             old_had_mermaid: plan.old_had_mermaid,
             new_has_mermaid: plan.window_has_mermaid,
-            headings_changed,
         }
     }
 
