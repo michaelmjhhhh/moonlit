@@ -1,9 +1,16 @@
 use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use foldhash::HashMap;
 use foldhash::quality::FixedState;
+
+static NEXT_STRUCTURE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_structure_id() -> u64 {
+    NEXT_STRUCTURE_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutlineHeading {
@@ -34,6 +41,7 @@ impl OutlineHeading {
 #[derive(Clone, Debug, Default)]
 pub struct Outline {
     headings: Arc<[OutlineHeading]>,
+    structure_id: u64,
     structure_hash: u64,
 }
 
@@ -86,8 +94,14 @@ impl Outline {
             })
             .collect();
         let structure_hash = compute_structure_hash(&headings);
+        let structure_id = if headings.is_empty() {
+            0
+        } else {
+            next_structure_id()
+        };
         Self {
             headings,
+            structure_id,
             structure_hash,
         }
     }
@@ -121,6 +135,7 @@ impl Outline {
             .collect();
         Self {
             headings,
+            structure_id: self.structure_id,
             structure_hash: self.structure_hash,
         }
     }
@@ -145,8 +160,12 @@ impl Outline {
         }
     }
 
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.headings, &other.headings)
+    }
+
     pub fn same_structure(&self, other: &Self) -> bool {
-        if Arc::ptr_eq(&self.headings, &other.headings) {
+        if self.structure_id == other.structure_id || Arc::ptr_eq(&self.headings, &other.headings) {
             return true;
         }
         if self.structure_hash != other.structure_hash

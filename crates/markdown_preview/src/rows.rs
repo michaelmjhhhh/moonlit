@@ -86,26 +86,44 @@ fn assign_list_chunk_ids(rows: &mut [Row], affected_fps: Option<&[u64]>) {
     }
 }
 
+fn narrow_fingerprint_range_by(
+    old_start: usize,
+    old_len: usize,
+    old_fp: impl Fn(usize) -> u64,
+    new_start: usize,
+    new_len: usize,
+    new_fp: impl Fn(usize) -> u64,
+) -> Option<(Range<usize>, Range<usize>)> {
+    let shared = old_len.min(new_len);
+    let prefix = (0..shared)
+        .take_while(|&ix| old_fp(ix) == new_fp(ix))
+        .count();
+    if prefix == old_len && prefix == new_len {
+        return None;
+    }
+    let suffix = (0..shared - prefix)
+        .take_while(|&ix| old_fp(old_len - ix - 1) == new_fp(new_len - ix - 1))
+        .count();
+    Some((
+        old_start + prefix..old_start + old_len - suffix,
+        new_start + prefix..new_start + new_len - suffix,
+    ))
+}
+
 fn narrow_fingerprint_range(
     old_start: usize,
     old_fps: &[u64],
     new_start: usize,
     new_fps: &[u64],
 ) -> Option<(Range<usize>, Range<usize>)> {
-    let shared = old_fps.len().min(new_fps.len());
-    let prefix = (0..shared)
-        .take_while(|&ix| old_fps[ix] == new_fps[ix])
-        .count();
-    if prefix == old_fps.len() && prefix == new_fps.len() {
-        return None;
-    }
-    let suffix = (0..shared - prefix)
-        .take_while(|&ix| old_fps[old_fps.len() - ix - 1] == new_fps[new_fps.len() - ix - 1])
-        .count();
-    Some((
-        old_start + prefix..old_start + old_fps.len() - suffix,
-        new_start + prefix..new_start + new_fps.len() - suffix,
-    ))
+    narrow_fingerprint_range_by(
+        old_start,
+        old_fps.len(),
+        |ix| old_fps[ix],
+        new_start,
+        new_fps.len(),
+        |ix| new_fps[ix],
+    )
 }
 
 impl PreviewRows {
@@ -139,15 +157,14 @@ impl PreviewRows {
                     .iter()
                     .any(list_needs_chunking)
             {
-                let new_fps: Vec<u64> = document.blocks()[new_blocks.clone()]
-                    .iter()
-                    .map(Block::fingerprint)
-                    .collect();
-                return narrow_fingerprint_range(
+                let new_slice = &document.blocks()[new_blocks.clone()];
+                return narrow_fingerprint_range_by(
                     old_blocks.start,
-                    old_block_fingerprints,
+                    old_block_fingerprints.len(),
+                    |ix| old_block_fingerprints[ix],
                     new_blocks.start,
-                    &new_fps,
+                    new_slice.len(),
+                    |ix| new_slice[ix].fingerprint(),
                 );
             }
             let old_count = document.blocks().len() + old_blocks.len() - new_blocks.len();
@@ -336,6 +353,7 @@ mod tests {
                     edit_new,
                     source.len(),
                     edited.len(),
+                    None,
                     |r| source[r].to_string(),
                     |r| edited[r].to_string(),
                 )

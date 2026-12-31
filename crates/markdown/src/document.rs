@@ -318,6 +318,7 @@ impl MarkdownDocument {
         edit_new: Range<usize>,
         old_len: usize,
         new_len: usize,
+        max_window_bytes: Option<usize>,
         slice_old: impl Fn(Range<usize>) -> String,
         slice_new: impl Fn(Range<usize>) -> String,
     ) -> Option<IncrementalPlan> {
@@ -382,7 +383,7 @@ impl MarkdownDocument {
                 break (old_len, n, false);
             }
             let sentinel = &self.blocks[sentinel_ix];
-            if is_safe_boundary_block(&sentinel.kind) && sentinel.source_range.start > edit_old.end
+            if is_safe_sentinel_block(&sentinel.kind) && sentinel.source_range.start > edit_old.end
             {
                 if sentinel_ix + 1 == n {
                     break (old_len, n, true);
@@ -403,6 +404,11 @@ impl MarkdownDocument {
 
         let new_win_end = usize::try_from(old_win_end as isize + delta).ok()?;
         if win_start > old_win_end || win_start > new_win_end || new_win_end > new_len {
+            return None;
+        }
+        if let Some(max_bytes) = max_window_bytes
+            && (old_win_end - win_start > max_bytes || new_win_end - win_start > max_bytes)
+        {
             return None;
         }
         if new_len > 4096 && (new_win_end - win_start) > new_len / 2 {
@@ -719,8 +725,9 @@ impl MarkdownDocument {
         slice_old: impl Fn(Range<usize>) -> String,
         slice_new: impl Fn(Range<usize>) -> String,
     ) -> Option<IncrementalUpdate> {
-        let plan = self
-            .plan_incremental_update(edit_old, edit_new, old_len, new_len, slice_old, slice_new)?;
+        let plan = self.plan_incremental_update(
+            edit_old, edit_new, old_len, new_len, None, slice_old, slice_new,
+        )?;
         Some(self.apply_incremental_cloned(plan))
     }
 
@@ -777,6 +784,10 @@ fn is_safe_boundary_block(kind: &BlockKind) -> bool {
     )
 }
 
+fn is_safe_sentinel_block(kind: &BlockKind) -> bool {
+    is_safe_boundary_block(kind) && !matches!(kind, BlockKind::TableOfContents(_))
+}
+
 fn has_only_blank_lines_after_first_newline(text: &str) -> bool {
     let bytes = text.as_bytes();
     let Some(first_nl) = memchr::memchr(b'\n', bytes) else {
@@ -790,9 +801,9 @@ fn has_only_blank_lines_after_first_newline(text: &str) -> bool {
             .all(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
-// EXTERNAL(pulldown-cmark): Opens a YAML metadata block at any `---` and closes at any distant `---` or `...`.
+// EXTERNAL(pulldown-cmark): Opens a YAML metadata block at any `---` and closes at any distant `---` or `...` (including bare `\r` line endings).
 fn has_metadata_delimiter(text: &str) -> bool {
-    text.split('\n')
+    text.split(['\n', '\r'])
         .any(|line| line.trim_end().ends_with("---") || line.trim_end().ends_with("..."))
 }
 
@@ -2508,6 +2519,7 @@ Ending paragraph.
                 edit_new.clone(),
                 source.len(),
                 edited.len(),
+                None,
                 |r| source[r].to_string(),
                 |r| edited[r].to_string(),
             )
@@ -2526,6 +2538,7 @@ Ending paragraph.
                 edit_new,
                 source.len(),
                 edited.len(),
+                None,
                 |r| source[r].to_string(),
                 |r| edited[r].to_string(),
             )
@@ -2588,6 +2601,11 @@ Ending paragraph.
                 "> ---\np\n\nbody\n",
                 "> ---\np\n\n...\n",
             ),
+            (
+                "bare carriage return metadata closer",
+                "---\nfoo: bar\n\npara 1\n\npara 2\n",
+                "---\nfoo: bar\n\npara 1\n\n---\rfoo\n",
+            ),
         ];
         for (label, old, new) in cases {
             let doc = MarkdownDocument::parse(old);
@@ -2597,6 +2615,46 @@ Ending paragraph.
             let reverted = updated.update(new, old);
             assert_same_document(&reverted, &doc, &format!("revert {label}"));
         }
+    }
+
+    #[test]
+    fn incremental_plan_respects_max_window_bytes() {
+        let mut source = String::from("# Start\n\n");
+        for i in 0..80 {
+            source.push_str(&format!("- list item number {i} with enough text to pad\n"));
+        }
+        source.push_str("\n# Middle\n\n");
+        for i in 0..200 {
+            source.push_str(&format!("Trailing paragraph {i} with plenty of filler prose.\n\n"));
+        }
+        let doc = MarkdownDocument::parse(&source);
+        let edited = source.replace("list item number 10 ", "list item number 10X ");
+        let (edit_old, edit_new) = diff_ranges(&source, &edited).unwrap();
+
+        assert!(
+            doc.plan_incremental_update(
+                edit_old.clone(),
+                edit_new.clone(),
+                source.len(),
+                edited.len(),
+                Some(1024),
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .is_none()
+        );
+        assert!(
+            doc.plan_incremental_update(
+                edit_old,
+                edit_new,
+                source.len(),
+                edited.len(),
+                None,
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -2691,6 +2749,7 @@ Ending paragraph.
                         edit_new,
                         text.len(),
                         next.len(),
+                        None,
                         |r| text[r].to_string(),
                         |r| next[r].to_string(),
                     ) {

@@ -158,9 +158,12 @@ impl DocumentTab {
                 move |this, preview, event: &MarkdownPreviewEvent, window, cx| match event {
                     MarkdownPreviewEvent::DocumentChanged => {
                         if this.tab().id == id {
-                            let outline = preview.read(cx).document().outline().clone();
-                            this.outline
-                                .update(cx, |view, cx| view.apply_from_preview(outline, false, cx));
+                            let preview_ref = preview.read(cx);
+                            let outline = preview_ref.document().outline().clone();
+                            let still_parsing = preview_ref.is_parsing();
+                            this.outline.update(cx, |view, cx| {
+                                view.apply_from_preview(outline, false, still_parsing, cx)
+                            });
                             this.sync_outline_position(cx);
                         }
                     }

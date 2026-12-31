@@ -85,6 +85,7 @@ struct CachedNoteFamily {
 const FAST_PARSE_THRESHOLD: Duration = Duration::from_millis(8);
 const MAX_PARSE_INTERVAL: Duration = Duration::from_millis(150);
 const SYNC_FAST_EDIT_BYTES: usize = 4096;
+const SYNC_MAX_WINDOW_BYTES: usize = 32 * 1024;
 const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
 
 struct ParsedDocument {
@@ -441,6 +442,7 @@ impl MarkdownPreview {
             std::mem::take(&mut self.rows),
         );
         free_off_ui_thread(previous, blocks, cx);
+        self.parsed_source = Rope::new();
         self.document_version = self.document_version.wrapping_add(1);
         self.chunk_lists = false;
         self.list_state.reset(0);
@@ -618,6 +620,7 @@ impl MarkdownPreview {
             edit_new,
             self.parsed_source.len(),
             source.len(),
+            Some(SYNC_MAX_WINDOW_BYTES),
             |range| rope_slice_string(&self.parsed_source, range),
             |range| rope_slice_string(source, range),
         ) else {
@@ -635,10 +638,14 @@ impl MarkdownPreview {
             return false;
         }
 
-        let old_fingerprints: Vec<u64> = self.document.blocks()[old_blocks]
-            .iter()
-            .map(Block::fingerprint)
-            .collect();
+        let old_fingerprints: Vec<u64> = if self.rows.is_expanded() {
+            Vec::new()
+        } else {
+            self.document.blocks()[old_blocks]
+                .iter()
+                .map(Block::fingerprint)
+                .collect()
+        };
         let byte_delta = plan.byte_delta();
         let top = self.list_state.logical_scroll_top();
         let top_identity = (top.item_ix < self.rows.len(&self.document)).then(|| {
@@ -755,7 +762,8 @@ impl MarkdownPreview {
     }
 
     fn start_parse(&mut self, source: Rope, cx: &mut Context<Self>) {
-        self.last_parse_at = Some(cx.background_executor().now());
+        let executor = cx.background_executor().clone();
+        self.last_parse_at = Some(executor.now());
         let cancel = Arc::new(AtomicBool::new(false));
         self.parse_cancel = Some(cancel.clone());
         let chunk_lists = self.chunk_lists;
@@ -767,7 +775,7 @@ impl MarkdownPreview {
         let highlighters = self.highlighters.clone();
         let theme = cx.theme().highlight_theme.clone();
         let parse = cx.background_spawn(async move {
-            let started = Instant::now();
+            let started = executor.now();
             let cancelled = || cancel.load(Ordering::Relaxed);
             if cancelled() {
                 return None;
@@ -794,7 +802,7 @@ impl MarkdownPreview {
                             highlights,
                             changed_rows: Some(None),
                             mermaid_touched: false,
-                            elapsed: started.elapsed(),
+                            elapsed: executor.now().saturating_duration_since(started),
                         });
                     }
                     Some((edit_old, edit_new)) => {
@@ -803,16 +811,21 @@ impl MarkdownPreview {
                             edit_new,
                             previous_source.len(),
                             source.len(),
+                            None,
                             |range| rope_slice_string(&previous_source, range),
                             |range| rope_slice_string(&source, range),
                         ) {
                             if cancelled() {
                                 return None;
                             }
-                            let old_fps: Vec<u64> = previous_document.blocks()[plan.old_blocks()]
-                                .iter()
-                                .map(Block::fingerprint)
-                                .collect();
+                            let old_fps: Vec<u64> = if previous_rows.is_expanded() {
+                                Vec::new()
+                            } else {
+                                previous_document.blocks()[plan.old_blocks()]
+                                    .iter()
+                                    .map(Block::fingerprint)
+                                    .collect()
+                            };
                             let byte_delta = plan.byte_delta();
                             let updated = previous_document.apply_incremental_cloned(plan);
                             if cancelled() {
@@ -848,7 +861,7 @@ impl MarkdownPreview {
                                 mermaid_touched: updated.old_had_mermaid
                                     || updated.new_has_mermaid
                                     || expanded_transition,
-                                elapsed: started.elapsed(),
+                                elapsed: executor.now().saturating_duration_since(started),
                             });
                         }
                     }
@@ -871,7 +884,7 @@ impl MarkdownPreview {
                 highlights,
                 changed_rows: None,
                 mermaid_touched: true,
-                elapsed: started.elapsed(),
+                elapsed: executor.now().saturating_duration_since(started),
             })
         });
         self.parse_task = Some(cx.spawn(async move |this, cx| {
@@ -880,7 +893,7 @@ impl MarkdownPreview {
                 this.parse_task = None;
                 this.parse_cancel = None;
                 if let Some(parsed) = parsed {
-                    if !this.replace_on_next_parse {
+                    if !replace {
                         this.last_parse_duration = parsed.elapsed;
                     }
                     this.parsed_source = parsed.source;
@@ -1506,8 +1519,11 @@ fn rope_diff_ranges(
         return None;
     }
     let max_suffix = min_len - prefix;
-    let suffix =
-        rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true).min(max_suffix);
+    let suffix = if max_suffix == 0 {
+        0
+    } else {
+        rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true).min(max_suffix)
+    };
     Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
 }
 
