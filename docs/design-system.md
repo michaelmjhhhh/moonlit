@@ -101,7 +101,7 @@ Quote callouts (`CalloutTone::Quote`) use `muted_foreground`. Vim status badges 
 | `tab.foreground` / `tab.active.foreground` | `#6e6f75` / `#161618` | `#a0a0a6` / `#ededef` | Inactive and active tab labels |
 | `tab_bar.background` | `#ffffff` | `#1c1c1e` | Multi-tab strip matches the document surface. The 1px bottom rule uses `chrome::tab_outline` (`input.border` at 65% opacity). |
 | `tab.active.background` | `#ffffff` | `#1c1c1e` | Masks the bottom rule under the active tab. A continuous 1px stroke in `chrome::tab_outline` joins the rule with 6px outward curves and 10px upper corners at the default scale. |
-| `tab_bar.segmented.background` | `#f2f2f3` | `#252528` | Layout mode segmented track |
+| `tab_bar.segmented.background` | `#f2f2f3` | `#252528` | Drawing style palette segmented tracks |
 | `status_bar.background` / `.border` | `#ffffff` / `#0000000c` | `#1c1c1e` / `#ffffff10` | Footer defaults (workspace sheet uses transparent + borderless) |
 
 ### Editor and Markdown Syntax Highlight
@@ -150,7 +150,7 @@ Base radii are set in `moonlit.json` and exposed as `theme.radius` and `theme.ra
 |---|---|---|
 | `px(4.)` | `4px` | Vim mode badge |
 | `px(5.)` | `5px` | Preview task checkboxes |
-| `theme.radius - 0.125rem` | `5px` (at 16px rem) | Buttons inside the segmented layout control |
+| `theme.radius - 0.125rem` | `5px` (at 16px rem) | Buttons inside Drawing style segmented controls |
 | `theme.radius` | `7px` | Buttons, inputs, tab hover fills, Slash menu rows, drag/drop chips, Mermaid hover pills |
 | `chrome::SIDEBAR_ROW_RADIUS_REMS` | `0.5rem` (`8px`) | Sidebar navigation and Home/Settings sidebar rows |
 | `theme.radius_lg` | `12px` | Floating panels (Find bar, Slash menu), Settings cards, code blocks, callouts, tables, Mermaid cards |
@@ -164,7 +164,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 | Level | Helper | Light | Dark | Usage |
 |---|---|---|---|---|
 | 0 — Plane | `chrome::plane_shadow(sliding_peak, cx)` | `-0.5px 0 0` black 8% (no resting blur; while sliding, `-3p px 0 8p px -1px` black `8p%`) | `-0.5px 0 0` black 60% (no resting blur; while sliding, `-3p px 0 8p px -1px` black `24p%`) | Left edge of the full-bleed document, Home, and Settings canvas over the sunken sidebar |
-| 1 — Segment | `chrome::segment_shadow(cx)` | `0 0 0 0.5px` black 6% + `0 1px 2px` black 6% | None | Active button inside the title-bar layout segmented control |
+| 1 — Segment | `chrome::segment_shadow(cx)` | `0 0 0 0.5px` black 6% + `0 1px 2px` black 6% | None | Active button inside Drawing style segmented controls |
 | 1 — Card | `chrome::card_edge_shadow(cx)` | `0 0 0 0.5px` black 8% + `0 1px 2px` black 4% | `0 0 0 0.5px` white 11% + `0 1px 2px` black 30% | Resting elevated cards in Settings |
 | 2 — Floating | `chrome::floating_surface_shadow(cx)` | `0 0 0 0.5px` black 8% + `0 2px 4px -1px` black 5% + `0 6px 14px -4px` black 9% | `0 0 0 0.5px` white 14% + `0 6px 16px -4px` black 36% | Find bar, Slash menu & preview, drawing controls, drag chips, drop-zone hint pills |
 | Special — Illustration | `home.rs` (`paint_drop_shadows`) | Paper `0 3px 10px` black 7%; glass front `0 (8+6l)px (20+10l)px -2px` black `(6+4l)%` | Paper black 32%; glass front black `(34+10l)%` | Home glass folder cards (canvas-painted artwork, not general UI chrome) |
@@ -179,7 +179,7 @@ All chrome shadows live in `crates/workspace/src/chrome.rs`. Elevated cards and 
 |---|---|---|---|
 | `TRAFFIC_LIGHT_OFFSET_X/Y_PX` | `12px`, `13px` | `lib.rs` | macOS traffic light origin |
 | `WINDOW_CONTROLS_END` | `78px` (fixed `px`, not rem-scaled) | `workspace.rs` | Title-bar leading clearance on non-fullscreen macOS |
-| `TITLE_BAR_REMS` | `2.5rem` (`40px`) | `workspace.rs` | Title bar height and top inset for the full-bleed canvas |
+| `TITLE_BAR_REMS` | `2.5rem` (`40px`) | `workspace.rs` | Title bar height, top inset for the full-bleed canvas, and `0.5rem` trailing inset (aligning the `size_6` layout mode icon group evenly at `8px` from top and right edges) |
 | `SIDEBAR_WIDTH_REMS` | `15rem` (min `12rem`, max `22rem`) | `workspace.rs` | Resizable sidebar width bounds |
 | `SIDEBAR_INSET_REMS` | `12/16 rem` (`12px`) | `chrome.rs` | Sidebar horizontal inset |
 | `SIDEBAR_ROW_HEIGHT_REMS` | `30/16 rem` (`30px`) | `chrome.rs` | Sidebar row height (Files, Home, Settings) |
@@ -261,7 +261,7 @@ All preview metrics scale linearly by `font_scale = preview_size / 16.0`:
 
 - **UI icons:** Use `gpui_kit::component::IconName` first, or register additional Lucide icons in `ExtraIcons` in `crates/workspace/src/lib.rs`.
 - **File icons:** Hybrid SVG icon set in `crates/workspace/assets/file_icons/`, mapped in `crates/workspace/src/file_icons.rs`. Folders use layered macOS-style SVGs with closed/open states for the default Finder-blue folder and semantic folders (`assets`/`attachments`, `images`/`media`, `docs`/`notes`/`guides`, `archive`, `templates`). Files use Material Icon Theme (MIT) SVGs distinguishing Markdown, `README`, `CHANGELOG`, `.excalidraw`, `.html`/`.htm`, raster images, `.svg`, `.pdf`, audio, video, Word/Pages, spreadsheets/CSV, slides, and generic documents.
-- **Icon buttons:** Use `chrome::icon_button` (with action tooltip) or `chrome::icon_control` (`small ghost size_6`, `small` icon, `muted_foreground` when inactive, `selected(current)` when active).
+- **Icon buttons:** Use `chrome::icon_button` (with action tooltip) or `chrome::icon_control` (`small ghost size_6`, `small` icon, `muted_foreground` when inactive, `selected(current)` when active). For the title-bar layout mode switcher (`Editor`, `Split`, `Preview`), wrap `chrome::icon_button` with `chrome::flat_toggle_button` inside a trackless `gap_0p5` row (transparent at rest, `list_hover` + `foreground` on hover, flat `accent` fill + `foreground` when selected, no shadow).
 - **Base components:** Compose UI from `gpui-kit` components (`gpui_kit::component::{Button, Clipboard, Command, Dialog, Diff, Empty, Input, Kbd, ListItem, Notification, PopupMenuItem, Select, Spinner, StatusBar, Switch, Textarea, TitleBar, Tooltip, Tree, h_resizable, resizable_panel}` and `gpui_kit::base::{Link, Tabs}`) rather than hand-building duplicates. Follow `.agents/skills/gpui-kit-design-guides/references/design-guides.md` for interaction states, overlays, and desktop copy.
 
 ## 8. Rules for Using and Extending Tokens

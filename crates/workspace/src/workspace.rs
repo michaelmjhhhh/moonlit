@@ -3785,20 +3785,10 @@ impl Workspace {
                     this.save(&Save, window, cx);
                 }))
         });
-        let theme = cx.theme();
-        let segment_radius = (theme.radius - rem * 0.125).max(Pixels::ZERO);
-        let segment_active_bg = if theme.is_dark() {
-            theme.accent
-        } else {
-            theme.background
-        };
-        let segment_track_bg = theme.tab_bar_segmented;
-        let active_fg = theme.foreground;
-
         TitleBar::new()
             .h(rem * TITLE_BAR_REMS)
             .pl(leading)
-            .pr(rem * 0.75)
+            .pr(rem * 0.5)
             .bg(gpui_kit::transparent_black())
             .border_b_0()
             .child(
@@ -3867,17 +3857,10 @@ impl Workspace {
                             .ml_2()
                             .children(save_button)
                             .when(self.tab().board.is_none(), |this| {
-                                this.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_0p5()
-                                        .p_0p5()
-                                        .rounded(theme.radius)
-                                        .bg(segment_track_bg)
-                                        .children(LayoutMode::ALL.map(|mode| {
-                                            let current =
-                                                !self.showing_diff() && mode == self.layout();
+                                this.child(div().flex().items_center().gap_0p5().children(
+                                    LayoutMode::ALL.map(|mode| {
+                                        let current = !self.showing_diff() && mode == self.layout();
+                                        crate::chrome::flat_toggle_button(
                                             crate::chrome::icon_button(
                                                 mode.id(),
                                                 mode.icon(),
@@ -3885,26 +3868,22 @@ impl Workspace {
                                                 mode.action(),
                                                 current,
                                                 cx,
-                                            )
-                                            .w_7()
-                                            .rounded(segment_radius)
-                                            .when(current, |this| {
-                                                this.bg(segment_active_bg)
-                                                    .text_color(active_fg)
-                                                    .shadow(crate::chrome::segment_shadow(cx))
-                                            })
-                                            .toggled(current)
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.show_layout(mode, window, cx);
-                                                }),
-                                            )
-                                        })),
-                                )
+                                            ),
+                                            current,
+                                            cx,
+                                        )
+                                        .toggled(current)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.show_layout(mode, window, cx);
+                                            }),
+                                        )
+                                    }),
+                                ))
                             }),
                     )
                 },

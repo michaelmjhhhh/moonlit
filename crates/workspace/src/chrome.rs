@@ -6,8 +6,8 @@ use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogAction, DialogClose
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::{
-    App, BoxShadow, Context, Hsla, Keystroke, ParentElement as _, Rems, Styled as _, Window, black,
-    div, point, prelude::FluentBuilder as _, px, rems, white,
+    App, BoxShadow, Context, Hsla, InteractiveElement as _, Keystroke, ParentElement as _, Rems,
+    Styled as _, Window, black, div, point, prelude::FluentBuilder as _, px, rems, white,
 };
 
 pub(crate) const PANE_HEADER_REMS: f32 = 30. / 16.;
@@ -84,6 +84,20 @@ pub(crate) fn sidebar_tool(button: Button, window: &Window, cx: &App) -> Button 
     } else {
         button
     }
+}
+
+pub(crate) fn flat_toggle_button(button: Button, current: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    button
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .hover(theme.list_hover)
+                .active(theme.accent)
+                .foreground(theme.foreground),
+        )
+        .when(!current, |this| {
+            this.hover(|this| this.text_color(theme.foreground))
+        })
 }
 
 pub(crate) fn sunken_sidebar_bg(window: &Window, cx: &App) -> Hsla {
