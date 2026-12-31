@@ -3869,7 +3869,6 @@ impl Workspace {
                                                 current,
                                                 cx,
                                             ),
-                                            current,
                                             cx,
                                         )
                                         .toggled(current)
