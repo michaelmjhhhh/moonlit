@@ -27,7 +27,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{
-    ResizableState, h_resizable, resizable_panel, resize_handle_appearance,
+    ResizableState, h_resizable, resizable_panel, resize_handle_appearance, v_resizable,
 };
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
@@ -81,7 +81,7 @@ pub use changes::{
 use history::History;
 use home::HomeView;
 use outline::OutlineView;
-use panes::{DraggedFile, PaneSplit, Side};
+use panes::{DragLabel, DraggedFile, PaneSplit, Side};
 use search::Search;
 pub use search::{SelectNextMatch, SelectPreviousMatch, ShowSearch};
 use tabs::DocumentTab;
@@ -178,6 +178,7 @@ const MIN_EAGER_PRESENT_INTERVAL: Duration = Duration::from_micros(16_600);
 
 pub(crate) const TITLE_BAR_REMS: f32 = 2.5;
 const SPLIT_PANE_MIN_REMS: f32 = 20.;
+const SPLIT_PANE_MIN_HEIGHT_REMS: f32 = 9.;
 const SINGLE_PANE_MIN_COLUMN_REMS: f32 = 16.;
 pub(crate) const SIDEBAR_WIDTH_REMS: f32 = 15.;
 pub(crate) const SIDEBAR_MIN_WIDTH_REMS: f32 = 12.;
@@ -311,6 +312,7 @@ pub struct Workspace {
     renamed_label: Option<RenamedLabel>,
     tree_press: Rc<Cell<bool>>,
     dragging_file: Cell<Option<FileKind>>,
+    dragging_tab: Cell<Option<u64>>,
     dragging_paths: Cell<bool>,
     quick_files: Arc<Vec<palette::Entry>>,
     recent_files: Vec<PathBuf>,
@@ -326,6 +328,7 @@ pub struct Workspace {
     panes: Entity<ResizableState>,
     split: Entity<ResizableState>,
     pane_sizes: Entity<ResizableState>,
+    pane_rows: Entity<ResizableState>,
     pane_columns: [Entity<ResizableState>; 2],
     line_numbers: bool,
     relative_line_numbers: bool,
@@ -548,6 +551,7 @@ impl Workspace {
             renamed_label: None,
             tree_press: Rc::default(),
             dragging_file: Cell::new(None),
+            dragging_tab: Cell::new(None),
             dragging_paths: Cell::new(false),
             quick_files: Arc::default(),
             recent_files: Vec::new(),
@@ -563,6 +567,7 @@ impl Workspace {
             panes: cx.new(|_| ResizableState::default()),
             split: cx.new(|_| ResizableState::default()),
             pane_sizes: cx.new(|_| ResizableState::default()),
+            pane_rows: cx.new(|_| ResizableState::default()),
             pane_columns: [
                 cx.new(|_| ResizableState::default()),
                 cx.new(|_| ResizableState::default()),
@@ -3345,7 +3350,6 @@ impl Workspace {
                         let dragged = DraggedFile {
                             path: PathBuf::from(item.id.as_ref()),
                             name: SharedString::from(stem),
-                            press_offset: gpui_kit::Point::default(),
                         };
                         let focus_tree = {
                             let tree = tree.clone();
@@ -3376,9 +3380,9 @@ impl Workspace {
                                                 cx.notify();
                                             })
                                             .ok();
-                                        cx.new(|_| DraggedFile {
+                                        cx.new(|_| DragLabel {
                                             press_offset,
-                                            ..file.clone()
+                                            name: file.name.clone(),
                                         })
                                     }
                                 })
@@ -4037,7 +4041,27 @@ impl Workspace {
     }
 
     fn render_documents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() {
+            self.dragging_file.set(None);
+            self.dragging_tab.set(None);
+            self.dragging_paths.set(false);
+        }
+        let split_file = match self.dragging_file.get() {
+            Some(FileKind::Markdown | FileKind::Html) => true,
+            Some(FileKind::Board) => {
+                self.tab().board.is_some()
+                    && self
+                        .other_pane_tab()
+                        .is_none_or(|other| other.board.is_some())
+            }
+            _ => false,
+        };
+        let split_tab = self
+            .dragging_tab
+            .get()
+            .is_some_and(|id| id != self.tab().id || self.active_split().is_some());
         div()
+            .relative()
             .size_full()
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _, _, cx| {
                 if !this.dragging_paths.replace(true) {
@@ -4045,74 +4069,63 @@ impl Workspace {
                 }
             }))
             .child(self.render_document_panes(window, cx))
+            .when(split_file || split_tab, |el| el.child(self.drop_zone(cx)))
             .into_any_element()
     }
 
     fn render_document_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if !cx.has_active_drag() {
-            self.dragging_file.set(None);
-            self.dragging_paths.set(false);
-        }
         let dragged = self.dragging_file.get();
-        let dragging = dragged.is_some() || self.dragging_paths.get();
-        let attachment = |tab: &DocumentTab| {
-            self.dragging_paths.get()
-                || dragged.is_some_and(|kind| {
-                    kind != FileKind::Markdown
-                        && kind != FileKind::Html
-                        && !(kind == FileKind::Board && tab.board.is_some())
-                })
-        };
+        let attachment = self.dragging_paths.get()
+            || dragged.is_some_and(|kind| !matches!(kind, FileKind::Markdown | FileKind::Html));
         let (Some((_, active_side)), Some(other)) = (self.active_split(), self.other_pane_tab())
         else {
-            let tab_id = self.tab().id;
-            let attachment = attachment(self.tab());
+            let tab = self.tab();
             return div()
                 .relative()
                 .size_full()
-                .child(self.render_document(self.tab(), Side::Left, window, cx))
+                .child(self.render_document(tab, Side::Left, window, cx))
                 .when(
-                    dragging
-                        && (!attachment
-                            || (self.tab().board.is_none() && self.tab().html.is_none())),
-                    |this| {
-                        this.child(
+                    attachment && tab.board.is_none() && tab.html.is_none(),
+                    |el| {
+                        el.child(
                             div()
                                 .absolute()
                                 .inset_0()
                                 .flex()
-                                .when(attachment, |this| {
-                                    this.child(self.link_drop_zone(tab_id, cx))
-                                })
-                                .when(!attachment, |this| {
-                                    this.child(self.drop_zone(Side::Left, cx))
-                                        .child(self.drop_zone(Side::Right, cx))
-                                }),
+                                .child(self.link_drop_zone(tab.id, cx)),
                         )
                     },
                 )
                 .into_any_element();
         };
-        let (left, right) = match active_side {
-            Side::Left => (self.tab(), other),
-            Side::Right => (other, self.tab()),
+        let stacked = active_side.stacked();
+        let (first, second) = if active_side.first() {
+            (self.tab(), other)
+        } else {
+            (other, self.tab())
         };
-        let min_width = window.rem_size() * SPLIT_PANE_MIN_REMS;
+        let minimum = window.rem_size()
+            * if stacked {
+                SPLIT_PANE_MIN_HEIGHT_REMS
+            } else {
+                SPLIT_PANE_MIN_REMS
+            };
         let border = cx.theme().border;
         let pane = |tab: &DocumentTab, side: Side, cx: &mut Context<Self>| {
             let focused = side == active_side;
-            let attachment = attachment(tab);
+            let board_target = dragged == Some(FileKind::Board)
+                && tab.board.is_some()
+                && (first.board.is_none() || second.board.is_none());
             div()
                 .relative()
                 .size_full()
                 .min_w_0()
+                .min_h_0()
+                .when(side == Side::Bottom, |el| {
+                    el.border_t_1().border_color(border)
+                })
                 .when(side == Side::Right, |this| {
                     this.border_l_1().border_color(border)
-                })
-                .when(!focused, |this| {
-                    this.capture_any_mouse_down(
-                        cx.listener(|this, _, window, cx| this.focus_other_pane(window, cx)),
-                    )
                 })
                 .flex()
                 .flex_col()
@@ -4122,7 +4135,18 @@ impl Workspace {
                         .items_center()
                         .flex_none()
                         .h(gpui_kit::rems(crate::chrome::PANE_HEADER_REMS))
-                        .px_3()
+                        .pl_3()
+                        .pr_1p5()
+                        .gap_1()
+                        .when(!focused, |el| {
+                            el.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.focus_other_pane(window, cx)
+                                }),
+                            )
+                        })
+                        .when(focused, |el| el.font_weight(FontWeight::MEDIUM))
                         .border_b_1()
                         .border_color(border)
                         .text_size(crate::chrome::label_size())
@@ -4152,44 +4176,71 @@ impl Workspace {
                                     .rounded_full()
                                     .bg(cx.theme().primary),
                             )
-                        }),
+                        })
+                        .child(div().flex_1())
+                        .child(self.document_close_button(tab, true, true, cx)),
                 )
                 .child(
                     div()
+                        .when(!focused, |this| {
+                            this.capture_any_mouse_down(
+                                cx.listener(|this, _, window, cx| {
+                                    this.focus_other_pane(window, cx)
+                                }),
+                            )
+                        })
                         .flex_1()
                         .min_h_0()
                         .child(self.render_document(tab, side, window, cx)),
                 )
+                .when(board_target, |el| {
+                    let tint = cx.theme().drop_target;
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(tint))
+                            .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
+                                this.drop_file(file.path.clone(), side, window, cx);
+                            })),
+                    )
+                })
                 .when(
-                    dragging && (!attachment || (tab.board.is_none() && tab.html.is_none())),
-                    |this| {
-                        this.child(
+                    attachment && tab.board.is_none() && tab.html.is_none(),
+                    |el| {
+                        el.child(
                             div()
                                 .absolute()
                                 .inset_0()
                                 .flex()
-                                .when(attachment, |this| {
-                                    this.child(self.link_drop_zone(tab.id, cx))
-                                })
-                                .when(!attachment, |this| this.child(self.drop_zone(side, cx))),
+                                .child(self.link_drop_zone(tab.id, cx)),
                         )
                     },
                 )
         };
-        let left = pane(left, Side::Left, cx);
-        let right = pane(right, Side::Right, cx);
-        h_resizable("document-panes")
-            .with_state(&self.pane_sizes)
+        let (group, start) = if stacked {
+            (
+                v_resizable("document-rows").with_state(&self.pane_rows),
+                Side::Top,
+            )
+        } else {
+            (
+                h_resizable("document-panes").with_state(&self.pane_sizes),
+                Side::Left,
+            )
+        };
+        group
             .with_handle_appearance(quiet_resize_handle())
             .child(
                 resizable_panel()
-                    .size_range(min_width..Pixels::MAX)
-                    .child(left),
+                    .size_range(minimum..Pixels::MAX)
+                    .child(pane(first, start, cx)),
             )
             .child(
                 resizable_panel()
-                    .size_range(min_width..Pixels::MAX)
-                    .child(right),
+                    .size_range(minimum..Pixels::MAX)
+                    .child(pane(second, start.opposite(), cx)),
             )
             .into_any_element()
     }
@@ -4211,7 +4262,7 @@ impl Workspace {
             } else {
                 SINGLE_PANE_MIN_COLUMN_REMS
             };
-        let slot = side as usize;
+        let slot = usize::from(!side.first());
         let pane_style = || StyleRefinement::default().size_full();
         let editor = || {
             div()

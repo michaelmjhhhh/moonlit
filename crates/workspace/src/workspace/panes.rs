@@ -1,9 +1,11 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
-    SharedString, Styled as _, Window, div, px,
+    Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, SharedString, Styled as _, Window, canvas, div, fill, px,
 };
 
 use super::tabs::DocumentTab;
@@ -14,39 +16,101 @@ use crate::LayoutMode;
 pub(super) enum Side {
     Left,
     Right,
+    Top,
+    Bottom,
 }
 
 impl Side {
+    pub(super) fn stacked(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
+    pub(super) fn first(self) -> bool {
+        matches!(self, Self::Left | Self::Top)
+    }
+
     pub(super) fn opposite(self) -> Self {
         match self {
             Self::Left => Self::Right,
             Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DropLayout {
+    area: Bounds<Pixels>,
+    divider: Point<Pixels>,
+}
+
+impl DropLayout {
+    fn side(self, point: Point<Pixels>) -> Side {
+        let x = (point.x - self.area.left()) / self.area.size.width - 0.5;
+        let y = (point.y - self.area.top()) / self.area.size.height - 0.5;
+        if y.abs() > x.abs() {
+            if point.y < self.divider.y {
+                Side::Top
+            } else {
+                Side::Bottom
+            }
+        } else if point.x < self.divider.x {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    }
+
+    fn target(self, point: Point<Pixels>) -> Bounds<Pixels> {
+        let mut target = self.area;
+        match self.side(point) {
+            Side::Left => target.size.width = self.divider.x - self.area.left(),
+            Side::Right => {
+                target.origin.x = self.divider.x;
+                target.size.width = self.area.right() - self.divider.x;
+            }
+            Side::Top => target.size.height = self.divider.y - self.area.top(),
+            Side::Bottom => {
+                target.origin.y = self.divider.y;
+                target.size.height = self.area.bottom() - self.divider.y;
+            }
+        }
+        target
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PaneSplit {
-    pub(super) left: u64,
-    pub(super) right: u64,
+    pub(super) first: u64,
+    pub(super) second: u64,
     pub(super) focused: Side,
 }
 
 impl PaneSplit {
     pub(super) fn side_of(&self, id: u64) -> Option<Side> {
-        if id == self.left {
-            Some(Side::Left)
-        } else if id == self.right {
-            Some(Side::Right)
+        if id == self.first {
+            Some(if self.focused.stacked() {
+                Side::Top
+            } else {
+                Side::Left
+            })
+        } else if id == self.second {
+            Some(if self.focused.stacked() {
+                Side::Bottom
+            } else {
+                Side::Right
+            })
         } else {
             None
         }
     }
 
     pub(super) fn id(&self, side: Side) -> u64 {
-        match side {
-            Side::Left => self.left,
-            Side::Right => self.right,
+        if side.first() {
+            self.first
+        } else {
+            self.second
         }
     }
 }
@@ -55,10 +119,14 @@ impl PaneSplit {
 pub(super) struct DraggedFile {
     pub(super) path: PathBuf,
     pub(super) name: SharedString,
+}
+
+pub(super) struct DragLabel {
+    pub(super) name: SharedString,
     pub(super) press_offset: Point<Pixels>,
 }
 
-impl Render for DraggedFile {
+impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let chip = div()
@@ -133,34 +201,25 @@ impl Workspace {
     fn pair(&mut self, focused: u64, side: Side, other: u64) {
         self.unpair(focused);
         self.unpair(other);
-        let (left, right) = match side {
-            Side::Left => (focused, other),
-            Side::Right => (other, focused),
+        let (first, second) = if side.first() {
+            (focused, other)
+        } else {
+            (other, focused)
         };
         let active = self.tab().id;
         let position = |tabs: &[DocumentTab], id| tabs.iter().position(|tab| tab.id == id);
-        let (Some(left_ix), Some(right_ix)) =
-            (position(&self.tabs, left), position(&self.tabs, right))
-        else {
+        let (Some(a), Some(b)) = (position(&self.tabs, first), position(&self.tabs, second)) else {
             return;
         };
-        let at = left_ix.min(right_ix);
-        let (first, second) = if left_ix < right_ix {
-            (right_ix, left_ix)
-        } else {
-            (left_ix, right_ix)
-        };
-        let mut removed = [self.tabs.remove(first), self.tabs.remove(second)];
-        if removed[0].id != right {
-            removed.swap(0, 1);
+        if a > b {
+            self.tabs[b..=a].rotate_right(1);
+        } else if b > a + 1 {
+            self.tabs[a + 1..=b].rotate_right(1);
         }
-        let [right_tab, left_tab] = removed;
-        self.tabs.insert(at, right_tab);
-        self.tabs.insert(at, left_tab);
         self.active_tab = position(&self.tabs, active).unwrap_or_default();
         self.splits.push(PaneSplit {
-            left,
-            right,
+            first,
+            second,
             focused: side,
         });
     }
@@ -191,7 +250,7 @@ impl Workspace {
     pub(super) fn focus_pane(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_split()
-            .is_some_and(|(_, active_side)| active_side != side)
+            .is_some_and(|(_, active_side)| active_side.first() != side.first())
         {
             self.focus_other_pane(window, cx);
         }
@@ -222,45 +281,48 @@ impl Workspace {
         if self.is_busy() {
             return;
         }
-        let open = self.tab_id_of_path(&path);
-        let beside = match self.active_split() {
-            Some((split, _)) => {
-                let (here, there) = (split.id(side), split.id(side.opposite()));
-                if open == Some(here) {
-                    self.show_tab_id(here, window, cx);
-                    return;
-                }
-                if open == Some(there) {
-                    self.pair(there, side, here);
-                    self.show_tab_id(there, window, cx);
-                    return;
-                }
-                if open.is_none() && self.is_blank(here, cx) {
-                    self.show_tab_id(here, window, cx);
-                    self.open_path(path, window, cx);
-                    return;
-                }
-                there
-            }
-            None if open == Some(self.tab().id) => return,
-            None if open.is_none() && self.is_blank(self.tab().id, cx) => {
+        if let Some(id) = self.tab_id_of_path(&path) {
+            self.drop_tab(id, side, window, cx);
+            return;
+        }
+        if let Some((split, _)) = self.active_split() {
+            let here = split.id(side);
+            if self.is_blank(here, cx) {
+                self.drop_tab(here, side, window, cx);
                 self.open_path(path, window, cx);
                 return;
             }
-            None => self.tab().id,
-        };
-        let target = match open {
-            Some(id) => id,
-            None => {
-                let ix = self.push_tab(window, cx);
-                self.tabs[ix].id
-            }
-        };
-        self.pair(target, side, beside);
-        self.show_tab_id(target, window, cx);
-        if self.tab().document.path().is_none() {
+        } else if self.is_blank(self.tab().id, cx) {
             self.open_path(path, window, cx);
+            return;
         }
+        let ix = self.push_tab(window, cx);
+        self.drop_tab(self.tabs[ix].id, side, window, cx);
+        self.open_path(path, window, cx);
+    }
+
+    fn drop_tab(&mut self, id: u64, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.dragging_tab.set(None);
+        if self.is_busy() {
+            return;
+        }
+        let beside = if let Some((split, _)) = self.active_split() {
+            if split.side_of(id) == Some(side) {
+                self.show_tab_id(id, window, cx);
+                return;
+            }
+            if split.id(side.opposite()) == id {
+                split.id(side)
+            } else {
+                split.id(side.opposite())
+            }
+        } else if self.tab().id != id {
+            self.tab().id
+        } else {
+            return;
+        };
+        self.pair(id, side, beside);
+        self.show_tab_id(id, window, cx);
     }
 
     pub(super) fn prepare_note_tab(
@@ -323,14 +385,70 @@ impl Workspace {
         }
     }
 
-    pub(super) fn drop_zone(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
-        let tint = cx.theme().drop_target;
+    pub(super) fn drop_zone(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = Rc::new(Cell::new(DropLayout::default()));
+        let file_layout = layout.clone();
+        let tab_layout = layout.clone();
+        let rows = self.pane_rows.clone();
+        let columns = self.pane_sizes.clone();
         div()
-            .flex_1()
-            .h_full()
-            .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(tint))
+            .absolute()
+            .inset_0()
+            .occlude()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |area, _, window, cx| {
+                        let cut = |sizes: &[Pixels], length: Pixels, minimum: f32| {
+                            let ratio = match sizes {
+                                [a, b] if *a + *b > px(0.) => *a / (*a + *b),
+                                _ => 0.5,
+                            };
+                            let min = (window.rem_size() * minimum).min(length * 0.5);
+                            (length * ratio).clamp(min, length - min)
+                        };
+                        let divider = area.origin
+                            + gpui_kit::point(
+                                cut(
+                                    columns.read(cx).sizes(),
+                                    area.size.width,
+                                    super::SPLIT_PANE_MIN_REMS,
+                                ),
+                                cut(
+                                    rows.read(cx).sizes(),
+                                    area.size.height,
+                                    super::SPLIT_PANE_MIN_HEIGHT_REMS,
+                                ),
+                            );
+                        let geometry = DropLayout { area, divider };
+                        layout.set(geometry);
+                        let point = window.mouse_position();
+                        if !area.contains(&point) {
+                            return;
+                        }
+                        let target = geometry.target(point);
+                        let theme = cx.theme();
+                        window.paint_quad(
+                            fill(target.inset(px(5.)), theme.drop_target)
+                                .corner_radii(theme.radius)
+                                .border_widths(px(1.))
+                                .border_color(theme.primary.opacity(0.5)),
+                        );
+                    },
+                )
+                .size_full(),
+            )
             .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
+                let side = file_layout.get().side(window.mouse_position());
                 this.drop_file(file.path.clone(), side, window, cx);
+            }))
+            .on_drop(cx.listener(move |this, tab: &DraggedTab, window, cx| {
+                if this.dragging_tab.get() == Some(tab.0) {
+                    let side = tab_layout.get().side(window.mouse_position());
+                    this.drop_tab(tab.0, side, window, cx);
+                }
             }))
     }
 }
+
+pub(super) struct DraggedTab(pub(super) u64);
