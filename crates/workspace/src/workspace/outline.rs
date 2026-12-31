@@ -92,12 +92,15 @@ impl OutlineView {
         &mut self,
         outline: Outline,
         new_document: bool,
+        still_parsing: bool,
         cx: &mut Context<Self>,
     ) {
         self.cancel_read();
-        self.pending = None;
-        self.wait_for_preview = false;
-        self.urgent = false;
+        if !still_parsing {
+            self.pending = None;
+            self.wait_for_preview = false;
+            self.urgent = false;
+        }
         if new_document {
             self.read = false;
             self.position = None;
@@ -228,13 +231,11 @@ impl OutlineView {
 
     fn apply(&mut self, outline: Outline, cx: &mut Context<Self>) {
         let first_read = !std::mem::replace(&mut self.read, true);
-        let shown = |heading: &markdown::OutlineHeading| (heading.level(), heading.text().clone());
-        let changed = !self
-            .outline
-            .headings()
-            .iter()
-            .map(shown)
-            .eq(outline.headings().iter().map(shown));
+        if !first_read && self.outline.ptr_eq(&outline) {
+            self.light_section(cx);
+            return;
+        }
+        let changed = !self.outline.same_structure(&outline);
         if changed {
             self.depths =
                 markdown::indent_levels(outline.headings().iter().map(|h| h.level())).into();
@@ -395,7 +396,7 @@ impl Workspace {
     pub(super) fn update_outline(&mut self, new_document: bool, cx: &mut Context<Self>) {
         if self.tab().board.is_some() || self.tab().html.is_some() {
             self.outline.update(cx, |view, cx| {
-                view.apply_from_preview(Outline::default(), new_document, cx);
+                view.apply_from_preview(Outline::default(), new_document, false, cx);
             });
             return;
         }
@@ -404,7 +405,7 @@ impl Workspace {
             if !preview.is_parsing() {
                 let outline = preview.document().outline().clone();
                 self.outline.update(cx, |view, cx| {
-                    view.apply_from_preview(outline, new_document, cx);
+                    view.apply_from_preview(outline, new_document, false, cx);
                 });
                 return;
             }

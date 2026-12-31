@@ -7,8 +7,9 @@ mod word_count;
 
 pub use document::{
     Block, BlockId, BlockKind, Callout, CalloutTone, CodeBlock, ColumnAlignment, Footnote, Heading,
-    Image, IncrementalUpdate, ListItem, MarkdownDocument, MarkdownList, PARSER_OPTIONS, Property,
-    Table, callout_header, diff_ranges, drawing_alt, fence_language,
+    Image, IncrementalCommit, IncrementalPlan, IncrementalUpdate, ListItem, MarkdownDocument,
+    MarkdownList, PARSER_OPTIONS, Property, Table, callout_header, diff_ranges, drawing_alt,
+    fence_language,
 };
 pub use events::{MarkdownEvent, events, events_with_outline};
 pub use footnotes::FootnoteNumbers;

@@ -18,7 +18,7 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window, canvas, div, list,
     prelude::FluentBuilder as _, px,
 };
-use markdown::MarkdownDocument;
+use markdown::{Block, MarkdownDocument};
 
 use crate::KEY_CONTEXT;
 use crate::blocks::{BlockLayout, note_reference_family, render_block};
@@ -73,7 +73,7 @@ struct PreviewGeometry {
     top_offset: Pixels,
     first_bounds: Option<Bounds<Pixels>>,
     bottom_item: Option<(usize, Bounds<Pixels>)>,
-    document: usize,
+    document_version: u64,
     row_count: usize,
 }
 
@@ -82,8 +82,22 @@ struct CachedNoteFamily {
     note_family: gpui_kit::SharedString,
 }
 
-const PARSE_INTERVAL: Duration = Duration::from_millis(200);
+const FAST_PARSE_THRESHOLD: Duration = Duration::from_millis(8);
+const MAX_PARSE_INTERVAL: Duration = Duration::from_millis(150);
+const SYNC_FAST_EDIT_BYTES: usize = 4096;
+const SYNC_MAX_WINDOW_BYTES: usize = 32 * 1024;
+const SYNC_MAX_OUTLINE_HEADINGS: usize = 256;
 const FREE_OFF_UI_THREAD_BLOCKS: usize = 500;
+
+struct ParsedDocument {
+    source: Rope,
+    document: Arc<MarkdownDocument>,
+    rows: PreviewRows,
+    highlights: Arc<CodeHighlights>,
+    changed_rows: Option<Option<(std::ops::Range<usize>, std::ops::Range<usize>)>>,
+    mermaid_touched: bool,
+    elapsed: Duration,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkdownPreviewEvent {
@@ -97,6 +111,7 @@ pub enum MarkdownPreviewEvent {
 
 pub struct MarkdownPreview {
     document: Arc<MarkdownDocument>,
+    document_version: u64,
     rows: Arc<PreviewRows>,
     chunk_lists: bool,
     active: bool,
@@ -125,6 +140,7 @@ pub struct MarkdownPreview {
     parse_cancel: Option<Arc<AtomicBool>>,
     pending_source: Option<Rope>,
     last_parse_at: Option<Instant>,
+    last_parse_duration: Duration,
     replace_on_next_parse: bool,
     estimated_block_height: Pixels,
     code_highlights: Arc<CodeHighlights>,
@@ -161,6 +177,7 @@ impl MarkdownPreview {
         });
         Self {
             document: Arc::default(),
+            document_version: 0,
             rows: Arc::default(),
             chunk_lists: false,
             active: true,
@@ -189,6 +206,7 @@ impl MarkdownPreview {
             parse_cancel: None,
             pending_source: None,
             last_parse_at: None,
+            last_parse_duration: Duration::ZERO,
             replace_on_next_parse: false,
             estimated_block_height: px(48.),
             code_highlights: Arc::default(),
@@ -206,6 +224,7 @@ impl MarkdownPreview {
         self.active = active;
         self.cancel_parse();
         self.last_parse_at = None;
+        self.last_parse_duration = Duration::ZERO;
         if active {
             self.reset_image_cache(cx);
             self.replace_on_next_parse = true;
@@ -334,7 +353,7 @@ impl MarkdownPreview {
             top_offset: logical_top.offset_in_item,
             first_bounds: self.list_state.bounds_for_item(logical_top.item_ix),
             bottom_item,
-            document: Arc::as_ptr(&self.document) as usize,
+            document_version: self.document_version,
             row_count: count,
         }
     }
@@ -388,9 +407,19 @@ impl MarkdownPreview {
         self.parse_task.is_some() || self.pending_source.is_some()
     }
 
+    fn parse_in_flight(&self) -> bool {
+        self.parse_cancel.is_some()
+    }
+
     pub fn set_source(&mut self, source: Rope, cx: &mut Context<Self>) {
         self.source = source.clone();
         if !self.active {
+            return;
+        }
+        if !self.parse_in_flight()
+            && !self.replace_on_next_parse
+            && self.try_sync_incremental(&source, cx)
+        {
             return;
         }
         self.pending_source = Some(source);
@@ -407,6 +436,7 @@ impl MarkdownPreview {
     ) {
         self.base_dir = base_dir;
         self.cancel_parse();
+        self.cancel_highlight();
         self.suspended_scroll = None;
         self.pending_reveal_offset = None;
         self.source_anchor = None;
@@ -416,12 +446,15 @@ impl MarkdownPreview {
             std::mem::take(&mut self.rows),
         );
         free_off_ui_thread(previous, blocks, cx);
+        self.parsed_source = Rope::new();
+        self.document_version = self.document_version.wrapping_add(1);
         self.chunk_lists = false;
         self.list_state.reset(0);
         self.reset_image_cache(cx);
         self.mermaid.update(cx, |diagrams, cx| diagrams.clear(cx));
         self.replace_on_next_parse = true;
         self.last_parse_at = None;
+        self.last_parse_duration = Duration::ZERO;
         self.pending_source = None;
         self.set_source(source, cx);
         cx.notify();
@@ -571,11 +604,161 @@ impl MarkdownPreview {
         }
     }
 
+    fn try_sync_incremental(&mut self, source: &Rope, cx: &mut Context<Self>) -> bool {
+        if self.document.blocks().is_empty() {
+            return false;
+        }
+        let theme = &cx.theme().highlight_theme;
+        if !self.code_highlights.is_for(theme) {
+            return false;
+        }
+        let Some((edit_old, edit_new)) = rope_diff_ranges(&self.parsed_source, source) else {
+            self.parsed_source = source.clone();
+            self.parse_task = None;
+            self.pending_source = None;
+            return true;
+        };
+        if edit_old.len() > SYNC_FAST_EDIT_BYTES || edit_new.len() > SYNC_FAST_EDIT_BYTES {
+            return false;
+        }
+        let Some(plan) = self.document.plan_incremental_update(
+            edit_old,
+            edit_new,
+            self.parsed_source.len(),
+            source.len(),
+            Some(SYNC_MAX_WINDOW_BYTES),
+            |range| rope_slice_string(&self.parsed_source, range),
+            |range| rope_slice_string(source, range),
+        ) else {
+            return false;
+        };
+        if plan.is_no_op() {
+            self.parsed_source = source.clone();
+            self.parse_task = None;
+            self.pending_source = None;
+            return true;
+        }
+        if plan.touches_headings()
+            && self.document.outline().headings().len() > SYNC_MAX_OUTLINE_HEADINGS
+        {
+            return false;
+        }
+        let old_blocks = plan.old_blocks();
+        if self.code_highlights.plan_changes_highlights(
+            &self.document.blocks()[old_blocks.clone()],
+            plan.new_blocks(),
+        ) {
+            return false;
+        }
+
+        let old_fingerprints: Vec<u64> = if self.rows.is_expanded() {
+            Vec::new()
+        } else {
+            self.document.blocks()[old_blocks]
+                .iter()
+                .map(Block::fingerprint)
+                .collect()
+        };
+        let byte_delta = plan.byte_delta();
+        let top = self.list_state.logical_scroll_top();
+        let top_identity = (top.item_ix < self.rows.len(&self.document)).then(|| {
+            (
+                self.rows.id(top.item_ix, &self.document),
+                self.rows.source_range(top.item_ix, &self.document).start,
+            )
+        });
+
+        let (commit_old, commit_new, mermaid_touched) =
+            if let Some(document) = Arc::get_mut(&mut self.document) {
+                let commit = document.apply_incremental_in_place(plan);
+                (
+                    commit.old_blocks,
+                    commit.new_blocks,
+                    commit.old_had_mermaid || commit.new_has_mermaid,
+                )
+            } else {
+                let old_count = self.document.blocks().len();
+                let updated = self.document.apply_incremental_cloned(plan);
+                let previous = std::mem::replace(&mut self.document, Arc::new(updated.document));
+                free_off_ui_thread(previous, old_count, cx);
+                (
+                    updated.old_blocks,
+                    updated.new_blocks,
+                    updated.old_had_mermaid || updated.new_has_mermaid,
+                )
+            };
+
+        let keep_chunking = self.chunk_lists;
+        let was_expanded = self.rows.is_expanded();
+        let changed_rows = Arc::make_mut(&mut self.rows).update_incremental(
+            &old_fingerprints,
+            commit_old,
+            commit_new,
+            byte_delta,
+            &self.document,
+            keep_chunking,
+        );
+        let mermaid_touched = mermaid_touched || (!was_expanded && self.rows.is_expanded());
+        self.chunk_lists |= self.rows.is_expanded();
+
+        let mut splice_scroll = None;
+        if let Some((old_range, new_range)) = changed_rows.clone() {
+            if old_range.len() == new_range.len() {
+                self.remeasure_items(old_range);
+            } else {
+                if old_range.contains(&top.item_ix)
+                    && let Some((id, offset)) = top_identity
+                {
+                    // EXTERNAL(gpui): `ListState::splice` resets scroll to the start of the replaced range when the top item falls inside it.
+                    splice_scroll = self
+                        .rows
+                        .row_for_id(id, &self.document)
+                        .or_else(|| self.rows.row_for_offset(offset, &self.document))
+                        .map(|item_ix| ListOffset {
+                            item_ix,
+                            offset_in_item: top.offset_in_item,
+                        });
+                }
+                self.last_geometry.set(None);
+                self.list_state.splice(old_range, new_range.len());
+            }
+        }
+
+        self.document_version = self.document_version.wrapping_add(1);
+        self.parsed_source = source.clone();
+        self.parse_task = None;
+        self.pending_source = None;
+        self.last_parse_duration = Duration::ZERO;
+
+        if mermaid_touched {
+            self.sync_mermaid(cx);
+        } else if let Some((old_range, new_range)) = changed_rows
+            && old_range.len() != new_range.len()
+            && self.mermaid.read(cx).has_any()
+        {
+            let delta = new_range.len() as isize - old_range.len() as isize;
+            self.mermaid
+                .update(cx, |diagrams, _| diagrams.shift_rows(old_range.end, delta));
+        }
+
+        self.finish_document_update(splice_scroll, cx);
+        true
+    }
+
+    fn parse_interval(&self) -> Duration {
+        if self.last_parse_duration <= FAST_PARSE_THRESHOLD {
+            Duration::ZERO
+        } else {
+            (self.last_parse_duration * 2).min(MAX_PARSE_INTERVAL)
+        }
+    }
+
     fn schedule_parse(&mut self, cx: &mut Context<Self>) {
         // EXTERNAL(gpui): Read the executor clock so TestAppContext can advance time deterministically.
         let now = cx.background_executor().now();
+        let interval = self.parse_interval();
         let wait = self.last_parse_at.map_or(Duration::ZERO, |at| {
-            PARSE_INTERVAL.saturating_sub(now.saturating_duration_since(at))
+            interval.saturating_sub(now.saturating_duration_since(at))
         });
         if wait.is_zero() {
             if let Some(source) = self.pending_source.take() {
@@ -594,17 +777,20 @@ impl MarkdownPreview {
     }
 
     fn start_parse(&mut self, source: Rope, cx: &mut Context<Self>) {
-        self.last_parse_at = Some(cx.background_executor().now());
+        let executor = cx.background_executor().clone();
+        self.last_parse_at = Some(executor.now());
         let cancel = Arc::new(AtomicBool::new(false));
         self.parse_cancel = Some(cancel.clone());
         let chunk_lists = self.chunk_lists;
         let replace = self.replace_on_next_parse;
         let previous_document = self.document.clone();
+        let previous_rows = self.rows.clone();
         let previous_source = self.parsed_source.clone();
         let previous_highlights = self.code_highlights.clone();
         let highlighters = self.highlighters.clone();
         let theme = cx.theme().highlight_theme.clone();
         let parse = cx.background_spawn(async move {
+            let started = executor.now();
             let cancelled = || cancel.load(Ordering::Relaxed);
             if cancelled() {
                 return None;
@@ -612,7 +798,7 @@ impl MarkdownPreview {
             if !replace && !previous_document.blocks().is_empty() {
                 match rope_diff_ranges(&previous_source, &source) {
                     None => {
-                        let rows = PreviewRows::new(&previous_document, chunk_lists);
+                        let rows = (*previous_rows).clone();
                         let highlights = if previous_highlights.is_for(&theme) {
                             previous_highlights
                         } else {
@@ -624,26 +810,53 @@ impl MarkdownPreview {
                                 cancelled,
                             )?)
                         };
-                        return (!cancelled()).then_some((
+                        return (!cancelled()).then_some(ParsedDocument {
                             source,
-                            previous_document,
+                            document: previous_document,
                             rows,
                             highlights,
-                        ));
+                            changed_rows: Some(None),
+                            mermaid_touched: false,
+                            elapsed: executor.now().saturating_duration_since(started),
+                        });
                     }
                     Some((edit_old, edit_new)) => {
-                        if let Some(updated) = previous_document.try_update_incremental(
+                        if let Some(plan) = previous_document.plan_incremental_update(
                             edit_old,
                             edit_new,
                             previous_source.len(),
                             source.len(),
+                            None,
                             |range| rope_slice_string(&previous_source, range),
                             |range| rope_slice_string(&source, range),
                         ) {
                             if cancelled() {
                                 return None;
                             }
-                            let rows = PreviewRows::new(&updated.document, chunk_lists);
+                            let old_fps: Vec<u64> = if previous_rows.is_expanded() {
+                                Vec::new()
+                            } else {
+                                previous_document.blocks()[plan.old_blocks()]
+                                    .iter()
+                                    .map(Block::fingerprint)
+                                    .collect()
+                            };
+                            let byte_delta = plan.byte_delta();
+                            let updated = previous_document.apply_incremental_cloned(plan);
+                            if cancelled() {
+                                return None;
+                            }
+                            let mut rows = (*previous_rows).clone();
+                            let was_expanded = rows.is_expanded();
+                            let changed = rows.update_incremental(
+                                &old_fps,
+                                updated.old_blocks.clone(),
+                                updated.new_blocks.clone(),
+                                byte_delta,
+                                &updated.document,
+                                chunk_lists,
+                            );
+                            let expanded_transition = !was_expanded && rows.is_expanded();
                             let highlights = CodeHighlights::update_incremental(
                                 &previous_document,
                                 &updated.document,
@@ -654,12 +867,17 @@ impl MarkdownPreview {
                                 theme,
                                 cancelled,
                             )?;
-                            return (!cancelled()).then_some((
+                            return (!cancelled()).then_some(ParsedDocument {
                                 source,
-                                Arc::new(updated.document),
+                                document: Arc::new(updated.document),
                                 rows,
                                 highlights,
-                            ));
+                                changed_rows: Some(changed),
+                                mermaid_touched: updated.old_had_mermaid
+                                    || updated.new_has_mermaid
+                                    || expanded_transition,
+                                elapsed: executor.now().saturating_duration_since(started),
+                            });
                         }
                     }
                 }
@@ -674,16 +892,34 @@ impl MarkdownPreview {
                 theme,
                 cancelled,
             )?);
-            (!cancelled()).then_some((source, Arc::new(document), rows, highlights))
+            (!cancelled()).then_some(ParsedDocument {
+                source,
+                document: Arc::new(document),
+                rows,
+                highlights,
+                changed_rows: None,
+                mermaid_touched: true,
+                elapsed: executor.now().saturating_duration_since(started),
+            })
         });
         self.parse_task = Some(cx.spawn(async move |this, cx| {
-            let document = parse.await;
+            let parsed = parse.await;
             this.update(cx, |this, cx| {
                 this.parse_task = None;
                 this.parse_cancel = None;
-                if let Some((source, document, rows, highlights)) = document {
-                    this.parsed_source = source;
-                    this.apply_document(document, rows, highlights, cx);
+                if let Some(parsed) = parsed {
+                    if !replace {
+                        this.last_parse_duration = parsed.elapsed;
+                    }
+                    this.parsed_source = parsed.source;
+                    this.apply_document(
+                        parsed.document,
+                        parsed.rows,
+                        parsed.highlights,
+                        parsed.changed_rows,
+                        parsed.mermaid_touched,
+                        cx,
+                    );
                 }
                 if this.pending_source.is_some() {
                     this.schedule_parse(cx);
@@ -722,45 +958,72 @@ impl MarkdownPreview {
         document: Arc<MarkdownDocument>,
         rows: PreviewRows,
         highlights: Arc<CodeHighlights>,
+        precomputed_change: Option<Option<(std::ops::Range<usize>, std::ops::Range<usize>)>>,
+        mermaid_touched: bool,
         cx: &mut Context<Self>,
     ) {
         let row_count = rows.len(&document);
         self.chunk_lists |= rows.is_expanded();
         let mut splice_scroll = None;
-        if std::mem::take(&mut self.replace_on_next_parse) {
+        let replace = std::mem::take(&mut self.replace_on_next_parse);
+        let changed_rows = if replace {
+            self.last_geometry.set(None);
             self.list_state
                 .reset_with_uniform_height(row_count, self.estimated_block_height);
-        } else if let Some((old_range, new_range)) =
-            self.rows.changed_range(&self.document, &rows, &document)
-        {
-            if old_range.len() == new_range.len() {
-                self.remeasure_items(old_range);
-            } else {
-                let top = self.list_state.logical_scroll_top();
-                if old_range.contains(&top.item_ix) {
-                    // EXTERNAL(gpui): `ListState::splice` resets scroll to the start of the replaced range when the top item falls inside it.
-                    let id = self.rows.id(top.item_ix, &self.document);
-                    let offset = self.rows.source_range(top.item_ix, &self.document).start;
-                    splice_scroll = rows
-                        .row_for_id(id, &document)
-                        .or_else(|| rows.row_for_offset(offset, &document))
-                        .map(|item_ix| ListOffset {
-                            item_ix,
-                            offset_in_item: top.offset_in_item,
-                        });
+            None
+        } else {
+            let changed = precomputed_change
+                .unwrap_or_else(|| self.rows.changed_range(&self.document, &rows, &document));
+            if let Some((old_range, new_range)) = changed.clone() {
+                if old_range.len() == new_range.len() {
+                    self.remeasure_items(old_range);
+                } else {
+                    let top = self.list_state.logical_scroll_top();
+                    if old_range.contains(&top.item_ix) {
+                        // EXTERNAL(gpui): `ListState::splice` resets scroll to the start of the replaced range when the top item falls inside it.
+                        let id = self.rows.id(top.item_ix, &self.document);
+                        let offset = self.rows.source_range(top.item_ix, &self.document).start;
+                        splice_scroll = rows
+                            .row_for_id(id, &document)
+                            .or_else(|| rows.row_for_offset(offset, &document))
+                            .map(|item_ix| ListOffset {
+                                item_ix,
+                                offset_in_item: top.offset_in_item,
+                            });
+                    }
+                    self.last_geometry.set(None);
+                    self.list_state.splice(old_range, new_range.len());
                 }
-                self.list_state.splice(old_range, new_range.len());
             }
-        }
+            changed
+        };
         let blocks = self.document.blocks().len();
         let previous = (
             std::mem::replace(&mut self.document, document),
             std::mem::replace(&mut self.rows, Arc::new(rows)),
             std::mem::replace(&mut self.code_highlights, highlights),
         );
+        self.document_version = self.document_version.wrapping_add(1);
         free_off_ui_thread(previous, blocks, cx);
         self.refresh_code_highlights(cx);
-        self.sync_mermaid(cx);
+        if replace || mermaid_touched {
+            self.sync_mermaid(cx);
+        } else if let Some((old_range, new_range)) = changed_rows
+            && old_range.len() != new_range.len()
+            && self.mermaid.read(cx).has_any()
+        {
+            let delta = new_range.len() as isize - old_range.len() as isize;
+            self.mermaid
+                .update(cx, |diagrams, _| diagrams.shift_rows(old_range.end, delta));
+        }
+        self.finish_document_update(splice_scroll, cx);
+    }
+
+    fn finish_document_update(
+        &mut self,
+        splice_scroll: Option<ListOffset>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(scroll) = splice_scroll {
             self.list_state.scroll_to(scroll);
         }
@@ -874,13 +1137,13 @@ impl MarkdownPreview {
                 cancel.load(Ordering::Relaxed)
             })
         });
-        let document = self.document.clone();
+        let document_version = self.document_version;
         self.highlight_task = Some(cx.spawn(async move |this, cx| {
             let highlights = highlight.await;
             this.update(cx, |this, cx| {
                 this.highlight_task = None;
                 this.highlight_cancel = None;
-                if Arc::ptr_eq(&this.document, &document)
+                if this.document_version == document_version
                     && let Some(highlights) = highlights
                 {
                     let previous =
@@ -1271,8 +1534,11 @@ fn rope_diff_ranges(
         return None;
     }
     let max_suffix = min_len - prefix;
-    let suffix =
-        rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true).min(max_suffix);
+    let suffix = if max_suffix == 0 {
+        0
+    } else {
+        rope_common_run(rope_backward_chunks(old), rope_backward_chunks(new), true).min(max_suffix)
+    };
     Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
 }
 
@@ -1413,9 +1679,6 @@ mod tests {
             preview.set_source(rope("# One\n\nbody\n\nmore\n\nlast"), cx);
         });
         cx.run_until_parked();
-        assert!(preview.read_with(cx, |preview, _| preview.is_parsing()));
-        cx.executor().advance_clock(PARSE_INTERVAL);
-        cx.run_until_parked();
 
         preview.read_with(cx, |preview, _| {
             assert!(!preview.is_parsing());
@@ -1436,12 +1699,73 @@ mod tests {
         });
         cx.run_until_parked();
         preview.update(cx, |preview, cx| preview.set_source(rope("a\n\nc"), cx));
-        cx.executor().advance_clock(PARSE_INTERVAL);
-        cx.run_until_parked();
 
         preview.read_with(cx, |preview, _| {
+            assert!(!preview.is_parsing());
             assert_eq!(preview.document().blocks().len(), 2);
             assert_eq!(preview.list_state.item_count(), 2);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn fast_prose_edits_sync_synchronously_without_timer_delay(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|_, cx| MarkdownPreview::new(cx));
+        let preview = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+
+        preview.update(cx, |preview, cx| {
+            preview.load_source(rope("# Title\n\nHello\n\nTail"), None, cx);
+        });
+        cx.run_until_parked();
+
+        let mut text = String::from("# Title\n\nHello");
+        for ch in " world!".chars() {
+            text.push(ch);
+            let full = format!("{text}\n\nTail");
+            preview.update(cx, |preview, cx| {
+                preview.set_source(rope(&full), cx);
+            });
+            preview.read_with(cx, |preview, _| {
+                assert!(!preview.is_parsing());
+                let markdown::BlockKind::Paragraph(para) = preview.document().blocks()[1].kind()
+                else {
+                    panic!("expected paragraph");
+                };
+                assert_eq!(&**para.text(), text["# Title\n\n".len()..].trim_end());
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn eligible_sync_edit_cancels_pending_throttle_timer(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|_, cx| MarkdownPreview::new(cx));
+        let preview = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+
+        preview.update(cx, |preview, cx| {
+            preview.load_source(rope("# Title\n\nHello\n\nTail"), None, cx);
+        });
+        cx.run_until_parked();
+
+        preview.update(cx, |preview, cx| {
+            preview.last_parse_duration = Duration::from_millis(75);
+            preview.last_parse_at = Some(cx.background_executor().now());
+            preview.pending_source = Some(rope("# Title\n\nHello!\n\nTail"));
+            preview.schedule_parse(cx);
+            assert!(preview.is_parsing());
+            assert!(!preview.parse_in_flight());
+
+            preview.set_source(rope("# Title\n\nHello world\n\nTail"), cx);
+        });
+
+        preview.read_with(cx, |preview, _| {
+            assert!(!preview.is_parsing());
+            let markdown::BlockKind::Paragraph(para) = preview.document().blocks()[1].kind() else {
+                panic!("expected paragraph");
+            };
+            assert_eq!(&**para.text(), "Hello world");
         });
     }
 }

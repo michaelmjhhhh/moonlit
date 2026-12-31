@@ -232,6 +232,31 @@ impl CodeHighlights {
             .is_some_and(|own| Arc::ptr_eq(own, theme) || **own == **theme)
     }
 
+    pub(crate) fn plan_changes_highlights(
+        &self,
+        old_blocks: &[Block],
+        new_blocks: &[Block],
+    ) -> bool {
+        let old_codes = collect_code_blocks(old_blocks);
+        let new_codes = collect_code_blocks(new_blocks);
+        if old_codes == new_codes {
+            return false;
+        }
+        register_languages();
+        let tracked = |code: &&CodeBlock| {
+            self.blocks.contains_key(*code)
+                || (code.code().len() <= MAX_HIGHLIGHT_BYTES
+                    && code
+                        .language()
+                        .and_then(|language| grammar_for(language))
+                        .is_some())
+        };
+        old_codes
+            .iter()
+            .filter(|code| tracked(code))
+            .ne(new_codes.iter().filter(|code| tracked(code)))
+    }
+
     pub(crate) fn get(&self, code: &CodeBlock) -> Option<&CodeTokens> {
         self.blocks.get(code)
     }

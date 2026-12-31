@@ -20,11 +20,112 @@ pub const PARSER_OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_GFM)
     .union(Options::ENABLE_WIKILINKS);
 
+const FINGERPRINT_SHARDS: usize = 64;
+
+#[derive(Clone, Debug)]
+enum FingerprintCounts {
+    Small(Arc<HashMap<u64, u32>>),
+    Sharded(Arc<[Arc<HashMap<u64, u32>>; FINGERPRINT_SHARDS]>),
+}
+
+impl Default for FingerprintCounts {
+    fn default() -> Self {
+        Self::Small(Arc::default())
+    }
+}
+
+impl FingerprintCounts {
+    fn from_blocks(blocks: &[Block]) -> Self {
+        if blocks.len() <= FINGERPRINT_SHARDS {
+            let mut map =
+                HashMap::<u64, u32>::with_capacity_and_hasher(blocks.len(), Default::default());
+            for block in blocks {
+                *map.entry(block.fingerprint).or_default() += 1;
+            }
+            return Self::Small(Arc::new(map));
+        }
+        let per_shard = (blocks.len() / FINGERPRINT_SHARDS).max(2);
+        let mut shards: Vec<HashMap<u64, u32>> = (0..FINGERPRINT_SHARDS)
+            .map(|_| HashMap::with_capacity_and_hasher(per_shard, Default::default()))
+            .collect();
+        for block in blocks {
+            *shards[(block.fingerprint as usize) & (FINGERPRINT_SHARDS - 1)]
+                .entry(block.fingerprint)
+                .or_default() += 1;
+        }
+        let boxed: Box<[Arc<HashMap<u64, u32>>; FINGERPRINT_SHARDS]> = shards
+            .into_iter()
+            .map(Arc::new)
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()
+            .expect("shard count matches");
+        Self::Sharded(Arc::from(boxed))
+    }
+
+    fn update_mut(&mut self, old_replaced: &[Block], window_blocks: &mut [Block]) -> Vec<u64> {
+        let mut affected_fps = Vec::new();
+        match self {
+            Self::Small(map) => {
+                let map = Arc::make_mut(map);
+                for block in old_replaced {
+                    if let Some(count) = map.get_mut(&block.fingerprint) {
+                        if *count > 1 {
+                            affected_fps.push(block.fingerprint);
+                        }
+                        *count -= 1;
+                        if *count == 0 {
+                            map.remove(&block.fingerprint);
+                        }
+                    }
+                }
+                for block in window_blocks {
+                    let count = map.entry(block.fingerprint).or_default();
+                    if *count > 0 {
+                        affected_fps.push(block.fingerprint);
+                    }
+                    *count += 1;
+                    block.id = BlockId(fingerprint_of(&(block.fingerprint, 0u64)));
+                }
+            }
+            Self::Sharded(shards) => {
+                let shards = Arc::make_mut(shards);
+                for block in old_replaced {
+                    let shard = Arc::make_mut(
+                        &mut shards[(block.fingerprint as usize) & (FINGERPRINT_SHARDS - 1)],
+                    );
+                    if let Some(count) = shard.get_mut(&block.fingerprint) {
+                        if *count > 1 {
+                            affected_fps.push(block.fingerprint);
+                        }
+                        *count -= 1;
+                        if *count == 0 {
+                            shard.remove(&block.fingerprint);
+                        }
+                    }
+                }
+                for block in window_blocks {
+                    let shard = Arc::make_mut(
+                        &mut shards[(block.fingerprint as usize) & (FINGERPRINT_SHARDS - 1)],
+                    );
+                    let count = shard.entry(block.fingerprint).or_default();
+                    if *count > 0 {
+                        affected_fps.push(block.fingerprint);
+                    }
+                    *count += 1;
+                    block.id = BlockId(fingerprint_of(&(block.fingerprint, 0u64)));
+                }
+            }
+        }
+        affected_fps
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownDocument {
     blocks: Vec<Block>,
     outline: Outline,
-    fingerprint_counts: Arc<HashMap<u64, u32>>,
+    fingerprint_counts: FingerprintCounts,
     has_ref_defs: bool,
     has_toc: bool,
     has_mermaid: bool,
@@ -35,6 +136,54 @@ pub struct IncrementalUpdate {
     pub document: MarkdownDocument,
     pub old_blocks: Range<usize>,
     pub new_blocks: Range<usize>,
+    pub old_had_mermaid: bool,
+    pub new_has_mermaid: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct IncrementalCommit {
+    pub old_blocks: Range<usize>,
+    pub new_blocks: Range<usize>,
+    pub old_had_mermaid: bool,
+    pub new_has_mermaid: bool,
+}
+
+pub struct IncrementalPlan {
+    no_op: bool,
+    start_block: usize,
+    replace_end: usize,
+    win_start: usize,
+    old_win_end: usize,
+    delta: isize,
+    window_blocks: Vec<Block>,
+    headings: Vec<RawHeading>,
+    old_had_heading: bool,
+    new_has_heading: bool,
+    old_had_mermaid: bool,
+    window_has_mermaid: bool,
+    old_had_toc: bool,
+}
+
+impl IncrementalPlan {
+    pub fn is_no_op(&self) -> bool {
+        self.no_op
+    }
+
+    pub fn old_blocks(&self) -> Range<usize> {
+        self.start_block..self.replace_end
+    }
+
+    pub fn new_blocks(&self) -> &[Block] {
+        &self.window_blocks
+    }
+
+    pub fn touches_headings(&self) -> bool {
+        self.old_had_heading || self.new_has_heading
+    }
+
+    pub fn byte_delta(&self) -> isize {
+        self.delta
+    }
 }
 
 struct ParsedBlock {
@@ -107,12 +256,10 @@ impl MarkdownDocument {
                 parsed[ix].kind = BlockKind::TableOfContents(entries.clone());
             }
         }
-        let mut occurrences = HashMap::<u64, u32>::with_capacity_and_hasher(
-            parsed.len(),
-            Default::default(),
-        );
+        let mut occurrences =
+            HashMap::<u64, u32>::with_capacity_and_hasher(parsed.len(), Default::default());
         let has_mermaid = parsed.iter().any(|item| block_kind_has_mermaid(&item.kind));
-        let blocks = parsed
+        let blocks: Vec<Block> = parsed
             .into_iter()
             .map(|item| {
                 let fingerprint = fingerprint(&item.kind);
@@ -128,10 +275,15 @@ impl MarkdownDocument {
                 }
             })
             .collect();
+        let fingerprint_counts = if blocks.len() <= FINGERPRINT_SHARDS {
+            FingerprintCounts::Small(Arc::new(occurrences))
+        } else {
+            FingerprintCounts::from_blocks(&blocks)
+        };
         Some(Self {
             blocks,
             outline,
-            fingerprint_counts: Arc::new(occurrences),
+            fingerprint_counts,
             has_ref_defs,
             has_toc,
             has_mermaid,
@@ -155,23 +307,34 @@ impl MarkdownDocument {
         Self::parse(new_source)
     }
 
-    pub fn try_update_incremental(
+    pub fn plan_incremental_update(
         &self,
         edit_old: Range<usize>,
         edit_new: Range<usize>,
         old_len: usize,
         new_len: usize,
+        max_window_bytes: Option<usize>,
         slice_old: impl Fn(Range<usize>) -> String,
         slice_new: impl Fn(Range<usize>) -> String,
-    ) -> Option<IncrementalUpdate> {
+    ) -> Option<IncrementalPlan> {
         if edit_old.is_empty() && edit_new.is_empty() && old_len == new_len {
-            return Some(IncrementalUpdate {
-                document: self.clone(),
-                old_blocks: 0..0,
-                new_blocks: 0..0,
+            return Some(IncrementalPlan {
+                no_op: true,
+                start_block: 0,
+                replace_end: 0,
+                win_start: 0,
+                old_win_end: 0,
+                delta: 0,
+                window_blocks: Vec::new(),
+                headings: Vec::new(),
+                old_had_heading: false,
+                new_has_heading: false,
+                old_had_mermaid: false,
+                window_has_mermaid: false,
+                old_had_toc: false,
             });
         }
-        if self.blocks.is_empty() || new_len == 0 || self.has_ref_defs {
+        if self.blocks.is_empty() || new_len == 0 {
             return None;
         }
 
@@ -195,7 +358,7 @@ impl MarkdownDocument {
             {
                 let probe_start = prev.source_range.end.saturating_sub(1);
                 let gap = slice_old(probe_start..curr.source_range.start);
-                if gap.ends_with('\n') && has_blank_line_after_first_newline(&gap) {
+                if has_only_blank_lines_after_first_newline(&gap) {
                     break curr.source_range.start;
                 }
             }
@@ -216,7 +379,7 @@ impl MarkdownDocument {
                 break (old_len, n, false);
             }
             let sentinel = &self.blocks[sentinel_ix];
-            if is_safe_boundary_block(&sentinel.kind) && sentinel.source_range.start > edit_old.end
+            if is_safe_sentinel_block(&sentinel.kind) && sentinel.source_range.start > edit_old.end
             {
                 if sentinel_ix + 1 == n {
                     break (old_len, n, true);
@@ -224,7 +387,7 @@ impl MarkdownDocument {
                 let next = &self.blocks[sentinel_ix + 1];
                 let probe_start = sentinel.source_range.end.saturating_sub(1);
                 let gap = slice_old(probe_start..next.source_range.start);
-                if gap.ends_with('\n') && has_blank_line_after_first_newline(&gap) {
+                if has_only_blank_lines_after_first_newline(&gap) {
                     break (next.source_range.start, sentinel_ix + 1, true);
                 }
             }
@@ -239,18 +402,25 @@ impl MarkdownDocument {
         if win_start > old_win_end || win_start > new_win_end || new_win_end > new_len {
             return None;
         }
+        if let Some(max_bytes) = max_window_bytes
+            && (old_win_end - win_start > max_bytes || new_win_end - win_start > max_bytes)
+        {
+            return None;
+        }
         if new_len > 4096 && (new_win_end - win_start) > new_len / 2 {
             return None;
         }
 
         let old_window = slice_old(win_start..old_win_end);
-        if memchr::memmem::find(old_window.as_bytes(), b"[^").is_some()
+        if (self.has_ref_defs && memchr::memchr(b'[', old_window.as_bytes()).is_some())
+            || memchr::memmem::find(old_window.as_bytes(), b"[^").is_some()
             || has_metadata_delimiter(&old_window)
         {
             return None;
         }
         let new_window = slice_new(win_start..new_win_end);
-        if memchr::memmem::find(new_window.as_bytes(), b"[^").is_some()
+        if (self.has_ref_defs && memchr::memchr(b'[', new_window.as_bytes()).is_some())
+            || memchr::memmem::find(new_window.as_bytes(), b"[^").is_some()
             || has_metadata_delimiter(&new_window)
         {
             return None;
@@ -304,7 +474,7 @@ impl MarkdownDocument {
             })
             .collect();
 
-        if has_sentinel {
+        let (replace_end, old_win_end) = if has_sentinel {
             let expected = &self.blocks[sentinel_ix];
             let expected_range = shift_range(&expected.source_range, delta);
             let last = window_blocks.last()?;
@@ -314,7 +484,19 @@ impl MarkdownDocument {
             {
                 return None;
             }
-        }
+            window_blocks.pop();
+            let sentinel_rel_start = expected_range.start - win_start;
+            while parser
+                .headings
+                .last()
+                .is_some_and(|heading| heading.source_range.start >= sentinel_rel_start)
+            {
+                parser.headings.pop();
+            }
+            (sentinel_ix, expected.source_range.start)
+        } else {
+            (replace_end, old_win_end)
+        };
 
         let old_replaced = &self.blocks[start_block..replace_end];
         let old_had_heading = old_replaced.iter().any(|block| block.has_heading);
@@ -322,124 +504,247 @@ impl MarkdownDocument {
         if self.has_toc && (old_had_heading || new_has_heading) {
             return None;
         }
-
-        let new_outline = if !old_had_heading && !new_has_heading {
-            self.outline.shifted(old_win_end, delta)
-        } else {
-            let mut raw = Vec::with_capacity(self.outline.headings().len() + parser.headings.len());
-            for heading in self.outline.headings() {
-                if heading.source_range().start < win_start {
-                    raw.push(RawHeading {
-                        level: heading.level(),
-                        text: heading.text().clone(),
-                        source_range: heading.source_range(),
-                    });
-                }
-            }
-            for heading in parser.headings {
-                raw.push(RawHeading {
-                    level: heading.level,
-                    text: heading.text,
-                    source_range: win_start + heading.source_range.start
-                        ..win_start + heading.source_range.end,
-                });
-            }
-            for heading in self.outline.headings() {
-                if heading.source_range().start >= old_win_end {
-                    raw.push(RawHeading {
-                        level: heading.level(),
-                        text: heading.text().clone(),
-                        source_range: shift_range(&heading.source_range(), delta),
-                    });
-                }
-            }
-            Outline::from_headings(raw)
-        };
-
-        let mut counts = (*self.fingerprint_counts).clone();
-        let mut needs_id_rescan = false;
-        let mut affected_fps: Vec<u64> = Vec::new();
-        for block in old_replaced {
-            if let Some(count) = counts.get_mut(&block.fingerprint) {
-                if *count > 1 {
-                    needs_id_rescan = true;
-                    affected_fps.push(block.fingerprint);
-                }
-                *count -= 1;
-                if *count == 0 {
-                    counts.remove(&block.fingerprint);
-                }
-            }
-        }
-        for block in &mut window_blocks {
-            let count = counts.entry(block.fingerprint).or_default();
-            if *count > 0 {
-                needs_id_rescan = true;
-                affected_fps.push(block.fingerprint);
-            }
-            *count += 1;
-            block.id = BlockId(fingerprint_of(&(block.fingerprint, 0u64)));
-        }
-
         let window_has_mermaid = window_blocks
             .iter()
             .any(|block| block_kind_has_mermaid(block.kind()));
         let old_had_mermaid = old_replaced
             .iter()
             .any(|block| block_kind_has_mermaid(block.kind()));
-        let new_window_len = window_blocks.len();
-        let mut new_blocks = Vec::with_capacity(n - old_replaced.len() + new_window_len);
-        new_blocks.extend_from_slice(&self.blocks[..start_block]);
-        new_blocks.extend(window_blocks);
-        new_blocks.extend(self.blocks[replace_end..].iter().map(|block| Block {
-            id: block.id,
-            fingerprint: block.fingerprint,
-            source_range: shift_range(&block.source_range, delta),
-            kind: block.kind.clone(),
-            has_heading: block.has_heading,
-        }));
+        let old_had_toc = old_replaced
+            .iter()
+            .any(|block| matches!(block.kind(), BlockKind::TableOfContents(_)));
 
-        if needs_id_rescan {
-            affected_fps.sort_unstable();
-            affected_fps.dedup();
-            let mut seen = HashMap::<u64, u64>::with_capacity_and_hasher(
-                affected_fps.len(),
-                Default::default(),
-            );
-            for block in &mut new_blocks {
-                if affected_fps.binary_search(&block.fingerprint).is_ok() {
-                    let occ = seen.entry(block.fingerprint).or_default();
-                    block.id = BlockId(fingerprint_of(&(block.fingerprint, *occ)));
-                    *occ += 1;
-                }
+        Some(IncrementalPlan {
+            no_op: false,
+            start_block,
+            replace_end,
+            win_start,
+            old_win_end,
+            delta,
+            window_blocks,
+            headings: parser.headings,
+            old_had_heading,
+            new_has_heading,
+            old_had_mermaid,
+            window_has_mermaid,
+            old_had_toc,
+        })
+    }
+
+    fn rebuild_outline(
+        outline: &Outline,
+        win_start: usize,
+        old_win_end: usize,
+        delta: isize,
+        window_headings: Vec<RawHeading>,
+    ) -> Outline {
+        let mut raw = Vec::with_capacity(outline.headings().len() + window_headings.len());
+        for heading in outline.headings() {
+            if heading.source_range().start < win_start {
+                raw.push(RawHeading {
+                    level: heading.level(),
+                    text: heading.text().clone(),
+                    source_range: heading.source_range(),
+                });
             }
         }
+        for heading in window_headings {
+            raw.push(RawHeading {
+                level: heading.level,
+                text: heading.text,
+                source_range: win_start + heading.source_range.start
+                    ..win_start + heading.source_range.end,
+            });
+        }
+        for heading in outline.headings() {
+            if heading.source_range().start >= old_win_end {
+                raw.push(RawHeading {
+                    level: heading.level(),
+                    text: heading.text().clone(),
+                    source_range: shift_range(&heading.source_range(), delta),
+                });
+            }
+        }
+        Outline::from_headings(raw)
+    }
 
-        let has_mermaid = if window_has_mermaid {
+    fn next_has_mermaid(
+        had_mermaid: bool,
+        old_had_mermaid: bool,
+        window_has_mermaid: bool,
+        blocks: &[Block],
+    ) -> bool {
+        if window_has_mermaid {
             true
-        } else if !self.has_mermaid {
+        } else if !had_mermaid {
             false
         } else if !old_had_mermaid {
             true
         } else {
-            new_blocks
+            blocks
                 .iter()
                 .any(|block| block_kind_has_mermaid(block.kind()))
+        }
+    }
+
+    fn next_has_toc(had_toc: bool, old_had_toc: bool, blocks: &[Block]) -> bool {
+        if !had_toc {
+            false
+        } else if !old_had_toc {
+            true
+        } else {
+            blocks
+                .iter()
+                .any(|block| matches!(block.kind(), BlockKind::TableOfContents(_)))
+        }
+    }
+
+    pub fn apply_incremental_cloned(&self, mut plan: IncrementalPlan) -> IncrementalUpdate {
+        if plan.no_op {
+            return IncrementalUpdate {
+                document: self.clone(),
+                old_blocks: 0..0,
+                new_blocks: 0..0,
+                old_had_mermaid: false,
+                new_has_mermaid: false,
+            };
+        }
+        let n = self.blocks.len();
+        let old_replaced = &self.blocks[plan.start_block..plan.replace_end];
+        let new_outline = if !plan.touches_headings() {
+            self.outline.shifted(plan.old_win_end, plan.delta)
+        } else {
+            Self::rebuild_outline(
+                &self.outline,
+                plan.win_start,
+                plan.old_win_end,
+                plan.delta,
+                plan.headings,
+            )
         };
 
-        let new_end = start_block + new_window_len;
-        Some(IncrementalUpdate {
+        let mut counts = self.fingerprint_counts.clone();
+        let mut affected_fps = counts.update_mut(old_replaced, &mut plan.window_blocks);
+
+        let new_window_len = plan.window_blocks.len();
+        let mut new_blocks = Vec::with_capacity(n - old_replaced.len() + new_window_len);
+        new_blocks.extend_from_slice(&self.blocks[..plan.start_block]);
+        new_blocks.extend(plan.window_blocks);
+        new_blocks.extend(self.blocks[plan.replace_end..].iter().map(|block| Block {
+            id: block.id,
+            fingerprint: block.fingerprint,
+            source_range: shift_range(&block.source_range, plan.delta),
+            kind: block.kind.clone(),
+            has_heading: block.has_heading,
+        }));
+
+        if !affected_fps.is_empty() {
+            rescan_block_ids(&mut new_blocks, &mut affected_fps);
+        }
+
+        let has_mermaid = Self::next_has_mermaid(
+            self.has_mermaid,
+            plan.old_had_mermaid,
+            plan.window_has_mermaid,
+            &new_blocks,
+        );
+        let has_toc = Self::next_has_toc(self.has_toc, plan.old_had_toc, &new_blocks);
+        let new_end = plan.start_block + new_window_len;
+        IncrementalUpdate {
             document: Self {
                 blocks: new_blocks,
                 outline: new_outline,
-                fingerprint_counts: Arc::new(counts),
-                has_ref_defs: false,
-                has_toc: self.has_toc,
+                fingerprint_counts: counts,
+                has_ref_defs: self.has_ref_defs,
+                has_toc,
                 has_mermaid,
             },
-            old_blocks: start_block..replace_end,
-            new_blocks: start_block..new_end,
-        })
+            old_blocks: plan.start_block..plan.replace_end,
+            new_blocks: plan.start_block..new_end,
+            old_had_mermaid: plan.old_had_mermaid,
+            new_has_mermaid: plan.window_has_mermaid,
+        }
+    }
+
+    pub fn apply_incremental_in_place(&mut self, mut plan: IncrementalPlan) -> IncrementalCommit {
+        if plan.no_op {
+            return IncrementalCommit {
+                old_blocks: 0..0,
+                new_blocks: 0..0,
+                old_had_mermaid: false,
+                new_has_mermaid: false,
+            };
+        }
+        if !plan.touches_headings() {
+            self.outline.shift_in_place(plan.old_win_end, plan.delta);
+        } else {
+            self.outline = Self::rebuild_outline(
+                &self.outline,
+                plan.win_start,
+                plan.old_win_end,
+                plan.delta,
+                plan.headings,
+            );
+        }
+
+        let mut affected_fps = self.fingerprint_counts.update_mut(
+            &self.blocks[plan.start_block..plan.replace_end],
+            &mut plan.window_blocks,
+        );
+
+        let old_len_blocks = plan.replace_end - plan.start_block;
+        let new_window_len = plan.window_blocks.len();
+        let new_end = plan.start_block + new_window_len;
+        if old_len_blocks == new_window_len {
+            for (dst, src) in self.blocks[plan.start_block..plan.replace_end]
+                .iter_mut()
+                .zip(plan.window_blocks)
+            {
+                *dst = src;
+            }
+        } else {
+            self.blocks
+                .splice(plan.start_block..plan.replace_end, plan.window_blocks);
+        }
+        if plan.delta != 0 {
+            for block in &mut self.blocks[new_end..] {
+                block.source_range = shift_range(&block.source_range, plan.delta);
+            }
+        }
+
+        if !affected_fps.is_empty() {
+            rescan_block_ids(&mut self.blocks, &mut affected_fps);
+        }
+
+        self.has_mermaid = Self::next_has_mermaid(
+            self.has_mermaid,
+            plan.old_had_mermaid,
+            plan.window_has_mermaid,
+            &self.blocks,
+        );
+        self.has_toc = Self::next_has_toc(self.has_toc, plan.old_had_toc, &self.blocks);
+
+        IncrementalCommit {
+            old_blocks: plan.start_block..plan.replace_end,
+            new_blocks: plan.start_block..new_end,
+            old_had_mermaid: plan.old_had_mermaid,
+            new_has_mermaid: plan.window_has_mermaid,
+        }
+    }
+
+    pub fn try_update_incremental(
+        &self,
+        edit_old: Range<usize>,
+        edit_new: Range<usize>,
+        old_len: usize,
+        new_len: usize,
+        slice_old: impl Fn(Range<usize>) -> String,
+        slice_new: impl Fn(Range<usize>) -> String,
+    ) -> Option<IncrementalUpdate> {
+        let plan = self.plan_incremental_update(
+            edit_old, edit_new, old_len, new_len, None, slice_old, slice_new,
+        )?;
+        Some(self.apply_incremental_cloned(plan))
     }
 
     pub fn has_mermaid(&self) -> bool {
@@ -465,6 +770,20 @@ impl MarkdownDocument {
     }
 }
 
+fn rescan_block_ids(blocks: &mut [Block], affected_fps: &mut Vec<u64>) {
+    affected_fps.sort_unstable();
+    affected_fps.dedup();
+    let mut seen =
+        HashMap::<u64, u64>::with_capacity_and_hasher(affected_fps.len(), Default::default());
+    for block in blocks {
+        if affected_fps.binary_search(&block.fingerprint).is_ok() {
+            let occ = seen.entry(block.fingerprint).or_default();
+            block.id = BlockId(fingerprint_of(&(block.fingerprint, *occ)));
+            *occ += 1;
+        }
+    }
+}
+
 const MAX_INCREMENTAL_SEARCH: usize = 16;
 
 fn is_safe_boundary_block(kind: &BlockKind) -> bool {
@@ -481,29 +800,27 @@ fn is_safe_boundary_block(kind: &BlockKind) -> bool {
     )
 }
 
-fn has_blank_line_after_first_newline(text: &str) -> bool {
+fn is_safe_sentinel_block(kind: &BlockKind) -> bool {
+    is_safe_boundary_block(kind) && !matches!(kind, BlockKind::TableOfContents(_))
+}
+
+fn has_only_blank_lines_after_first_newline(text: &str) -> bool {
     let bytes = text.as_bytes();
     let Some(first_nl) = memchr::memchr(b'\n', bytes) else {
         return false;
     };
-    let mut line_start = first_nl + 1;
-    while let Some(rel) = memchr::memchr(b'\n', &bytes[line_start..]) {
-        let line_end = line_start + rel;
-        if bytes[line_start..line_end]
+    let rest = &bytes[first_nl + 1..];
+    !rest.is_empty()
+        && rest.last() == Some(&b'\n')
+        && rest
             .iter()
-            .all(|&b| b == b' ' || b == b'\t' || b == b'\r')
-        {
-            return true;
-        }
-        line_start = line_end + 1;
-    }
-    false
+            .all(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
-// EXTERNAL(pulldown-cmark): Opens a YAML metadata block at any `---` and closes at any distant `---` or `...`.
+// EXTERNAL(pulldown-cmark): Opens a YAML metadata block at any `---` and closes at any distant `---` or `...` (including bare `\r` line endings).
 fn has_metadata_delimiter(text: &str) -> bool {
-    text.split('\n')
-        .any(|line| line.trim_end().ends_with("---") || line.starts_with("..."))
+    text.split(['\n', '\r'])
+        .any(|line| line.trim_end().ends_with("---") || line.trim_end().ends_with("..."))
 }
 
 fn shift_range(range: &Range<usize>, delta: isize) -> Range<usize> {
@@ -2201,6 +2518,74 @@ Ending paragraph.
     }
 
     #[test]
+    fn incremental_update_takes_fast_path_on_prose_edit_with_ref_defs_elsewhere() {
+        let mut source = String::new();
+        for ix in 0..20 {
+            source.push_str(&format!(
+                "## Section {ix}\n\nParagraph {ix} with text.\n\nFollowing paragraph {ix}.\n\nSee [site][ref] here.\n\n"
+            ));
+        }
+        source.push_str("[ref]: https://example.com\n");
+        let doc = MarkdownDocument::parse(&source);
+        let edited = source.replace("Paragraph 10 with text.", "Paragraph 10 edited.");
+        let (edit_old, edit_new) = diff_ranges(&source, &edited).unwrap();
+        let plan = doc
+            .plan_incremental_update(
+                edit_old.clone(),
+                edit_new.clone(),
+                source.len(),
+                edited.len(),
+                None,
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .expect("prose edit away from brackets uses incremental path even with ref defs");
+        let cloned = doc.apply_incremental_cloned(plan);
+        assert_same_document(
+            &cloned.document,
+            &MarkdownDocument::parse(&edited),
+            "prose with ref defs cloned",
+        );
+
+        let mut in_place = doc.clone();
+        let plan = in_place
+            .plan_incremental_update(
+                edit_old,
+                edit_new,
+                source.len(),
+                edited.len(),
+                None,
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .expect("in-place incremental plan succeeds");
+        in_place.apply_incremental_in_place(plan);
+        assert_same_document(
+            &in_place,
+            &MarkdownDocument::parse(&edited),
+            "prose with ref defs in place",
+        );
+
+        let ref_edited = source.replace("https://example.com", "https://example.org");
+        let updated = doc.update(&source, &ref_edited);
+        assert_same_document(
+            &updated,
+            &MarkdownDocument::parse(&ref_edited),
+            "editing ref def itself falls back cleanly",
+        );
+
+        let adjacent = "# Heading 1\n\n[foo]: /url\nParagraph 2\n\nParagraph 3\n";
+        let adjacent_edited = adjacent.replace("Paragraph 2", "(title)");
+        let adjacent_doc = MarkdownDocument::parse(adjacent);
+        let adjacent_updated = adjacent_doc.update(adjacent, &adjacent_edited);
+        assert_same_document(
+            &adjacent_updated,
+            &MarkdownDocument::parse(&adjacent_edited),
+            "ref def in gap before paragraph cannot be bypassed by link title edit",
+        );
+    }
+
+    #[test]
     fn incremental_update_handles_crlf_and_multibyte_utf8() {
         let base = "# 标题\r\n\r\n第一段中文。\r\n\r\n第二段中文。\r\n\r\n第三段。\r\n";
         let edited = base.replace("第二段中文。", "第二段==高亮==中文！");
@@ -2232,6 +2617,11 @@ Ending paragraph.
                 "> ---\np\n\nbody\n",
                 "> ---\np\n\n...\n",
             ),
+            (
+                "bare carriage return metadata closer",
+                "---\nfoo: bar\n\npara 1\n\npara 2\n",
+                "---\nfoo: bar\n\npara 1\n\n---\rfoo\n",
+            ),
         ];
         for (label, old, new) in cases {
             let doc = MarkdownDocument::parse(old);
@@ -2241,6 +2631,46 @@ Ending paragraph.
             let reverted = updated.update(new, old);
             assert_same_document(&reverted, &doc, &format!("revert {label}"));
         }
+    }
+
+    #[test]
+    fn incremental_plan_respects_max_window_bytes() {
+        let mut source = String::from("# Start\n\n");
+        for i in 0..80 {
+            source.push_str(&format!("- list item number {i} with enough text to pad\n"));
+        }
+        source.push_str("\n# Middle\n\n");
+        for i in 0..200 {
+            source.push_str(&format!("Trailing paragraph {i} with plenty of filler prose.\n\n"));
+        }
+        let doc = MarkdownDocument::parse(&source);
+        let edited = source.replace("list item number 10 ", "list item number 10X ");
+        let (edit_old, edit_new) = diff_ranges(&source, &edited).unwrap();
+
+        assert!(
+            doc.plan_incremental_update(
+                edit_old.clone(),
+                edit_new.clone(),
+                source.len(),
+                edited.len(),
+                Some(1024),
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .is_none()
+        );
+        assert!(
+            doc.plan_incremental_update(
+                edit_old,
+                edit_new,
+                source.len(),
+                edited.len(),
+                None,
+                |r| source[r].to_string(),
+                |r| edited[r].to_string(),
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -2286,12 +2716,14 @@ Ending paragraph.
             "x\n\ny\n\nz\n\nx\n\ny\n\nz\n\n",
             "[TOC]\n\n# A\n\npara\n\n# A\n\n## B\n\ntext\n\nmore\n\nend\n",
             "> quote\n> more\n\n- item\n\n  para in item\n\n- item2\n\n<!-- c\n\nstill -->\n\nafter\n\n<pre>\n\nx\n\n</pre>\n\ntail\n",
+            "# Ref Doc\n\nIntro paragraph.\n\nSee [site][ref].\n\nMiddle paragraph.\n\nTail paragraph.\n\n[ref]: https://example.com\n",
         ];
 
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         for (base_ix, base) in BASES.iter().enumerate() {
             let mut text = (*base).to_string();
             let mut doc = MarkdownDocument::parse(&text);
+            let mut in_place_doc = doc.clone();
             for iter in 0..2000 {
                 let mut next = text.clone();
                 let n_edits = 1 + rng.below(2);
@@ -2321,10 +2753,33 @@ Ending paragraph.
                 let Ok(full) = std::panic::catch_unwind(|| MarkdownDocument::parse(&next)) else {
                     text = (*base).to_string();
                     doc = MarkdownDocument::parse(&text);
+                    in_place_doc = doc.clone();
                     continue;
                 };
                 let updated = doc.update(&text, &next);
                 assert_same_document(&updated, &full, &format!("base {base_ix} iter {iter}"));
+
+                if let Some((edit_old, edit_new)) = diff_ranges(&text, &next) {
+                    if let Some(plan) = in_place_doc.plan_incremental_update(
+                        edit_old,
+                        edit_new,
+                        text.len(),
+                        next.len(),
+                        None,
+                        |r| text[r].to_string(),
+                        |r| next[r].to_string(),
+                    ) {
+                        in_place_doc.apply_incremental_in_place(plan);
+                    } else {
+                        in_place_doc = MarkdownDocument::parse(&next);
+                    }
+                }
+                assert_same_document(
+                    &in_place_doc,
+                    &full,
+                    &format!("in_place base {base_ix} iter {iter}"),
+                );
+
                 doc = updated;
                 text = next;
             }

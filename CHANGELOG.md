@@ -33,6 +33,10 @@ Groups, in this order:
 
 ## [Unreleased]
 
+### Performance
+
+- Update the Markdown preview smoothly on every keystroke in Split view instead of batching updates in 200 ms chunks, keeping typing responsive even in large documents.
+
 ## [0.41.0] - 2026-12-30
 
 ### Highlights
